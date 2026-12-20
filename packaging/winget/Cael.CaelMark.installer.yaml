@@ -1,0 +1,21 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.6.0.schema.json
+
+PackageIdentifier: Cael.CaelMark
+PackageVersion: 0.1.0
+InstallerType: portable
+Commands:
+  - caelmark
+FileExtensions:
+  - md
+  - markdown
+  - mdown
+  - mkd
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/cael-apps/caelmark/releases/download/v0.1.0/caelmark-windows-x64.exe
+    InstallerSha256: REPLACE_WITH_X64_RELEASE_SHA256
+  - Architecture: arm64
+    InstallerUrl: https://github.com/cael-apps/caelmark/releases/download/v0.1.0/caelmark-windows-arm64.exe
+    InstallerSha256: REPLACE_WITH_ARM64_RELEASE_SHA256
+ManifestType: installer
+ManifestVersion: 1.6.0

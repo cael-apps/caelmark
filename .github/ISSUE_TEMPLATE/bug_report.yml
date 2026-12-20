@@ -1,0 +1,29 @@
+name: Bug Report
+description: Report a rendering, security, or Windows integration bug in CaelMark
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: A clear description of the bug and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Minimal Markdown snippet or steps to trigger the issue.
+      placeholder: |
+        1. Open file ...
+        2. Click ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: CaelMark Version & Architecture
+      placeholder: e.g. v0.1.0 (Windows 11 x64 / ARM64)
+    validations:
+      required: true

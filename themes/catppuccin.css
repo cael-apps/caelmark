@@ -1,0 +1,63 @@
+/* @name: Catppuccin */
+
+html[data-theme="light"] {
+  color-scheme: light;
+  --bg: #eff1f5;
+  --bg-elevated: #e6e9ef;
+  --bg-toolbar: #dce0e8;
+  --bg-hover: #ccd0da;
+  --bg-active: rgba(30, 102, 245, 0.14);
+  --text: #4c4f69;
+  --text-muted: #5c5f77;
+  --border: #ccd0da;
+  --border-muted: #dce0e8;
+  --accent: #1659e0;
+  --accent-fg: #ffffff;
+  --code-bg: #e6e9ef;
+  --inline-code-bg: rgba(108, 111, 133, 0.14);
+  --quote-border: #bcc0cc;
+  --table-alt: #e6e9ef;
+  --shadow: 0 8px 24px rgba(76, 79, 105, 0.16);
+  --find-bg: #df8e1d;
+  --find-active-bg: #fe640b;
+  --find-active-fg: #eff1f5;
+  --alert-note: #1659e0;
+  --alert-tip: #40a02b;
+  --alert-important: #8839ef;
+  --alert-warning: #df8e1d;
+  --alert-caution: #d20f39;
+  --scrollbar-track: #e6e9ef;
+  --scrollbar-thumb: #bcc0cc;
+  --scrollbar-thumb-hover: #9ca0b0;
+}
+
+html[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #1e1e2e;
+  --bg-elevated: #262637;
+  --bg-toolbar: #181825;
+  --bg-hover: #313244;
+  --bg-active: rgba(137, 180, 250, 0.2);
+  --text: #cdd6f4;
+  --text-muted: #a6adc8;
+  --border: #313244;
+  --border-muted: #262637;
+  --accent: #89b4fa;
+  --accent-fg: #1e1e2e;
+  --code-bg: #181825;
+  --inline-code-bg: rgba(166, 173, 200, 0.18);
+  --quote-border: #45475a;
+  --table-alt: #242436;
+  --shadow: 0 8px 28px rgba(17, 17, 27, 0.7);
+  --find-bg: rgba(249, 226, 175, 0.32);
+  --find-active-bg: #f9e2af;
+  --find-active-fg: #1e1e2e;
+  --alert-note: #89b4fa;
+  --alert-tip: #a6e3a1;
+  --alert-important: #cba6f7;
+  --alert-warning: #f9e2af;
+  --alert-caution: #f38ba8;
+  --scrollbar-track: #181825;
+  --scrollbar-thumb: #313244;
+  --scrollbar-thumb-hover: #45475a;
+}

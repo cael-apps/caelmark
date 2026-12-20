@@ -1,0 +1,866 @@
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemeMode {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ReadingWidth {
+    Narrow,
+    #[default]
+    Standard,
+    Wide,
+    Full,
+}
+
+impl ReadingWidth {
+    pub fn css_value(&self) -> &'static str {
+        match self {
+            ReadingWidth::Narrow => "680px",
+            ReadingWidth::Standard => "860px",
+            ReadingWidth::Wide => "1120px",
+            ReadingWidth::Full => "100%",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum PrintMargins {
+    Compact,
+    #[default]
+    Normal,
+    Wide,
+}
+
+impl PrintMargins {
+    pub fn css_value(&self) -> &'static str {
+        match self {
+            PrintMargins::Compact => "8mm",
+            PrintMargins::Normal => "15mm",
+            PrintMargins::Wide => "25mm",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PrintConfig {
+    pub force_light: bool,
+    pub font_scale: u32,
+    pub margins: PrintMargins,
+    pub wrap_code: bool,
+    pub include_frontmatter: bool,
+}
+
+impl Default for PrintConfig {
+    fn default() -> Self {
+        Self {
+            force_light: true,
+            font_scale: 100,
+            margins: PrintMargins::Normal,
+            wrap_code: true,
+            include_frontmatter: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum SidebarTab {
+    #[default]
+    Outline,
+    Files,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScrollEntry {
+    pub path: String,
+    pub scroll_y: i32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppConfig {
+    pub theme: ThemeMode,
+    pub color_theme: String,
+    pub zoom_percent: u32,
+    pub body_font: String,
+    pub code_font: String,
+    pub base_font_size: u32,
+    pub toc_font_size: u32,
+    pub reading_width: ReadingWidth,
+    pub source_wrap: bool,
+    pub toolbar_visible: bool,
+    pub toc_open: bool,
+    pub toc_width: u32,
+    pub sidebar_tab: SidebarTab,
+    pub open_in_tabs: bool,
+    pub open_middle_click_in_background: bool,
+    pub always_show_tab_bar: bool,
+    pub restore_session: bool,
+    pub remember_scroll_position: bool,
+    pub always_on_top: bool,
+    pub mica_backdrop: bool,
+    pub match_titlebar_color: bool,
+    pub block_remote_images: bool,
+    pub confirm_external_links: bool,
+    pub open_safe_local_files: bool,
+    pub allowed_file_extensions: Vec<String>,
+    pub print: PrintConfig,
+    pub recent_files: Vec<String>,
+    pub session_tabs: Vec<String>,
+    pub session_active_index: usize,
+    pub scroll_positions: Vec<ScrollEntry>,
+    pub window_width: Option<u32>,
+    pub window_height: Option<u32>,
+    pub window_x: Option<i32>,
+    pub window_y: Option<i32>,
+    pub window_maximized: bool,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            theme: ThemeMode::System,
+            color_theme: "default".to_string(),
+            zoom_percent: 100,
+            body_font: "System UI".to_string(),
+            code_font: "Cascadia Mono".to_string(),
+            base_font_size: 16,
+            toc_font_size: 13,
+            reading_width: ReadingWidth::Standard,
+            source_wrap: true,
+            toolbar_visible: true,
+            toc_open: false,
+            toc_width: 250,
+            sidebar_tab: SidebarTab::Outline,
+            open_in_tabs: true,
+            open_middle_click_in_background: true,
+            always_show_tab_bar: false,
+            restore_session: true,
+            remember_scroll_position: true,
+            always_on_top: false,
+            mica_backdrop: true,
+            match_titlebar_color: true,
+            block_remote_images: false,
+            confirm_external_links: false,
+            open_safe_local_files: true,
+            allowed_file_extensions: crate::protocol::default_allowed_extensions(),
+            print: PrintConfig::default(),
+            recent_files: Vec::new(),
+            session_tabs: Vec::new(),
+            session_active_index: 0,
+            scroll_positions: Vec::new(),
+            window_width: None,
+            window_height: None,
+            window_x: None,
+            window_y: None,
+            window_maximized: false,
+        }
+    }
+}
+
+fn paths_match(a: &str, b: &str) -> bool {
+    if cfg!(target_os = "windows") {
+        a.eq_ignore_ascii_case(b)
+    } else {
+        a == b
+    }
+}
+
+impl AppConfig {
+    pub fn clamp(&mut self) {
+        if self.color_theme.trim().is_empty() {
+            self.color_theme = "default".to_string();
+        }
+        self.zoom_percent = self.zoom_percent.clamp(50, 300);
+        self.base_font_size = self.base_font_size.clamp(12, 24);
+        self.toc_font_size = self.toc_font_size.clamp(10, 20);
+        self.toc_width = self.toc_width.clamp(180, 520);
+        self.allowed_file_extensions =
+            crate::protocol::sanitize_allowed_extensions(&self.allowed_file_extensions);
+        self.print.font_scale = self.print.font_scale.clamp(50, 200);
+        self.window_width = self.window_width.map(|w| w.clamp(480, 7680));
+        self.window_height = self.window_height.map(|h| h.clamp(360, 4320));
+        self.window_x = self.window_x.map(|x| x.clamp(-16000, 16000));
+        self.window_y = self.window_y.map(|y| y.clamp(-16000, 16000));
+        if self.recent_files.len() > 10 {
+            self.recent_files.truncate(10);
+        }
+        self.session_tabs
+            .retain(|p| !p.trim().is_empty() && !crate::protocol::is_unc_path_str(p));
+        if self.session_tabs.len() > 32 {
+            self.session_tabs.truncate(32);
+        }
+        self.session_active_index = self
+            .session_active_index
+            .min(self.session_tabs.len().saturating_sub(1));
+        self.scroll_positions.retain_mut(|e| {
+            let valid = !e.path.trim().is_empty()
+                && !crate::protocol::is_unc_path_str(&e.path)
+                && e.scroll_y > 0;
+            if valid {
+                e.scroll_y = e.scroll_y.clamp(1, 5_000_000);
+            }
+            valid
+        });
+        if self.scroll_positions.len() > 100 {
+            self.scroll_positions.truncate(100);
+        }
+    }
+
+    pub fn push_recent_file(&mut self, path: &Path) {
+        let display = path.to_string_lossy().to_string();
+        self.recent_files
+            .retain(|existing| !paths_match(existing, &display));
+        self.recent_files.insert(0, display);
+        if self.recent_files.len() > 10 {
+            self.recent_files.truncate(10);
+        }
+    }
+
+    pub fn prune_missing_recent_files(&mut self) -> bool {
+        let before = self.recent_files.len();
+        self.recent_files.retain(|p| Path::new(p).is_file());
+        self.recent_files.len() != before
+    }
+
+    pub fn clear_recent_files(&mut self) {
+        self.recent_files.clear();
+    }
+
+    pub fn get_scroll_position(&self, path: &Path) -> Option<i32> {
+        if !self.remember_scroll_position {
+            return None;
+        }
+        let target = crate::util::strip_verbatim_str(path);
+        if target.trim().is_empty() || crate::protocol::is_unc_path_str(&target) {
+            return None;
+        }
+        self.scroll_positions
+            .iter()
+            .find(|e| paths_match(&e.path, &target))
+            .filter(|e| e.scroll_y > 0)
+            .map(|e| e.scroll_y)
+    }
+
+    pub fn set_scroll_position(&mut self, path: &Path, scroll_y: i32) {
+        if !self.remember_scroll_position {
+            return;
+        }
+        let target = crate::util::strip_verbatim_str(path);
+        if target.trim().is_empty() || crate::protocol::is_unc_path_str(&target) {
+            return;
+        }
+        self.scroll_positions
+            .retain(|e| !paths_match(&e.path, &target));
+        if scroll_y > 0 {
+            self.scroll_positions.insert(
+                0,
+                ScrollEntry {
+                    path: target,
+                    scroll_y: scroll_y.clamp(1, 5_000_000),
+                },
+            );
+            if self.scroll_positions.len() > 100 {
+                self.scroll_positions.truncate(100);
+            }
+        }
+    }
+
+    pub fn set_session(&mut self, tab_paths: Vec<String>, active_index: usize) {
+        self.session_tabs = tab_paths
+            .into_iter()
+            .filter(|p| !p.trim().is_empty() && !crate::protocol::is_unc_path_str(p))
+            .take(32)
+            .collect();
+        self.session_active_index = active_index.min(self.session_tabs.len().saturating_sub(1));
+    }
+
+    pub fn clear_session(&mut self) {
+        self.session_tabs.clear();
+        self.session_active_index = 0;
+    }
+
+    pub fn clear_scroll_positions(&mut self) {
+        self.scroll_positions.clear();
+    }
+
+    pub fn apply_json_patch(&mut self, patch: &serde_json::Value) {
+        let Some(obj) = patch.as_object() else {
+            return;
+        };
+        if let Some(v) = obj.get("theme").and_then(|v| v.as_str()) {
+            match v {
+                "system" => self.theme = ThemeMode::System,
+                "light" => self.theme = ThemeMode::Light,
+                "dark" => self.theme = ThemeMode::Dark,
+                _ => {}
+            }
+        }
+        if let Some(v) = obj.get("zoom_percent").and_then(|v| v.as_u64()) {
+            self.zoom_percent = v.min(u32::MAX as u64) as u32;
+        }
+        if let Some(v) = obj.get("body_font").and_then(|v| v.as_str()) {
+            if !v.trim().is_empty() {
+                self.body_font = v.to_string();
+            }
+        }
+        if let Some(v) = obj.get("code_font").and_then(|v| v.as_str()) {
+            if !v.trim().is_empty() {
+                self.code_font = v.to_string();
+            }
+        }
+        if let Some(v) = obj.get("base_font_size").and_then(|v| v.as_u64()) {
+            self.base_font_size = v.min(u32::MAX as u64) as u32;
+        }
+        if let Some(v) = obj.get("toc_font_size").and_then(|v| v.as_u64()) {
+            self.toc_font_size = v.min(u32::MAX as u64) as u32;
+        }
+        if let Some(v) = obj.get("reading_width").and_then(|v| v.as_str()) {
+            match v {
+                "narrow" => self.reading_width = ReadingWidth::Narrow,
+                "standard" => self.reading_width = ReadingWidth::Standard,
+                "wide" => self.reading_width = ReadingWidth::Wide,
+                "full" => self.reading_width = ReadingWidth::Full,
+                _ => {}
+            }
+        }
+        if let Some(v) = obj.get("source_wrap").and_then(|v| v.as_bool()) {
+            self.source_wrap = v;
+        }
+        if let Some(v) = obj.get("toolbar_visible").and_then(|v| v.as_bool()) {
+            self.toolbar_visible = v;
+        }
+        if let Some(v) = obj.get("toc_open").and_then(|v| v.as_bool()) {
+            self.toc_open = v;
+        }
+        if let Some(v) = obj.get("toc_width").and_then(|v| v.as_u64()) {
+            self.toc_width = v.min(u32::MAX as u64) as u32;
+        }
+        if let Some(v) = obj.get("sidebar_tab").and_then(|v| v.as_str()) {
+            match v {
+                "outline" => self.sidebar_tab = SidebarTab::Outline,
+                "files" => self.sidebar_tab = SidebarTab::Files,
+                _ => {}
+            }
+        }
+        if let Some(v) = obj.get("color_theme").and_then(|v| v.as_str()) {
+            let clean = crate::themes::sanitize_theme_id(v);
+            if !clean.is_empty() {
+                self.color_theme = clean;
+            }
+        }
+        if let Some(v) = obj.get("open_in_tabs").and_then(|v| v.as_bool()) {
+            self.open_in_tabs = v;
+        }
+        if let Some(v) = obj
+            .get("open_middle_click_in_background")
+            .and_then(|v| v.as_bool())
+        {
+            self.open_middle_click_in_background = v;
+        }
+        if let Some(v) = obj.get("always_show_tab_bar").and_then(|v| v.as_bool()) {
+            self.always_show_tab_bar = v;
+        }
+        if let Some(v) = obj.get("restore_session").and_then(|v| v.as_bool()) {
+            self.restore_session = v;
+            if !v {
+                self.clear_session();
+            }
+        }
+        if let Some(v) = obj
+            .get("remember_scroll_position")
+            .and_then(|v| v.as_bool())
+        {
+            self.remember_scroll_position = v;
+            if !v {
+                self.clear_scroll_positions();
+            }
+        }
+        if let Some(v) = obj.get("always_on_top").and_then(|v| v.as_bool()) {
+            self.always_on_top = v;
+        }
+        if let Some(v) = obj.get("mica_backdrop").and_then(|v| v.as_bool()) {
+            self.mica_backdrop = v;
+        }
+        if let Some(v) = obj.get("match_titlebar_color").and_then(|v| v.as_bool()) {
+            self.match_titlebar_color = v;
+        }
+        if let Some(v) = obj.get("block_remote_images").and_then(|v| v.as_bool()) {
+            self.block_remote_images = v;
+        }
+        if let Some(v) = obj.get("confirm_external_links").and_then(|v| v.as_bool()) {
+            self.confirm_external_links = v;
+        }
+        if let Some(v) = obj.get("open_safe_local_files").and_then(|v| v.as_bool()) {
+            self.open_safe_local_files = v;
+        }
+        if let Some(arr) = obj
+            .get("allowed_file_extensions")
+            .and_then(|v| v.as_array())
+        {
+            let raw: Vec<String> = arr
+                .iter()
+                .filter_map(|item| item.as_str().map(str::to_string))
+                .collect();
+            self.allowed_file_extensions = raw;
+        }
+        if let Some(print_obj) = obj.get("print").and_then(|v| v.as_object()) {
+            if let Some(v) = print_obj.get("force_light").and_then(|v| v.as_bool()) {
+                self.print.force_light = v;
+            }
+            if let Some(v) = print_obj.get("font_scale").and_then(|v| v.as_u64()) {
+                self.print.font_scale = v.min(u32::MAX as u64) as u32;
+            }
+            if let Some(v) = print_obj.get("margins").and_then(|v| v.as_str()) {
+                match v {
+                    "compact" => self.print.margins = PrintMargins::Compact,
+                    "normal" => self.print.margins = PrintMargins::Normal,
+                    "wide" => self.print.margins = PrintMargins::Wide,
+                    _ => {}
+                }
+            }
+            if let Some(v) = print_obj.get("wrap_code").and_then(|v| v.as_bool()) {
+                self.print.wrap_code = v;
+            }
+            if let Some(v) = print_obj
+                .get("include_frontmatter")
+                .and_then(|v| v.as_bool())
+            {
+                self.print.include_frontmatter = v;
+            }
+        }
+        self.clamp();
+    }
+}
+
+pub fn default_config_path() -> PathBuf {
+    let base = dirs::config_dir().unwrap_or_else(|| PathBuf::from("."));
+    #[cfg(target_os = "windows")]
+    {
+        base.join("Cael").join("CaelMark").join("config.toml")
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        base.join("cael").join("caelmark").join("config.toml")
+    }
+}
+
+pub fn load_from(path: &Path) -> AppConfig {
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return AppConfig::default();
+    };
+    let mut cfg: AppConfig = toml::from_str(&raw).unwrap_or_default();
+    cfg.clamp();
+    cfg
+}
+
+struct LockGuard(PathBuf);
+
+impl Drop for LockGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+fn acquire_lock(lock_path: &Path) -> std::io::Result<LockGuard> {
+    use std::fs::OpenOptions;
+    use std::time::{Duration, Instant, SystemTime};
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(lock_path)
+        {
+            Ok(_) => return Ok(LockGuard(lock_path.to_path_buf())),
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::AlreadyExists | std::io::ErrorKind::PermissionDenied
+                ) =>
+            {
+                if e.kind() == std::io::ErrorKind::AlreadyExists {
+                    if let Ok(meta) = std::fs::metadata(lock_path) {
+                        if let Ok(modified) = meta.modified() {
+                            if SystemTime::now()
+                                .duration_since(modified)
+                                .unwrap_or_default()
+                                > Duration::from_secs(10)
+                            {
+                                let _ = std::fs::remove_file(lock_path);
+                                continue;
+                            }
+                        }
+                    }
+                }
+                if Instant::now() >= deadline {
+                    return Err(e);
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+pub fn update_at<F: FnOnce(&mut AppConfig)>(path: &Path, f: F) -> std::io::Result<AppConfig> {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+
+    let file_name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("config.toml");
+    let lock_path = path.with_file_name(format!("{file_name}.lock"));
+    let _guard = acquire_lock(&lock_path)?;
+
+    let mut cfg = load_from(path);
+    f(&mut cfg);
+    cfg.clamp();
+
+    let toml_str = toml::to_string_pretty(&cfg)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let tmp_path = path.with_file_name(format!("{file_name}.tmp.{pid}.{seq}"));
+
+    {
+        let mut tmp_file = std::fs::File::create(&tmp_path)?;
+        tmp_file.write_all(toml_str.as_bytes())?;
+        tmp_file.sync_all()?;
+    }
+
+    let mut last_err = None;
+    for _ in 0..20 {
+        match std::fs::rename(&tmp_path, path) {
+            Ok(()) => return Ok(cfg),
+            Err(e) => {
+                last_err = Some(e);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+    }
+
+    let _ = std::fs::remove_file(&tmp_path);
+    Err(last_err.unwrap_or_else(|| std::io::Error::other("Failed to replace config file")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    use tempfile::TempDir;
+
+    #[test]
+    fn test_default_config_matches_spec() {
+        let cfg = AppConfig::default();
+        assert_eq!(cfg.theme, ThemeMode::System);
+        assert_eq!(cfg.color_theme, "default");
+        assert_eq!(cfg.zoom_percent, 100);
+        assert_eq!(cfg.body_font, "System UI");
+        assert_eq!(cfg.code_font, "Cascadia Mono");
+        assert_eq!(cfg.base_font_size, 16);
+        assert_eq!(cfg.toc_font_size, 13);
+        assert_eq!(cfg.reading_width, ReadingWidth::Standard);
+        assert_eq!(cfg.reading_width.css_value(), "860px");
+        assert!(cfg.toolbar_visible);
+        assert!(!cfg.toc_open);
+        assert_eq!(cfg.toc_width, 250);
+        assert_eq!(cfg.sidebar_tab, SidebarTab::Outline);
+        assert!(cfg.open_in_tabs);
+        assert!(cfg.open_middle_click_in_background);
+        assert!(!cfg.always_show_tab_bar);
+        assert!(cfg.restore_session);
+        assert!(cfg.remember_scroll_position);
+        assert!(!cfg.always_on_top);
+        assert!(cfg.mica_backdrop);
+        assert!(cfg.match_titlebar_color);
+        assert!(!cfg.block_remote_images);
+        assert!(!cfg.confirm_external_links);
+        assert!(cfg.open_safe_local_files);
+        assert!(cfg.allowed_file_extensions.iter().any(|e| e == "pdf"));
+        assert!(cfg.print.force_light);
+        assert_eq!(cfg.print.font_scale, 100);
+        assert_eq!(cfg.print.margins, PrintMargins::Normal);
+        assert_eq!(cfg.print.margins.css_value(), "15mm");
+        assert!(cfg.print.wrap_code);
+        assert!(!cfg.print.include_frontmatter);
+        assert!(cfg.recent_files.is_empty());
+        assert!(cfg.session_tabs.is_empty());
+        assert_eq!(cfg.session_active_index, 0);
+        assert!(cfg.scroll_positions.is_empty());
+    }
+
+    #[test]
+    fn test_clamping_zoom_font_size_and_print_scale() {
+        let mut cfg = AppConfig::default();
+        cfg.apply_json_patch(&serde_json::json!({
+            "zoom_percent": 999,
+            "base_font_size": 4,
+            "toc_font_size": 4,
+            "toc_width": 50,
+            "print": {
+                "font_scale": 10
+            }
+        }));
+        assert_eq!(cfg.zoom_percent, 300);
+        assert_eq!(cfg.base_font_size, 12);
+        assert_eq!(cfg.toc_font_size, 10);
+        assert_eq!(cfg.toc_width, 180);
+        assert_eq!(cfg.print.font_scale, 50);
+
+        cfg.apply_json_patch(&serde_json::json!({
+            "zoom_percent": 20,
+            "base_font_size": 99,
+            "toc_font_size": 99,
+            "toc_width": 999,
+            "print": {
+                "font_scale": 400
+            }
+        }));
+        assert_eq!(cfg.zoom_percent, 50);
+        assert_eq!(cfg.base_font_size, 24);
+        assert_eq!(cfg.toc_font_size, 20);
+        assert_eq!(cfg.toc_width, 520);
+        assert_eq!(cfg.print.font_scale, 200);
+    }
+
+    #[test]
+    fn test_recent_files_dedup_case_insensitive_and_cap_10() {
+        let mut cfg = AppConfig::default();
+        for i in 0..12 {
+            cfg.push_recent_file(Path::new(&format!(r"C:\Docs\file_{i}.md")));
+        }
+        assert_eq!(cfg.recent_files.len(), 10);
+        assert_eq!(cfg.recent_files[0], r"C:\Docs\file_11.md");
+
+        // Re-adding an existing file moves it to front without duplicating
+        // (case-insensitive on Windows, case-sensitive on Unix).
+        let duplicate = if cfg!(target_os = "windows") {
+            r"c:\docs\FILE_5.MD"
+        } else {
+            r"C:\Docs\file_5.md"
+        };
+        cfg.push_recent_file(Path::new(duplicate));
+        assert_eq!(cfg.recent_files.len(), 10);
+        assert_eq!(cfg.recent_files[0], duplicate);
+        assert_eq!(
+            cfg.recent_files
+                .iter()
+                .filter(|p| paths_match(p, r"C:\Docs\file_5.md"))
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn test_load_corrupt_or_partial_toml_falls_back_to_defaults() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("config.toml");
+
+        std::fs::write(&path, "not = [valid toml").unwrap();
+        assert_eq!(load_from(&path), AppConfig::default());
+
+        std::fs::write(&path, "theme = \"dark\"\nzoom_percent = 999\n").unwrap();
+        let partial = load_from(&path);
+        assert_eq!(partial.theme, ThemeMode::Dark);
+        assert_eq!(partial.zoom_percent, 300);
+        assert_eq!(partial.base_font_size, 16);
+        assert_eq!(partial.toc_font_size, 13);
+    }
+
+    #[test]
+    fn test_concurrent_update_at_does_not_corrupt_config() {
+        let dir = TempDir::new().unwrap();
+        let path = Arc::new(dir.path().join("nested").join("config.toml"));
+
+        let mut handles = Vec::new();
+        for i in 0..8 {
+            let p = Arc::clone(&path);
+            handles.push(std::thread::spawn(move || {
+                for j in 0..5 {
+                    let fpath = PathBuf::from(format!(r"C:\Concurrent\doc_{i}_{j}.md"));
+                    update_at(&p, |cfg| {
+                        cfg.push_recent_file(&fpath);
+                        cfg.zoom_percent = 100 + (i as u32) * 10;
+                    })
+                    .unwrap();
+                }
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+
+        let raw = std::fs::read_to_string(&*path).unwrap();
+        let parsed: AppConfig = toml::from_str(&raw).expect("config.toml must remain valid TOML");
+        assert_eq!(parsed.recent_files.len(), 10);
+        assert!((100..=300).contains(&parsed.zoom_percent));
+    }
+
+    #[test]
+    fn test_window_geometry_persistence_and_clamping() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("config.toml");
+
+        let saved = update_at(&path, |cfg| {
+            cfg.window_width = Some(100);
+            cfg.window_height = Some(99999);
+            cfg.window_x = Some(-30000);
+            cfg.window_y = Some(240);
+            cfg.window_maximized = true;
+        })
+        .unwrap();
+
+        assert_eq!(saved.window_width, Some(480));
+        assert_eq!(saved.window_height, Some(4320));
+        assert_eq!(saved.window_x, Some(-16000));
+        assert_eq!(saved.window_y, Some(240));
+        assert!(saved.window_maximized);
+
+        let loaded = load_from(&path);
+        assert_eq!(loaded.window_width, Some(480));
+        assert_eq!(loaded.window_height, Some(4320));
+        assert_eq!(loaded.window_x, Some(-16000));
+        assert_eq!(loaded.window_y, Some(240));
+        assert!(loaded.window_maximized);
+    }
+
+    #[test]
+    fn test_prune_and_clear_recent_files() {
+        let dir = TempDir::new().unwrap();
+        let real = dir.path().join("real.md");
+        std::fs::write(&real, "# Real").unwrap();
+        let ghost = dir.path().join("ghost.md");
+
+        let mut cfg = AppConfig::default();
+        cfg.push_recent_file(&ghost);
+        cfg.push_recent_file(&real);
+        assert_eq!(cfg.recent_files.len(), 2);
+
+        assert!(cfg.prune_missing_recent_files());
+        assert_eq!(cfg.recent_files, vec![real.to_string_lossy().to_string()]);
+        assert!(!cfg.prune_missing_recent_files());
+
+        cfg.clear_recent_files();
+        assert!(cfg.recent_files.is_empty());
+    }
+
+    #[test]
+    fn test_color_theme_tabs_and_pin_patch() {
+        let mut cfg = AppConfig::default();
+        cfg.apply_json_patch(&serde_json::json!({
+            "color_theme": "Nord",
+            "sidebar_tab": "files",
+            "toc_width": 320,
+            "open_in_tabs": false,
+            "open_middle_click_in_background": false,
+            "always_show_tab_bar": true,
+            "always_on_top": true,
+            "mica_backdrop": false,
+            "match_titlebar_color": false,
+        }));
+        assert_eq!(cfg.color_theme, "nord");
+        assert_eq!(cfg.sidebar_tab, SidebarTab::Files);
+        assert_eq!(cfg.toc_width, 320);
+        assert!(!cfg.open_in_tabs);
+        assert!(!cfg.open_middle_click_in_background);
+        assert!(cfg.always_show_tab_bar);
+        assert!(cfg.always_on_top);
+        assert!(!cfg.mica_backdrop);
+        assert!(!cfg.match_titlebar_color);
+    }
+
+    #[test]
+    fn test_security_settings_patch_and_sanitization() {
+        let mut cfg = AppConfig::default();
+        cfg.apply_json_patch(&serde_json::json!({
+            "block_remote_images": true,
+            "confirm_external_links": true,
+            "open_safe_local_files": false,
+            "allowed_file_extensions": [".TXT", "bat", "exe", "docx", "txt"]
+        }));
+        assert!(cfg.block_remote_images);
+        assert!(cfg.confirm_external_links);
+        assert!(!cfg.open_safe_local_files);
+        assert_eq!(cfg.allowed_file_extensions, vec!["txt", "docx"]);
+    }
+
+    #[test]
+    fn test_session_and_scroll_position_persistence_and_toggles() {
+        let mut cfg = AppConfig::default();
+        let p1 = Path::new(if cfg!(windows) {
+            r"\\?\C:\docs\a.md"
+        } else {
+            "/docs/a.md"
+        });
+        let p2 = Path::new(if cfg!(windows) {
+            r"C:\docs\b.md"
+        } else {
+            "/docs/b.md"
+        });
+        let unc = Path::new(r"\\server\share\leak.md");
+
+        cfg.set_scroll_position(p1, 420);
+        cfg.set_scroll_position(unc, 900);
+        assert_eq!(cfg.get_scroll_position(p1), Some(420));
+        assert_eq!(cfg.get_scroll_position(unc), None);
+
+        // Moving to 0 removes the entry cleanly.
+        cfg.set_scroll_position(p1, 0);
+        assert_eq!(cfg.get_scroll_position(p1), None);
+
+        // Cap at 100 entries (LRU ordering).
+        for i in 0..110 {
+            let p = PathBuf::from(format!("/docs/f_{i}.md"));
+            cfg.set_scroll_position(&p, i + 10);
+        }
+        assert_eq!(cfg.scroll_positions.len(), 100);
+        assert_eq!(cfg.scroll_positions[0].path, "/docs/f_109.md");
+
+        // Session filters UNC paths and clamps active index.
+        cfg.set_session(
+            vec![
+                p1.to_string_lossy().into_owned(),
+                unc.to_string_lossy().into_owned(),
+                p2.to_string_lossy().into_owned(),
+            ],
+            99,
+        );
+        assert_eq!(cfg.session_tabs.len(), 2);
+        assert_eq!(cfg.session_active_index, 1);
+
+        // Toggling options off clears stored state and prevents new writes.
+        cfg.apply_json_patch(&serde_json::json!({
+            "restore_session": false,
+            "remember_scroll_position": false
+        }));
+        assert!(!cfg.restore_session);
+        assert!(!cfg.remember_scroll_position);
+        assert!(cfg.session_tabs.is_empty());
+        assert!(cfg.scroll_positions.is_empty());
+
+        cfg.set_scroll_position(p2, 250);
+        assert_eq!(cfg.get_scroll_position(p2), None);
+    }
+}

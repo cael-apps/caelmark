@@ -1,0 +1,86 @@
+[package]
+name = "caelmark"
+version = "0.1.0"
+edition = "2021"
+description = "Fast, single-binary offline Markdown viewer for Windows and Linux"
+license = "MIT"
+readme = "README.md"
+repository = "https://github.com/cael-apps/caelmark"
+
+[dependencies]
+tao = "0.38"
+wry = "0.58"
+comrak = "1"
+syntect = { version = "5", default-features = false, features = ["default-fancy"] }
+two-face = { version = "0.5", default-features = false, features = ["syntect-fancy"] }
+ammonia = "4"
+notify = "9"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+dirs = "6"
+rfd = "0.18"
+percent-encoding = "2"
+flate2 = "1"
+getrandom = "0.4"
+base64 = "0.22"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_DirectWrite",
+    "Win32_Networking_WinHttp",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Pipes",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = true
+
+[package.metadata.deb]
+maintainer = "vrabant <3385399+vrabant@users.noreply.github.com>"
+copyright = "2026, CaelMark Contributors"
+license-file = ["LICENSE", "0"]
+extended-description = "Fast, single-binary offline Markdown viewer with GitHub Flavored Markdown, syntax highlighting, KaTeX math, Mermaid diagrams, View Source, and native printing."
+depends = "$auto, fontconfig, xdg-utils"
+section = "text"
+priority = "optional"
+assets = [
+    ["target/release/caelmark", "usr/bin/caelmark", "755"],
+    ["packaging/linux/caelmark.desktop", "usr/share/applications/caelmark.desktop", "644"],
+    ["assets/icon-source.png", "usr/share/icons/hicolor/512x512/apps/caelmark.png", "644"],
+    ["THIRD_PARTY_LICENSES.md", "usr/share/doc/caelmark/THIRD_PARTY_LICENSES.md", "644"],
+    ["README.md", "usr/share/doc/caelmark/README.md", "644"],
+]
+
+[package.metadata.generate-rpm]
+auto-req = "no"
+assets = [
+    { source = "target/release/caelmark", dest = "/usr/bin/caelmark", mode = "755" },
+    { source = "packaging/linux/caelmark.desktop", dest = "/usr/share/applications/caelmark.desktop", mode = "644" },
+    { source = "assets/icon-source.png", dest = "/usr/share/icons/hicolor/512x512/apps/caelmark.png", mode = "644" },
+    { source = "LICENSE", dest = "/usr/share/doc/caelmark/LICENSE", mode = "644", doc = true },
+    { source = "THIRD_PARTY_LICENSES.md", dest = "/usr/share/doc/caelmark/THIRD_PARTY_LICENSES.md", mode = "644", doc = true },
+    { source = "README.md", dest = "/usr/share/doc/caelmark/README.md", mode = "644", doc = true },
+]
+
+[package.metadata.generate-rpm.requires]
+"libgtk-3.so.0()(64bit)" = "*"
+"libwebkit2gtk-4.1.so.0()(64bit)" = "*"
+"libsoup-3.0.so.0()(64bit)" = "*"
+fontconfig = "*"
+xdg-utils = "*"

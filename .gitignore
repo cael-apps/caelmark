@@ -1,0 +1,8 @@
+/target/
+/dist/
+.cargo/config.toml
+*.pdb
+*.log
+.DS_Store
+Thumbs.db
+.vscode/

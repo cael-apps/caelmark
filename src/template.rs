@@ -1,0 +1,606 @@
+use crate::config::{AppConfig, ThemeMode};
+use crate::markdown::{FrontmatterEntry, RenderedDocument, TocEntry};
+use crate::themes::ThemeInfo;
+use base64::engine::general_purpose::STANDARD_NO_PAD;
+use base64::Engine;
+use serde::Serialize;
+use std::path::Path;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TabSummary {
+    pub id: u64,
+    pub title: String,
+    pub file_path: Option<String>,
+    pub active: bool,
+}
+
+pub struct DocumentPageContext<'a> {
+    pub doc: &'a RenderedDocument,
+    pub raw_markdown: &'a str,
+    pub file_path: &'a Path,
+    pub config: &'a AppConfig,
+    pub system_dark: bool,
+    pub can_back: bool,
+    pub can_forward: bool,
+    pub is_associated: bool,
+    pub tabs: &'a [TabSummary],
+    pub themes: &'a [ThemeInfo],
+}
+
+pub struct EmptyPageContext<'a> {
+    pub config: &'a AppConfig,
+    pub system_dark: bool,
+    pub is_associated: bool,
+    pub tabs: &'a [TabSummary],
+    pub themes: &'a [ThemeInfo],
+}
+
+#[derive(Debug, Clone)]
+pub struct RenderedPage {
+    pub html: String,
+    pub csp: String,
+    pub nonce: String,
+}
+
+#[derive(Serialize)]
+pub struct AppStatePayload<'a> {
+    pub is_empty: bool,
+    pub file_path: Option<String>,
+    pub file_name: String,
+    pub raw_markdown: &'a str,
+    pub toc: &'a [TocEntry],
+    pub frontmatter: &'a [FrontmatterEntry],
+    pub has_math: bool,
+    pub has_mermaid: bool,
+    pub word_count: usize,
+    pub reading_minutes: u32,
+    pub can_back: bool,
+    pub can_forward: bool,
+    pub is_associated: bool,
+    pub system_dark: bool,
+    pub config: &'a AppConfig,
+    pub tabs: &'a [TabSummary],
+    pub themes: &'a [ThemeInfo],
+    pub default_safe_extensions: &'static [&'static str],
+    pub dangerous_extensions: &'static [&'static str],
+    pub app_version: &'static str,
+    pub repo_url: &'static str,
+    pub mdapp_origin: &'static str,
+    pub mdfile_origin: &'static str,
+    pub platform: &'static str,
+}
+
+fn current_platform_str() -> &'static str {
+    if cfg!(target_os = "windows") {
+        "windows"
+    } else if cfg!(target_os = "macos") {
+        "macos"
+    } else {
+        "linux"
+    }
+}
+
+pub fn generate_nonce() -> String {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).expect("OS CSPRNG must succeed");
+    STANDARD_NO_PAD.encode(bytes)
+}
+
+pub fn build_csp_with_options(nonce: &str, block_remote_images: bool) -> String {
+    let mdapp = crate::protocol::MDAPP_ORIGIN;
+    let mdfile = crate::protocol::MDFILE_ORIGIN;
+    let img_src = if block_remote_images {
+        format!("img-src 'self' {mdapp} {mdfile} data:;")
+    } else {
+        format!("img-src 'self' {mdapp} {mdfile} https: data:;")
+    };
+    format!(
+        "default-src 'none'; script-src 'nonce-{nonce}'; style-src 'self' {mdapp} 'unsafe-inline'; {img_src} font-src 'self' {mdapp}; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none';"
+    )
+}
+
+pub fn build_csp(nonce: &str) -> String {
+    build_csp_with_options(nonce, false)
+}
+
+pub fn safe_json_for_script_tag<T: Serialize>(value: &T) -> String {
+    let json = serde_json::to_string(value).unwrap_or_else(|_| "{}".to_string());
+    json.replace('<', "\\u003c")
+        .replace('>', "\\u003e")
+        .replace('&', "\\u0026")
+}
+
+fn escape_html_text(input: &str) -> String {
+    input
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+
+fn effective_theme_str(mode: ThemeMode, system_dark: bool) -> &'static str {
+    match mode {
+        ThemeMode::Light => "light",
+        ThemeMode::Dark => "dark",
+        ThemeMode::System => {
+            if system_dark {
+                "dark"
+            } else {
+                "light"
+            }
+        }
+    }
+}
+
+fn theme_mode_str(mode: ThemeMode) -> &'static str {
+    match mode {
+        ThemeMode::System => "system",
+        ThemeMode::Light => "light",
+        ThemeMode::Dark => "dark",
+    }
+}
+
+pub fn render_document_page(ctx: &DocumentPageContext<'_>) -> RenderedPage {
+    let nonce = generate_nonce();
+    let csp = build_csp_with_options(&nonce, ctx.config.block_remote_images);
+    let file_name = ctx
+        .file_path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("Document")
+        .to_string();
+    let file_path_str = ctx.file_path.to_string_lossy().to_string();
+
+    let payload = AppStatePayload {
+        is_empty: false,
+        file_path: Some(file_path_str),
+        file_name: file_name.clone(),
+        raw_markdown: ctx.raw_markdown,
+        toc: &ctx.doc.toc,
+        frontmatter: &ctx.doc.frontmatter,
+        has_math: ctx.doc.has_math,
+        has_mermaid: ctx.doc.has_mermaid,
+        word_count: ctx.doc.word_count,
+        reading_minutes: ctx.doc.reading_minutes,
+        can_back: ctx.can_back,
+        can_forward: ctx.can_forward,
+        is_associated: ctx.is_associated,
+        system_dark: ctx.system_dark,
+        config: ctx.config,
+        tabs: ctx.tabs,
+        themes: ctx.themes,
+        default_safe_extensions: crate::protocol::SAFE_OPEN_EXTENSIONS,
+        dangerous_extensions: crate::protocol::DANGEROUS_EXTENSIONS,
+        app_version: crate::updater::CURRENT_VERSION,
+        repo_url: crate::updater::REPO_URL,
+        mdapp_origin: crate::protocol::MDAPP_ORIGIN,
+        mdfile_origin: crate::protocol::MDFILE_ORIGIN,
+        platform: current_platform_str(),
+    };
+
+    let state_json = safe_json_for_script_tag(&payload);
+    let eff_theme = effective_theme_str(ctx.config.theme, ctx.system_dark);
+    let mode_str = theme_mode_str(ctx.config.theme);
+    let print_margins = ctx.config.print.margins.css_value();
+    let mdapp = crate::protocol::MDAPP_ORIGIN;
+
+    let katex_css_tag = if ctx.doc.has_math {
+        format!("<link rel=\"stylesheet\" href=\"{mdapp}/vendor/katex/katex.min.css\">")
+    } else {
+        String::new()
+    };
+    let katex_js_tag = if ctx.doc.has_math {
+        format!(
+            "<script defer nonce=\"{nonce}\" src=\"{mdapp}/vendor/katex/katex.min.js\"></script>"
+        )
+    } else {
+        String::new()
+    };
+    let mermaid_js_tag = if ctx.doc.has_mermaid {
+        format!(
+            "<script defer nonce=\"{nonce}\" src=\"{mdapp}/vendor/mermaid/mermaid.min.js\"></script>"
+        )
+    } else {
+        String::new()
+    };
+
+    let html = format!(
+        r##"<!DOCTYPE html>
+<html lang="en" data-theme="{eff_theme}" data-theme-mode="{mode_str}" data-print-force-light="{force_light}" data-print-wrap-code="{wrap_code}" data-print-frontmatter="{inc_fm}" data-empty="false">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CaelMark - {title}</title>
+<link rel="stylesheet" href="{mdapp}/viewer.css">
+<link rel="stylesheet" id="theme-css" href="{mdapp}/theme.css">
+<link rel="stylesheet" href="{mdapp}/syntax.css">
+<link rel="stylesheet" id="custom-css" href="{mdapp}/custom.css">
+{katex_css_tag}
+<style id="print-page-style">@page {{ margin: {print_margins}; }}</style>
+<script id="app-state" type="application/json">{state_json}</script>
+</head>
+<body class="{toolbar_class}">
+<div id="app-root">
+  <a id="skip-link" class="skip-link" href="#reader-pane">Skip to document content</a>
+  <header id="toolbar" aria-label="Document toolbar"></header>
+  <div id="tab-bar" class="hidden" role="tablist" aria-label="Open documents"></div>
+  <div id="find-bar" class="hidden" role="search"></div>
+  <div id="workspace">
+    <aside id="toc-sidebar" class="{toc_class}" aria-label="Sidebar"></aside>
+    <div id="sidebar-resizer" class="{toc_class}" role="separator" aria-orientation="vertical" aria-label="Resize sidebar" aria-controls="toc-sidebar" aria-valuemin="180" aria-valuemax="520" aria-valuenow="{toc_width}" tabindex="0"></div>
+    <main id="reader-pane" tabindex="-1">
+      <div id="doc-wrapper">
+        <div id="doc-stats" class="hidden" aria-label="Document info"></div>
+        <div id="frontmatter-bar" class="hidden"></div>
+        <article id="doc-content" class="markdown-body">{doc_html}</article>
+      </div>
+      <section id="source-view" class="hidden" aria-label="Markdown source"></section>
+    </main>
+  </div>
+  <div id="popover-root"></div>
+  <div id="context-menu" class="popover hidden" role="menu" aria-label="Context menu"></div>
+  <div id="lightbox" class="hidden" aria-modal="true" role="dialog" aria-label="Image and diagram viewer"></div>
+  <div id="about-modal" class="hidden" aria-modal="true" role="dialog" aria-label="About CaelMark"></div>
+  <div id="prefs-modal" class="hidden" aria-modal="true" role="dialog" aria-label="Preferences"></div>
+  <div id="palette-modal" class="hidden" aria-modal="true" role="dialog" aria-label="Command Palette"></div>
+  <div id="drop-overlay" class="hidden" aria-hidden="true">
+    <div class="drop-card">Drop Markdown file or folder to open</div>
+  </div>
+  <div id="link-preview" class="hidden" aria-hidden="true"></div>
+  <div id="sr-announcer" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+</div>
+{katex_js_tag}
+{mermaid_js_tag}
+<script defer nonce="{nonce}" src="{mdapp}/viewer.js"></script>
+</body>
+</html>"##,
+        title = escape_html_text(&file_name),
+        force_light = ctx.config.print.force_light,
+        wrap_code = ctx.config.print.wrap_code,
+        inc_fm = ctx.config.print.include_frontmatter,
+        toolbar_class = if ctx.config.toolbar_visible {
+            ""
+        } else {
+            "toolbar-hidden"
+        },
+        toc_class = if ctx.config.toc_open { "" } else { "closed" },
+        toc_width = ctx.config.toc_width,
+        doc_html = ctx.doc.html_body,
+    );
+
+    RenderedPage { html, csp, nonce }
+}
+
+pub fn render_empty_state_page(ctx: &EmptyPageContext<'_>) -> RenderedPage {
+    let nonce = generate_nonce();
+    let csp = build_csp_with_options(&nonce, ctx.config.block_remote_images);
+    let payload = AppStatePayload {
+        is_empty: true,
+        file_path: None,
+        file_name: "CaelMark".to_string(),
+        raw_markdown: "",
+        toc: &[],
+        frontmatter: &[],
+        has_math: false,
+        has_mermaid: false,
+        word_count: 0,
+        reading_minutes: 0,
+        can_back: false,
+        can_forward: false,
+        is_associated: ctx.is_associated,
+        system_dark: ctx.system_dark,
+        config: ctx.config,
+        tabs: ctx.tabs,
+        themes: ctx.themes,
+        default_safe_extensions: crate::protocol::SAFE_OPEN_EXTENSIONS,
+        dangerous_extensions: crate::protocol::DANGEROUS_EXTENSIONS,
+        app_version: crate::updater::CURRENT_VERSION,
+        repo_url: crate::updater::REPO_URL,
+        mdapp_origin: crate::protocol::MDAPP_ORIGIN,
+        mdfile_origin: crate::protocol::MDFILE_ORIGIN,
+        platform: current_platform_str(),
+    };
+
+    let state_json = safe_json_for_script_tag(&payload);
+    let eff_theme = effective_theme_str(ctx.config.theme, ctx.system_dark);
+    let mode_str = theme_mode_str(ctx.config.theme);
+    let mdapp = crate::protocol::MDAPP_ORIGIN;
+
+    let html = format!(
+        r##"<!DOCTYPE html>
+<html lang="en" data-theme="{eff_theme}" data-theme-mode="{mode_str}" data-empty="true">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CaelMark</title>
+<link rel="stylesheet" href="{mdapp}/viewer.css">
+<link rel="stylesheet" id="theme-css" href="{mdapp}/theme.css">
+<link rel="stylesheet" id="custom-css" href="{mdapp}/custom.css">
+<script id="app-state" type="application/json">{state_json}</script>
+</head>
+<body>
+<div id="app-root">
+  <header id="toolbar" aria-label="Toolbar"></header>
+  <div id="tab-bar" class="hidden" role="tablist" aria-label="Open documents"></div>
+  <main id="empty-state" tabindex="-1"></main>
+  <div id="popover-root"></div>
+  <div id="context-menu" class="popover hidden" role="menu" aria-label="Context menu"></div>
+  <div id="about-modal" class="hidden" aria-modal="true" role="dialog" aria-label="About CaelMark"></div>
+  <div id="prefs-modal" class="hidden" aria-modal="true" role="dialog" aria-label="Preferences"></div>
+  <div id="palette-modal" class="hidden" aria-modal="true" role="dialog" aria-label="Command Palette"></div>
+  <div id="drop-overlay" class="hidden" aria-hidden="true">
+    <div class="drop-card">Drop Markdown file or folder to open</div>
+  </div>
+  <div id="link-preview" class="hidden" aria-hidden="true"></div>
+  <div id="sr-announcer" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+</div>
+<script defer nonce="{nonce}" src="{mdapp}/viewer.js"></script>
+</body>
+</html>"##
+    );
+
+    RenderedPage { html, csp, nonce }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::markdown::render_markdown;
+    use std::path::PathBuf;
+
+    #[test]
+    fn test_nonce_uniqueness_and_strict_csp() {
+        let n1 = generate_nonce();
+        let n2 = generate_nonce();
+        assert_ne!(n1, n2);
+        assert!(n1.len() >= 16);
+
+        let csp = build_csp(&n1);
+        assert!(csp.contains(&format!("script-src 'nonce-{n1}'")));
+        assert!(csp.contains("default-src 'none'"));
+        assert!(csp.contains(crate::protocol::MDFILE_ORIGIN));
+        assert!(csp.contains("object-src 'none'"));
+        assert!(csp.contains("frame-src 'none'"));
+        assert!(csp.contains("https:"));
+    }
+
+    #[test]
+    fn test_strict_offline_csp_blocks_https_images() {
+        let nonce = generate_nonce();
+        let strict_csp = build_csp_with_options(&nonce, true);
+        assert!(!strict_csp.contains("https:"));
+        assert!(strict_csp.contains(&format!("{} data:;", crate::protocol::MDFILE_ORIGIN)));
+
+        let cfg = AppConfig {
+            block_remote_images: true,
+            ..AppConfig::default()
+        };
+        let doc = render_markdown("![Remote](https://example.com/a.png)");
+        let page = render_document_page(&DocumentPageContext {
+            doc: &doc,
+            raw_markdown: "![Remote](https://example.com/a.png)",
+            file_path: Path::new(r"C:\docs\test.md"),
+            config: &cfg,
+            system_dark: false,
+            can_back: false,
+            can_forward: false,
+            is_associated: false,
+            tabs: &[],
+            themes: &[],
+        });
+        assert!(!page.csp.contains("https:"));
+    }
+
+    #[test]
+    fn test_lazy_katex_and_mermaid_injection() {
+        let cfg = AppConfig::default();
+        let path = PathBuf::from(r"C:\docs\README.md");
+
+        let plain = render_markdown("# Plain\n\nNo math or mermaid.");
+        let page_plain = render_document_page(&DocumentPageContext {
+            doc: &plain,
+            raw_markdown: "# Plain\n\nNo math or mermaid.",
+            file_path: &path,
+            config: &cfg,
+            system_dark: false,
+            can_back: false,
+            can_forward: false,
+            is_associated: false,
+            tabs: &[],
+            themes: &[],
+        });
+        assert!(!page_plain.html.contains("katex.min.css"));
+        assert!(!page_plain.html.contains("katex.min.js"));
+        assert!(!page_plain.html.contains("mermaid.min.js"));
+        assert!(page_plain.html.contains("id=\"theme-css\""));
+        assert!(page_plain.html.contains("id=\"custom-css\""));
+        assert!(page_plain.html.contains("id=\"tab-bar\""));
+        assert!(page_plain.html.contains("id=\"about-modal\""));
+        assert!(page_plain.html.contains("id=\"prefs-modal\""));
+        assert!(page_plain.html.contains(&format!(
+            "nonce=\"{}\" src=\"{}/viewer.js\"",
+            page_plain.nonce,
+            crate::protocol::MDAPP_ORIGIN
+        )));
+
+        let math_doc = render_markdown("Math: $x^2$");
+        let page_math = render_document_page(&DocumentPageContext {
+            doc: &math_doc,
+            raw_markdown: "Math: $x^2$",
+            file_path: &path,
+            config: &cfg,
+            system_dark: true,
+            can_back: true,
+            can_forward: false,
+            is_associated: true,
+            tabs: &[],
+            themes: &[],
+        });
+        assert!(page_math.html.contains("katex.min.css"));
+        assert!(page_math.html.contains(&format!(
+            "nonce=\"{}\" src=\"{}/vendor/katex/katex.min.js\"",
+            page_math.nonce,
+            crate::protocol::MDAPP_ORIGIN
+        )));
+        assert!(!page_math.html.contains("mermaid.min.js"));
+
+        let mermaid_doc = render_markdown("```mermaid\ngraph TD\nA-->B\n```");
+        let page_mermaid = render_document_page(&DocumentPageContext {
+            doc: &mermaid_doc,
+            raw_markdown: "```mermaid\ngraph TD\nA-->B\n```",
+            file_path: &path,
+            config: &cfg,
+            system_dark: false,
+            can_back: false,
+            can_forward: false,
+            is_associated: false,
+            tabs: &[],
+            themes: &[],
+        });
+        assert!(!page_mermaid.html.contains("katex.min.js"));
+        assert!(page_mermaid.html.contains(&format!(
+            "nonce=\"{}\" src=\"{}/vendor/mermaid/mermaid.min.js\"",
+            page_mermaid.nonce,
+            crate::protocol::MDAPP_ORIGIN
+        )));
+    }
+
+    #[test]
+    fn test_script_closing_tag_escaped_in_raw_source_json() {
+        let cfg = AppConfig::default();
+        let path = PathBuf::from(r"C:\docs\evil.md");
+        let raw = "Hello </script><script>alert(1)</script> <!-- comment -->";
+        let doc = render_markdown(raw);
+        let page = render_document_page(&DocumentPageContext {
+            doc: &doc,
+            raw_markdown: raw,
+            file_path: &path,
+            config: &cfg,
+            system_dark: false,
+            can_back: false,
+            can_forward: false,
+            is_associated: false,
+            tabs: &[],
+            themes: &[],
+        });
+        let marker = "<script id=\"app-state\" type=\"application/json\">";
+        let start = page.html.find(marker).unwrap() + marker.len();
+        let after = &page.html[start..];
+        let end = after.find("</script>").unwrap();
+        let json_block = &after[..end];
+        assert!(!json_block.contains("<script"));
+        assert!(!json_block.contains("</script"));
+        assert!(json_block.contains(r"\u003c/script\u003e"));
+    }
+
+    #[test]
+    fn test_empty_state_page_renders_recent_files_and_controls() {
+        let cfg = AppConfig {
+            recent_files: vec![r"C:\docs\README.md".into()],
+            ..AppConfig::default()
+        };
+        let page = render_empty_state_page(&EmptyPageContext {
+            config: &cfg,
+            system_dark: true,
+            is_associated: false,
+            tabs: &[],
+            themes: &[],
+        });
+        assert!(page.html.contains("data-empty=\"true\""));
+        assert!(page.html.contains("data-theme=\"dark\""));
+        assert!(page.html.contains("README.md"));
+        assert!(page.html.contains("id=\"tab-bar\""));
+        assert!(page.html.contains("id=\"about-modal\""));
+        assert!(page.html.contains("id=\"prefs-modal\""));
+        assert!(page
+            .html
+            .contains(&format!("{}/viewer.js", crate::protocol::MDAPP_ORIGIN)));
+    }
+
+    #[test]
+    fn test_app_state_script_precedes_doc_content_in_head() {
+        let cfg = AppConfig::default();
+        let path = PathBuf::from(r"C:\docs\clobber.md");
+        let raw = r#"<div id="app-state">{}</div>"#;
+        let doc = render_markdown(raw);
+        let page = render_document_page(&DocumentPageContext {
+            doc: &doc,
+            raw_markdown: raw,
+            file_path: &path,
+            config: &cfg,
+            system_dark: false,
+            can_back: false,
+            can_forward: false,
+            is_associated: false,
+            tabs: &[],
+            themes: &[],
+        });
+
+        let head_end = page.html.find("</head>").unwrap();
+        let app_state_pos = page
+            .html
+            .find("<script id=\"app-state\" type=\"application/json\">")
+            .unwrap();
+        let doc_content_pos = page.html.find("<article id=\"doc-content\"").unwrap();
+        assert!(app_state_pos < head_end, "#app-state must be inside <head>");
+        assert!(app_state_pos < doc_content_pos);
+        assert!(!doc.html_body.contains("id=\"app-state\""));
+    }
+
+    #[test]
+    fn test_accessibility_landmarks_skip_link_and_live_region() {
+        let cfg = AppConfig::default();
+        let path = PathBuf::from(r"C:\docs\a11y.md");
+        let doc = render_markdown("# Heading\n\nBody text.");
+        let page = render_document_page(&DocumentPageContext {
+            doc: &doc,
+            raw_markdown: "# Heading\n\nBody text.",
+            file_path: &path,
+            config: &cfg,
+            system_dark: false,
+            can_back: false,
+            can_forward: false,
+            is_associated: false,
+            tabs: &[],
+            themes: &[],
+        });
+        assert!(page
+            .html
+            .contains(r##"<a id="skip-link" class="skip-link" href="#reader-pane">"##));
+        assert!(page
+            .html
+            .contains(r#"<main id="reader-pane" tabindex="-1">"#));
+        assert!(page
+            .html
+            .contains(r#"id="lightbox" class="hidden" aria-modal="true" role="dialog" aria-label="Image and diagram viewer""#));
+        assert!(page
+            .html
+            .contains(r#"<div id="sr-announcer" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>"#));
+        assert!(page.html.contains(r#"id="sidebar-resizer""#));
+        assert!(page.html.contains(
+            r#"role="separator" aria-orientation="vertical" aria-label="Resize sidebar""#
+        ));
+        assert!(page.html.contains(r#"aria-valuenow="250""#));
+        assert!(page
+            .html
+            .contains(r#"id="palette-modal" class="hidden" aria-modal="true" role="dialog" aria-label="Command Palette""#));
+
+        let empty = render_empty_state_page(&EmptyPageContext {
+            config: &cfg,
+            system_dark: false,
+            is_associated: false,
+            tabs: &[],
+            themes: &[],
+        });
+        assert!(empty
+            .html
+            .contains(r#"<main id="empty-state" tabindex="-1">"#));
+        assert!(empty
+            .html
+            .contains(r#"id="palette-modal" class="hidden" aria-modal="true" role="dialog" aria-label="Command Palette""#));
+        assert!(empty
+            .html
+            .contains(r#"<div id="sr-announcer" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>"#));
+    }
+}

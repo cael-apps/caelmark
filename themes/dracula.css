@@ -1,0 +1,63 @@
+/* @name: Dracula */
+
+html[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f8f8f2;
+  --bg-elevated: #efefe7;
+  --bg-toolbar: #e7e7de;
+  --bg-hover: #dcdcd2;
+  --bg-active: rgba(98, 114, 164, 0.18);
+  --text: #282a36;
+  --text-muted: #546394;
+  --border: #d4d4c8;
+  --border-muted: #e3e3d8;
+  --accent: #6c47ff;
+  --accent-fg: #f8f8f2;
+  --code-bg: #efefe7;
+  --inline-code-bg: rgba(98, 114, 164, 0.15);
+  --quote-border: #b8b8ac;
+  --table-alt: #efefe7;
+  --shadow: 0 8px 24px rgba(40, 42, 54, 0.16);
+  --find-bg: #f1fa8c;
+  --find-active-bg: #ffb86c;
+  --find-active-fg: #282a36;
+  --alert-note: #0184bc;
+  --alert-tip: #289e48;
+  --alert-important: #7c3aed;
+  --alert-warning: #b56500;
+  --alert-caution: #d62828;
+  --scrollbar-track: #efefe7;
+  --scrollbar-thumb: #c4c4b8;
+  --scrollbar-thumb-hover: #9c9c90;
+}
+
+html[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #282a36;
+  --bg-elevated: #313442;
+  --bg-toolbar: #21222c;
+  --bg-hover: #3b3f51;
+  --bg-active: rgba(189, 147, 249, 0.22);
+  --text: #f8f8f2;
+  --text-muted: #b6bdd6;
+  --border: #44475a;
+  --border-muted: #343746;
+  --accent: #bd93f9;
+  --accent-fg: #282a36;
+  --code-bg: #21222c;
+  --inline-code-bg: rgba(98, 114, 164, 0.26);
+  --quote-border: #6272a4;
+  --table-alt: #2e303e;
+  --shadow: 0 8px 28px rgba(15, 16, 22, 0.72);
+  --find-bg: rgba(241, 250, 140, 0.34);
+  --find-active-bg: #f1fa8c;
+  --find-active-fg: #282a36;
+  --alert-note: #8be9fd;
+  --alert-tip: #50fa7b;
+  --alert-important: #bd93f9;
+  --alert-warning: #ffb86c;
+  --alert-caution: #ff5555;
+  --scrollbar-track: #21222c;
+  --scrollbar-thumb: #44475a;
+  --scrollbar-thumb-hover: #6272a4;
+}

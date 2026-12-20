@@ -1,0 +1,63 @@
+/* @name: Paper */
+
+html[data-theme="light"] {
+  color-scheme: light;
+  --bg: #fbf7ef;
+  --bg-elevated: #f3ece0;
+  --bg-toolbar: #efe7d8;
+  --bg-hover: #e7dccb;
+  --bg-active: #ead9c3;
+  --text: #2b241d;
+  --text-muted: #6b5e51;
+  --border: #dfd4c2;
+  --border-muted: #ebe2d3;
+  --accent: #9a4f1b;
+  --accent-fg: #ffffff;
+  --code-bg: #f4ede1;
+  --inline-code-bg: rgba(138, 114, 88, 0.16);
+  --quote-border: #d0c1ab;
+  --table-alt: #f4ede1;
+  --shadow: 0 8px 24px rgba(74, 57, 39, 0.14);
+  --find-bg: #f8e3a3;
+  --find-active-bg: #d9822b;
+  --find-active-fg: #ffffff;
+  --alert-note: #2f6f9f;
+  --alert-tip: #2d7a47;
+  --alert-important: #7a4c9e;
+  --alert-warning: #9f6510;
+  --alert-caution: #b83227;
+  --scrollbar-track: #f3ece0;
+  --scrollbar-thumb: #cbbca6;
+  --scrollbar-thumb-hover: #a8967e;
+}
+
+html[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #141210;
+  --bg-elevated: #1c1916;
+  --bg-toolbar: #181512;
+  --bg-hover: #26221d;
+  --bg-active: rgba(224, 159, 90, 0.2);
+  --text: #ece4d8;
+  --text-muted: #a89d8e;
+  --border: #302a24;
+  --border-muted: #24201b;
+  --accent: #e09f5a;
+  --accent-fg: #141210;
+  --code-bg: #1c1916;
+  --inline-code-bg: rgba(208, 190, 165, 0.16);
+  --quote-border: #463d34;
+  --table-alt: #181512;
+  --shadow: 0 8px 28px rgba(0, 0, 0, 0.68);
+  --find-bg: rgba(224, 159, 90, 0.32);
+  --find-active-bg: #e09f5a;
+  --find-active-fg: #141210;
+  --alert-note: #6ba4d4;
+  --alert-tip: #67b87d;
+  --alert-important: #b98be0;
+  --alert-warning: #e0a64b;
+  --alert-caution: #e06b60;
+  --scrollbar-track: #181512;
+  --scrollbar-thumb: #3b342c;
+  --scrollbar-thumb-hover: #554b3f;
+}

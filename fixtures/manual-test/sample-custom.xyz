@@ -1,0 +1,3 @@
+Harmless CaelMark manual test fixture for a non-allowlisted custom extension (.xyz).
+By default, CaelMark reveals this file in File Explorer.
+If you add "xyz" under Preferences -> Security -> Allowed File Extensions, CaelMark will open it with its default Windows handler (or fall back cleanly if none is registered).

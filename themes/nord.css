@@ -1,0 +1,63 @@
+/* @name: Nord */
+
+html[data-theme="light"] {
+  color-scheme: light;
+  --bg: #eceff4;
+  --bg-elevated: #e5e9f0;
+  --bg-toolbar: #e5e9f0;
+  --bg-hover: #d8dee9;
+  --bg-active: #d0dce9;
+  --text: #2e3440;
+  --text-muted: #4c566a;
+  --border: #d8dee9;
+  --border-muted: #e1e6ef;
+  --accent: #3b608c;
+  --accent-fg: #ffffff;
+  --code-bg: #e5e9f0;
+  --inline-code-bg: rgba(76, 86, 106, 0.15);
+  --quote-border: #b8c4d8;
+  --table-alt: #e5e9f0;
+  --shadow: 0 8px 24px rgba(46, 52, 64, 0.15);
+  --find-bg: #ebcb8b;
+  --find-active-bg: #d08770;
+  --find-active-fg: #2e3440;
+  --alert-note: #3b608c;
+  --alert-tip: #558859;
+  --alert-important: #8f6c9a;
+  --alert-warning: #b07c2e;
+  --alert-caution: #bf616a;
+  --scrollbar-track: #e5e9f0;
+  --scrollbar-thumb: #b8c4d8;
+  --scrollbar-thumb-hover: #8fa1bf;
+}
+
+html[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #2e3440;
+  --bg-elevated: #3b4252;
+  --bg-toolbar: #272c36;
+  --bg-hover: #434c5e;
+  --bg-active: rgba(136, 192, 208, 0.22);
+  --text: #eceff4;
+  --text-muted: #d8dee9;
+  --border: #434c5e;
+  --border-muted: #3b4252;
+  --accent: #88c0d0;
+  --accent-fg: #2e3440;
+  --code-bg: #3b4252;
+  --inline-code-bg: rgba(216, 222, 233, 0.16);
+  --quote-border: #4c566a;
+  --table-alt: #343b48;
+  --shadow: 0 8px 28px rgba(15, 19, 25, 0.6);
+  --find-bg: rgba(235, 203, 139, 0.35);
+  --find-active-bg: #ebcb8b;
+  --find-active-fg: #2e3440;
+  --alert-note: #81a1c1;
+  --alert-tip: #a3be8c;
+  --alert-important: #b48ead;
+  --alert-warning: #ebcb8b;
+  --alert-caution: #bf616a;
+  --scrollbar-track: #272c36;
+  --scrollbar-thumb: #434c5e;
+  --scrollbar-thumb-hover: #5c6880;
+}

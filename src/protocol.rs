@@ -1,0 +1,1262 @@
+use crate::util::strip_verbatim_str;
+use percent_encoding::percent_decode_str;
+use std::borrow::Cow;
+use std::io::Read;
+use std::path::{Component, Path, PathBuf};
+
+pub const MAX_MDFILE_BYTES: u64 = 50 * 1024 * 1024;
+
+#[cfg(target_os = "windows")]
+pub const MDAPP_ORIGIN: &str = "http://mdapp.localhost";
+#[cfg(not(target_os = "windows"))]
+pub const MDAPP_ORIGIN: &str = "mdapp://localhost";
+
+#[cfg(target_os = "windows")]
+pub const MDFILE_ORIGIN: &str = "http://mdfile.localhost";
+#[cfg(not(target_os = "windows"))]
+pub const MDFILE_ORIGIN: &str = "mdfile://localhost";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistoryEntry {
+    pub path: PathBuf,
+    pub fragment: Option<String>,
+    pub scroll_y: Option<i32>,
+}
+
+impl HistoryEntry {
+    pub fn new(path: PathBuf, fragment: Option<String>) -> Self {
+        Self {
+            path,
+            fragment,
+            scroll_y: None,
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct History {
+    entries: Vec<HistoryEntry>,
+    index: Option<usize>,
+}
+
+impl History {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn push(&mut self, entry: HistoryEntry) {
+        if let Some(idx) = self.index {
+            if let Some(cur) = self.entries.get(idx) {
+                if cur.path == entry.path && cur.fragment == entry.fragment {
+                    return;
+                }
+            }
+            self.entries.truncate(idx + 1);
+        }
+        self.entries.push(entry);
+        self.index = Some(self.entries.len() - 1);
+    }
+
+    pub fn set_current_scroll_y(&mut self, scroll_y: Option<i32>) {
+        if let Some(idx) = self.index {
+            if let Some(cur) = self.entries.get_mut(idx) {
+                cur.scroll_y = scroll_y;
+            }
+        }
+    }
+
+    pub fn go_back(&mut self) -> Option<&HistoryEntry> {
+        let idx = self.index?;
+        if idx == 0 {
+            return None;
+        }
+        self.index = Some(idx - 1);
+        self.entries.get(idx - 1)
+    }
+
+    pub fn go_forward(&mut self) -> Option<&HistoryEntry> {
+        let idx = self.index?;
+        if idx + 1 >= self.entries.len() {
+            return None;
+        }
+        self.index = Some(idx + 1);
+        self.entries.get(idx + 1)
+    }
+
+    pub fn can_back(&self) -> bool {
+        matches!(self.index, Some(idx) if idx > 0)
+    }
+
+    pub fn can_forward(&self) -> bool {
+        matches!(self.index, Some(idx) if idx + 1 < self.entries.len())
+    }
+
+    pub fn current(&self) -> Option<&HistoryEntry> {
+        self.index.and_then(|idx| self.entries.get(idx))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MediaResponse {
+    pub bytes: Vec<u8>,
+    pub mime: &'static str,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProtocolError {
+    Forbidden,
+    NotFound,
+    PayloadTooLarge,
+    Io(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LinkAction {
+    Anchor(String),
+    External(String),
+    MarkdownFile {
+        path: PathBuf,
+        fragment: Option<String>,
+    },
+    OpenFile(PathBuf),
+    RevealInExplorer(PathBuf),
+    OpenFolder(PathBuf),
+    Blocked(String),
+}
+
+pub const SAFE_OPEN_EXTENSIONS: &[&str] = &[
+    "txt", "log", "pdf", "png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "avif", "tiff", "csv",
+    "tsv", "json", "yaml", "yml", "toml", "xml", "ini", "cfg", "conf", "rst", "adoc", "tex", "mp3",
+    "wav", "ogg", "mp4", "webm",
+];
+
+pub const DANGEROUS_EXTENSIONS: &[&str] = &[
+    "exe",
+    "com",
+    "bat",
+    "cmd",
+    "ps1",
+    "ps2",
+    "ps1xml",
+    "psm1",
+    "psd1",
+    "vbs",
+    "vbe",
+    "js",
+    "jse",
+    "wsf",
+    "wsh",
+    "ws",
+    "wsc",
+    "sct",
+    "msi",
+    "msp",
+    "mst",
+    "msix",
+    "msixbundle",
+    "appx",
+    "appxbundle",
+    "diagcab",
+    "scr",
+    "pif",
+    "hta",
+    "cpl",
+    "lnk",
+    "url",
+    "website",
+    "scf",
+    "library-ms",
+    "searchconnector-ms",
+    "settingcontent-ms",
+    "reg",
+    "inf",
+    "jar",
+    "jnlp",
+    "dll",
+    "sys",
+    "drv",
+    "ocx",
+    "chm",
+    "iso",
+    "img",
+    "vhd",
+    "vhdx",
+    "docm",
+    "xlsm",
+    "pptm",
+    "dotm",
+    "xltm",
+    "potm",
+    "appref-ms",
+    "application",
+    "gadget",
+    "msc",
+    "sh",
+    "py",
+    "rb",
+    "pl",
+    "php",
+    "svg",
+    "html",
+    "htm",
+    "xhtml",
+    "mht",
+    "mhtml",
+    "desktop",
+    "appimage",
+    "run",
+    "bash",
+    "zsh",
+    "fish",
+    "csh",
+    "ksh",
+    "deb",
+    "rpm",
+    "flatpak",
+    "flatpakref",
+    "snap",
+    "so",
+];
+
+pub fn default_allowed_extensions() -> Vec<String> {
+    SAFE_OPEN_EXTENSIONS
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect()
+}
+
+pub fn is_dangerous_extension(ext: &str) -> bool {
+    let clean = ext.trim().trim_start_matches('.');
+    DANGEROUS_EXTENSIONS
+        .iter()
+        .any(|d| clean.eq_ignore_ascii_case(d))
+}
+
+pub fn sanitize_allowed_extensions(raw: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for item in raw {
+        let clean = item.trim().trim_start_matches('.').to_ascii_lowercase();
+        if clean.is_empty() || clean.len() > 16 {
+            continue;
+        }
+        if !clean.chars().all(|c| {
+            c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '+' || c == '-'
+        }) {
+            continue;
+        }
+        if is_dangerous_extension(&clean) {
+            continue;
+        }
+        if !out.iter().any(|existing| existing == &clean) {
+            out.push(clean);
+        }
+    }
+    out
+}
+
+pub fn is_extension_allowed(path: &Path, open_safe_local_files: bool, allowed: &[String]) -> bool {
+    if !open_safe_local_files {
+        return false;
+    }
+    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+        return false;
+    };
+    if is_dangerous_extension(ext) {
+        return false;
+    }
+    allowed.iter().any(|a| ext.eq_ignore_ascii_case(a))
+}
+
+pub fn is_safe_open_extension(path: &Path) -> bool {
+    let defaults = default_allowed_extensions();
+    is_extension_allowed(path, true, &defaults)
+}
+
+pub fn find_git_root(start: &Path) -> Option<PathBuf> {
+    let start_dir = if start.is_file() {
+        start.parent()?
+    } else {
+        start
+    };
+    let mut cur = Some(start_dir);
+    while let Some(dir) = cur {
+        if dir.join(".git").exists() {
+            return Some(dir.to_path_buf());
+        }
+        cur = dir.parent();
+    }
+    None
+}
+
+pub fn mime_for_extension(ext: &str) -> Option<&'static str> {
+    match ext.to_ascii_lowercase().as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "gif" => Some("image/gif"),
+        "webp" => Some("image/webp"),
+        "svg" => Some("image/svg+xml"),
+        "bmp" => Some("image/bmp"),
+        "ico" => Some("image/x-icon"),
+        "avif" => Some("image/avif"),
+        "tiff" => Some("image/tiff"),
+        _ => None,
+    }
+}
+
+pub fn is_markdown_path(path: &Path) -> bool {
+    let Some(ext) = path.extension().and_then(|s| s.to_str()) else {
+        return false;
+    };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "md" | "markdown" | "mdown" | "mkd"
+    )
+}
+
+pub fn is_unc_path_str(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with(r"\\?\") {
+        let rest = &trimmed[4..];
+        let bytes = rest.as_bytes();
+        let is_verbatim_drive = bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && bytes[2] == b'\\';
+        return !is_verbatim_drive;
+    }
+    if lower.starts_with(r"\\.\")
+        || trimmed.starts_with(r"\??\")
+        || trimmed.starts_with(r"\\")
+        || trimmed.starts_with("//")
+    {
+        return true;
+    }
+    if lower.starts_with("file:////") || lower.starts_with(r"file://\\") {
+        return true;
+    }
+    if let Some(after_scheme) = lower.strip_prefix("file://") {
+        if !after_scheme.starts_with('/') {
+            return true;
+        }
+    }
+    false
+}
+
+fn has_windows_drive_prefix(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
+}
+
+fn normalize_join(base: &Path, rel: &str) -> PathBuf {
+    let mut out = base.to_path_buf();
+    for seg in rel.split(['/', '\\']) {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                out.pop();
+            }
+            part => out.push(part),
+        }
+    }
+    out
+}
+
+fn ascend_without_root(start: &Path, max_levels: usize) -> PathBuf {
+    let mut base = start.to_path_buf();
+    for _ in 0..max_levels {
+        if let Some(p) = base.parent() {
+            if !p.as_os_str().is_empty() && p.parent().is_some() {
+                base = p.to_path_buf();
+            } else {
+                break;
+            }
+        } else {
+            break;
+        }
+    }
+    base
+}
+
+pub fn resolve_mdfile_request(
+    uri_path: &str,
+    doc_dir: &Path,
+    git_root: Option<&Path>,
+) -> Result<MediaResponse, ProtocolError> {
+    resolve_mdfile_request_with_limit(uri_path, doc_dir, git_root, MAX_MDFILE_BYTES)
+}
+
+pub fn resolve_mdfile_request_with_limit(
+    uri_path: &str,
+    doc_dir: &Path,
+    git_root: Option<&Path>,
+    max_bytes: u64,
+) -> Result<MediaResponse, ProtocolError> {
+    let path_only = uri_path.split(['?', '#']).next().unwrap_or(uri_path);
+
+    let (base, encoded_tail): (Cow<'_, Path>, &str) =
+        if let Some(rest) = path_only.strip_prefix("/rel/") {
+            (Cow::Borrowed(doc_dir), rest)
+        } else if let Some(rest) = path_only.strip_prefix("/root/") {
+            (Cow::Borrowed(git_root.unwrap_or(doc_dir)), rest)
+        } else if let Some(rest) = path_only.strip_prefix("/up/") {
+            let Some((levels_str, tail)) = rest.split_once('/') else {
+                return Err(ProtocolError::Forbidden);
+            };
+            if levels_str.is_empty() || !levels_str.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(ProtocolError::Forbidden);
+            }
+            let levels = levels_str
+                .parse::<usize>()
+                .map_err(|_| ProtocolError::Forbidden)?;
+            if !(1..=64).contains(&levels) {
+                return Err(ProtocolError::Forbidden);
+            }
+            let mut ascended = doc_dir.to_path_buf();
+            for _ in 0..levels {
+                if !ascended.pop() {
+                    return Err(ProtocolError::Forbidden);
+                }
+            }
+            (Cow::Owned(ascended), tail)
+        } else {
+            return Err(ProtocolError::Forbidden);
+        };
+
+    let decoded = percent_decode_str(encoded_tail)
+        .decode_utf8()
+        .map_err(|_| ProtocolError::Forbidden)?
+        .into_owned();
+
+    if decoded.contains('\0')
+        || decoded.is_empty()
+        || is_unc_path_str(&decoded)
+        || decoded.starts_with('/')
+        || decoded.starts_with('\\')
+        || has_windows_drive_prefix(&decoded)
+    {
+        return Err(ProtocolError::Forbidden);
+    }
+
+    let candidate = normalize_join(&base, &decoded);
+
+    if is_unc_path_str(&candidate.to_string_lossy()) {
+        return Err(ProtocolError::Forbidden);
+    }
+
+    // Check extension before disk access so non-media files are always Forbidden.
+    let ext = candidate
+        .extension()
+        .and_then(|s| s.to_str())
+        .ok_or(ProtocolError::Forbidden)?;
+    let mime = mime_for_extension(ext).ok_or(ProtocolError::Forbidden)?;
+
+    let canonical = match std::fs::canonicalize(&candidate) {
+        Ok(p) => p,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(ProtocolError::NotFound),
+        Err(e) => return Err(ProtocolError::Io(e.to_string())),
+    };
+
+    if is_unc_path_str(&canonical.to_string_lossy()) {
+        return Err(ProtocolError::Forbidden);
+    }
+
+    let allowed_root = if let Some(root) = git_root {
+        std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf())
+    } else {
+        let canon_doc_dir =
+            std::fs::canonicalize(doc_dir).unwrap_or_else(|_| doc_dir.to_path_buf());
+        ascend_without_root(&canon_doc_dir, 2)
+    };
+    if !canonical.starts_with(&allowed_root) {
+        return Err(ProtocolError::Forbidden);
+    }
+
+    let file = std::fs::File::open(&canonical).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            ProtocolError::NotFound
+        } else {
+            ProtocolError::Io(e.to_string())
+        }
+    })?;
+    if let Ok(meta) = file.metadata() {
+        if meta.len() > max_bytes {
+            return Err(ProtocolError::PayloadTooLarge);
+        }
+    }
+
+    let mut bytes = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|e| ProtocolError::Io(e.to_string()))?;
+    if bytes.len() as u64 > max_bytes {
+        return Err(ProtocolError::PayloadTooLarge);
+    }
+
+    Ok(MediaResponse { bytes, mime })
+}
+
+pub fn classify_link(href: &str, doc_dir: Option<&Path>, git_root: Option<&Path>) -> LinkAction {
+    let defaults = default_allowed_extensions();
+    classify_link_with_policy(href, doc_dir, git_root, true, &defaults)
+}
+
+pub fn classify_link_with_policy(
+    href: &str,
+    doc_dir: Option<&Path>,
+    git_root: Option<&Path>,
+    open_safe_local_files: bool,
+    allowed_exts: &[String],
+) -> LinkAction {
+    let trimmed = href.trim();
+    if trimmed.is_empty() {
+        return LinkAction::Blocked("empty link".to_string());
+    }
+    if let Some(frag) = trimmed.strip_prefix('#') {
+        return LinkAction::Anchor(frag.to_string());
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("mailto:")
+    {
+        return LinkAction::External(trimmed.to_string());
+    }
+    if lower.starts_with("javascript:")
+        || lower.starts_with("vbscript:")
+        || lower.starts_with("data:")
+        || is_unc_path_str(trimmed)
+    {
+        return LinkAction::Blocked(trimmed.to_string());
+    }
+
+    let (raw_path, fragment) = match trimmed.split_once('#') {
+        Some((p, f)) => (p, Some(f.to_string())),
+        None => (trimmed, None),
+    };
+
+    let Ok(decoded_cow) = percent_decode_str(raw_path).decode_utf8() else {
+        return LinkAction::Blocked(trimmed.to_string());
+    };
+    let decoded = decoded_cow.as_ref();
+    if decoded.contains('\0') || is_unc_path_str(decoded) {
+        return LinkAction::Blocked(trimmed.to_string());
+    }
+
+    // Reject arbitrary scheme prefixes other than Windows drive letters.
+    if let Some(colon_idx) = decoded.find(':') {
+        let is_drive = colon_idx == 1 && decoded.as_bytes()[0].is_ascii_alphabetic();
+        if !is_drive {
+            return LinkAction::Blocked(trimmed.to_string());
+        }
+    }
+
+    let resolved = if has_windows_drive_prefix(decoded) {
+        PathBuf::from(decoded)
+    } else if let Some(stripped) = decoded.strip_prefix('/') {
+        let Some(base) = git_root.or(doc_dir) else {
+            return LinkAction::Blocked(trimmed.to_string());
+        };
+        normalize_join(base, stripped)
+    } else {
+        let Some(base) = doc_dir else {
+            return LinkAction::Blocked(trimmed.to_string());
+        };
+        normalize_join(base, decoded)
+    };
+
+    if is_unc_path_str(&resolved.to_string_lossy()) {
+        return LinkAction::Blocked(trimmed.to_string());
+    }
+
+    // Strip any prefix components like `..` that didn't resolve cleanly; canonicalize if present.
+    let target = if resolved.exists() {
+        match std::fs::canonicalize(&resolved) {
+            Ok(c) => c,
+            Err(_) => resolved,
+        }
+    } else {
+        let mut clean = PathBuf::new();
+        for comp in resolved.components() {
+            match comp {
+                Component::ParentDir => {
+                    clean.pop();
+                }
+                Component::CurDir => {}
+                other => clean.push(other.as_os_str()),
+            }
+        }
+        clean
+    };
+
+    if is_unc_path_str(&target.to_string_lossy()) {
+        return LinkAction::Blocked(trimmed.to_string());
+    }
+
+    if is_markdown_path(&target) {
+        return LinkAction::MarkdownFile {
+            path: target,
+            fragment,
+        };
+    }
+
+    if target.is_dir() {
+        LinkAction::OpenFolder(target)
+    } else if target.is_file() {
+        if is_extension_allowed(&target, open_safe_local_files, allowed_exts) {
+            LinkAction::OpenFile(target)
+        } else {
+            LinkAction::RevealInExplorer(target)
+        }
+    } else {
+        LinkAction::Blocked(trimmed.to_string())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct LinkPreview {
+    pub kind: &'static str,
+    pub label: String,
+}
+
+pub fn format_link_preview(action: &LinkAction) -> LinkPreview {
+    match action {
+        LinkAction::Anchor(id) => LinkPreview {
+            kind: "anchor",
+            label: format!("#{id}"),
+        },
+        LinkAction::External(url) => LinkPreview {
+            kind: "external",
+            label: url.clone(),
+        },
+        LinkAction::MarkdownFile { path, fragment } => {
+            let clean = strip_verbatim_str(path);
+            let base_label = match fragment.as_deref().filter(|f| !f.is_empty()) {
+                Some(frag) => format!("{clean}#{frag}"),
+                None => clean,
+            };
+            if path.is_file() {
+                LinkPreview {
+                    kind: "markdown",
+                    label: base_label,
+                }
+            } else {
+                LinkPreview {
+                    kind: "missing",
+                    label: format!("{base_label} (not found)"),
+                }
+            }
+        }
+        LinkAction::OpenFile(path) => LinkPreview {
+            kind: "file",
+            label: format!("Open file: {}", strip_verbatim_str(path)),
+        },
+        LinkAction::RevealInExplorer(path) => LinkPreview {
+            kind: "explorer",
+            label: if cfg!(target_os = "windows") {
+                format!("Reveal in Explorer: {}", strip_verbatim_str(path))
+            } else {
+                format!("Reveal in File Manager: {}", strip_verbatim_str(path))
+            },
+        },
+        LinkAction::OpenFolder(path) => LinkPreview {
+            kind: "folder",
+            label: format!("Open folder: {}", strip_verbatim_str(path)),
+        },
+        LinkAction::Blocked(raw) => LinkPreview {
+            kind: "blocked",
+            label: format!("Blocked: {raw}"),
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn test_mime_allowlist_and_blocked_extensions() {
+        let allowed = [
+            ("png", "image/png"),
+            ("PNG", "image/png"),
+            ("jpg", "image/jpeg"),
+            ("jpeg", "image/jpeg"),
+            ("gif", "image/gif"),
+            ("webp", "image/webp"),
+            ("svg", "image/svg+xml"),
+            ("bmp", "image/bmp"),
+            ("ico", "image/x-icon"),
+            ("avif", "image/avif"),
+            ("tiff", "image/tiff"),
+        ];
+        for (ext, expected) in allowed {
+            assert_eq!(mime_for_extension(ext), Some(expected), "ext={ext}");
+        }
+        for blocked in ["exe", "txt", "html", "js", "env", "ps1", "md", "pdf"] {
+            assert_eq!(mime_for_extension(blocked), None, "blocked={blocked}");
+        }
+    }
+
+    #[test]
+    fn test_resolve_mdfile_relative_parent_git_root_spaces_and_unicode() {
+        let root = TempDir::new().unwrap();
+        std::fs::create_dir(root.path().join(".git")).unwrap();
+        let docs = root.path().join("docs");
+        let assets = root.path().join("assets");
+        let spaced = docs.join("my images");
+        std::fs::create_dir_all(&docs).unwrap();
+        std::fs::create_dir_all(&assets).unwrap();
+        std::fs::create_dir_all(&spaced).unwrap();
+
+        let png_bytes = b"\x89PNG\r\n\x1a\n";
+        std::fs::write(spaced.join("café pic.png"), png_bytes).unwrap();
+        std::fs::write(assets.join("logo.svg"), b"<svg></svg>").unwrap();
+
+        let git_root = find_git_root(&docs).unwrap();
+        assert_eq!(git_root, root.path());
+
+        let resp1 = resolve_mdfile_request(
+            "/rel/my%20images/caf%C3%A9%20pic.png",
+            &docs,
+            Some(&git_root),
+        )
+        .unwrap();
+        assert_eq!(resp1.mime, "image/png");
+        assert_eq!(resp1.bytes, png_bytes);
+
+        let resp2 =
+            resolve_mdfile_request("/rel/../assets/logo.svg", &docs, Some(&git_root)).unwrap();
+        assert_eq!(resp2.mime, "image/svg+xml");
+
+        let resp2_up =
+            resolve_mdfile_request("/up/1/assets/logo.svg", &docs, Some(&git_root)).unwrap();
+        assert_eq!(resp2_up.mime, "image/svg+xml");
+
+        let resp3 =
+            resolve_mdfile_request("/root/assets/logo.svg", &docs, Some(&git_root)).unwrap();
+        assert_eq!(resp3.mime, "image/svg+xml");
+    }
+
+    #[test]
+    fn test_resolve_mdfile_blocks_unc_and_non_media() {
+        let root = TempDir::new().unwrap();
+        std::fs::write(root.path().join("secret.txt"), b"secret").unwrap();
+
+        assert_eq!(
+            resolve_mdfile_request("/rel/secret.txt", root.path(), None),
+            Err(ProtocolError::Forbidden)
+        );
+        assert_eq!(
+            resolve_mdfile_request("/rel/%5C%5Cserver%5Cshare%5Ca.png", root.path(), None),
+            Err(ProtocolError::Forbidden)
+        );
+        assert_eq!(
+            resolve_mdfile_request("/rel///server/share/a.png", root.path(), None),
+            Err(ProtocolError::Forbidden)
+        );
+        assert_eq!(
+            resolve_mdfile_request("/rel/C:/Windows/win.ini", root.path(), None),
+            Err(ProtocolError::Forbidden)
+        );
+    }
+
+    #[test]
+    fn test_classify_link_all_cases() {
+        let root = TempDir::new().unwrap();
+        std::fs::create_dir(root.path().join(".git")).unwrap();
+        let docs = root.path().join("docs");
+        let sub = docs.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        let other_md = root.path().join("GUIDE.markdown");
+        let data_txt = docs.join("notes.txt");
+        let unsafe_bat = docs.join("run.bat");
+        std::fs::write(&other_md, "# Guide").unwrap();
+        std::fs::write(&data_txt, "hello").unwrap();
+        std::fs::write(&unsafe_bat, "@echo off").unwrap();
+
+        assert_eq!(
+            classify_link("#install-steps", Some(&docs), Some(root.path())),
+            LinkAction::Anchor("install-steps".to_string())
+        );
+        assert_eq!(
+            classify_link("https://example.com/a", Some(&docs), Some(root.path())),
+            LinkAction::External("https://example.com/a".to_string())
+        );
+        assert_eq!(
+            classify_link("mailto:dev@example.com", Some(&docs), Some(root.path())),
+            LinkAction::External("mailto:dev@example.com".to_string())
+        );
+
+        match classify_link("../GUIDE.markdown#usage", Some(&docs), Some(root.path())) {
+            LinkAction::MarkdownFile { path, fragment } => {
+                assert_eq!(
+                    std::fs::canonicalize(&path).unwrap(),
+                    std::fs::canonicalize(&other_md).unwrap()
+                );
+                assert_eq!(fragment.as_deref(), Some("usage"));
+            }
+            other => panic!("unexpected: {other:?}"),
+        }
+
+        match classify_link("notes.txt", Some(&docs), Some(root.path())) {
+            LinkAction::OpenFile(p) => {
+                assert_eq!(
+                    std::fs::canonicalize(&p).unwrap(),
+                    std::fs::canonicalize(&data_txt).unwrap()
+                );
+            }
+            other => panic!("unexpected: {other:?}"),
+        }
+
+        match classify_link("run.bat", Some(&docs), Some(root.path())) {
+            LinkAction::RevealInExplorer(p) => {
+                assert_eq!(
+                    std::fs::canonicalize(&p).unwrap(),
+                    std::fs::canonicalize(&unsafe_bat).unwrap()
+                );
+            }
+            other => panic!("unexpected: {other:?}"),
+        }
+
+        match classify_link("sub", Some(&docs), Some(root.path())) {
+            LinkAction::OpenFolder(p) => {
+                assert_eq!(
+                    std::fs::canonicalize(&p).unwrap(),
+                    std::fs::canonicalize(&sub).unwrap()
+                );
+            }
+            other => panic!("unexpected: {other:?}"),
+        }
+
+        assert!(matches!(
+            classify_link(r"\\server\share\file.md", Some(&docs), Some(root.path())),
+            LinkAction::Blocked(_)
+        ));
+        assert!(matches!(
+            classify_link("javascript:alert(1)", Some(&docs), Some(root.path())),
+            LinkAction::Blocked(_)
+        ));
+    }
+
+    #[test]
+    fn test_history_back_forward_and_branch_truncation() {
+        let mut h = History::new();
+        assert!(!h.can_back());
+        assert!(!h.can_forward());
+
+        let a = HistoryEntry::new(PathBuf::from("a.md"), None);
+        let b = HistoryEntry::new(PathBuf::from("b.md"), Some("top".into()));
+        let c = HistoryEntry::new(PathBuf::from("c.md"), None);
+
+        h.push(a.clone());
+        assert_eq!(h.current(), Some(&a));
+        assert!(!h.can_back());
+
+        h.push(b.clone());
+        assert!(h.can_back());
+        assert!(!h.can_forward());
+
+        assert_eq!(h.go_back(), Some(&a));
+        assert!(!h.can_back());
+        assert!(h.can_forward());
+
+        h.push(c.clone());
+        assert_eq!(h.current(), Some(&c));
+        assert!(h.can_back());
+        assert!(!h.can_forward());
+        assert_eq!(h.go_back(), Some(&a));
+        assert_eq!(h.go_forward(), Some(&c));
+    }
+
+    #[test]
+    fn test_history_anchor_jumps_within_same_file() {
+        let mut h = History::new();
+        let file = PathBuf::from(r"C:\docs\README.md");
+
+        h.push(HistoryEntry::new(file.clone(), None));
+        h.set_current_scroll_y(Some(420));
+        h.push(HistoryEntry::new(file.clone(), Some("section-1".into())));
+
+        // Duplicate same path + fragment is ignored even if scroll_y differs
+        h.set_current_scroll_y(Some(900));
+        h.push(HistoryEntry::new(file.clone(), Some("section-1".into())));
+        assert_eq!(h.entries.len(), 2);
+
+        h.push(HistoryEntry::new(file.clone(), Some("section-2".into())));
+        assert!(h.can_back());
+
+        let back1 = h.go_back().unwrap();
+        assert_eq!(back1.fragment.as_deref(), Some("section-1"));
+        assert_eq!(back1.scroll_y, Some(900));
+
+        let back0 = h.go_back().unwrap();
+        assert_eq!(back0.fragment, None);
+        assert_eq!(back0.scroll_y, Some(420));
+        assert!(!h.can_back());
+        assert!(h.can_forward());
+
+        let fwd1 = h.go_forward().unwrap();
+        assert_eq!(fwd1.fragment.as_deref(), Some("section-1"));
+    }
+
+    #[test]
+    fn test_format_link_preview_all_variants() {
+        let dir = TempDir::new().unwrap();
+        let existing_md = dir.path().join("GUIDE.md");
+        std::fs::write(&existing_md, "# Guide").unwrap();
+        let missing_md = dir.path().join("MISSING.md");
+
+        assert_eq!(
+            format_link_preview(&LinkAction::Anchor("intro".into())),
+            LinkPreview {
+                kind: "anchor",
+                label: "#intro".into(),
+            }
+        );
+        assert_eq!(
+            format_link_preview(&LinkAction::External("https://example.com".into())),
+            LinkPreview {
+                kind: "external",
+                label: "https://example.com".into(),
+            }
+        );
+        let existing_input = if cfg!(target_os = "windows") {
+            PathBuf::from(format!(r"\\?\{}", existing_md.display()))
+        } else {
+            existing_md.clone()
+        };
+        assert_eq!(
+            format_link_preview(&LinkAction::MarkdownFile {
+                path: existing_input,
+                fragment: Some("usage".into()),
+            }),
+            LinkPreview {
+                kind: "markdown",
+                label: format!("{}#usage", existing_md.display()),
+            }
+        );
+        assert_eq!(
+            format_link_preview(&LinkAction::MarkdownFile {
+                path: missing_md.clone(),
+                fragment: None,
+            }),
+            LinkPreview {
+                kind: "missing",
+                label: format!("{} (not found)", missing_md.display()),
+            }
+        );
+        assert_eq!(
+            format_link_preview(&LinkAction::OpenFile(PathBuf::from(
+                r"\\?\C:\docs\notes.txt"
+            ))),
+            LinkPreview {
+                kind: "file",
+                label: r"Open file: C:\docs\notes.txt".into(),
+            }
+        );
+        assert_eq!(
+            format_link_preview(&LinkAction::RevealInExplorer(PathBuf::from(
+                r"\\?\C:\docs\run.bat"
+            ))),
+            LinkPreview {
+                kind: "explorer",
+                label: if cfg!(target_os = "windows") {
+                    r"Reveal in Explorer: C:\docs\run.bat".into()
+                } else {
+                    r"Reveal in File Manager: C:\docs\run.bat".into()
+                },
+            }
+        );
+        assert_eq!(
+            format_link_preview(&LinkAction::OpenFolder(PathBuf::from(r"C:\docs\sub"))),
+            LinkPreview {
+                kind: "folder",
+                label: r"Open folder: C:\docs\sub".into(),
+            }
+        );
+        assert_eq!(
+            format_link_preview(&LinkAction::Blocked("javascript:alert(1)".into())),
+            LinkPreview {
+                kind: "blocked",
+                label: "Blocked: javascript:alert(1)".into(),
+            }
+        );
+    }
+
+    #[test]
+    fn test_resolve_mdfile_blocks_traversal_above_git_root_and_excess_parent_depth() {
+        let outer = TempDir::new().unwrap();
+        let outside_img = outer.path().join("outside.png");
+        std::fs::write(&outside_img, b"\x89PNG\r\n\x1a\n").unwrap();
+
+        let repo = outer.path().join("repo");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        let docs = repo.join("docs");
+        std::fs::create_dir_all(&docs).unwrap();
+
+        // With git_root: escaping above repo root is Forbidden
+        assert_eq!(
+            resolve_mdfile_request("/rel/../../outside.png", &docs, Some(&repo)),
+            Err(ProtocolError::Forbidden)
+        );
+        assert_eq!(
+            resolve_mdfile_request("/up/2/outside.png", &docs, Some(&repo)),
+            Err(ProtocolError::Forbidden)
+        );
+
+        // Without git_root: escaping > 2 parent directories above doc_dir is Forbidden
+        let deep = outer.path().join("a").join("b").join("c").join("d");
+        std::fs::create_dir_all(&deep).unwrap();
+        assert_eq!(
+            resolve_mdfile_request("/rel/../../../../outside.png", &deep, None),
+            Err(ProtocolError::Forbidden)
+        );
+        assert_eq!(
+            resolve_mdfile_request("/up/4/outside.png", &deep, None),
+            Err(ProtocolError::Forbidden)
+        );
+        // 2 levels up without git_root is allowed
+        let mid_ok = outer.path().join("a").join("b");
+        assert!(resolve_mdfile_request("/rel/../../outside.png", &mid_ok, None).is_ok());
+        assert!(resolve_mdfile_request("/up/2/outside.png", &mid_ok, None).is_ok());
+    }
+
+    #[test]
+    fn test_resolve_mdfile_rejects_invalid_up_routes() {
+        let dir = TempDir::new().unwrap();
+        std::fs::write(dir.path().join("a.png"), b"\x89PNG\r\n\x1a\n").unwrap();
+
+        for bad in [
+            "/up/0/a.png",
+            "/up/abc/a.png",
+            "/up/65/a.png",
+            "/up/1/",
+            "/up/1",
+            "/up/1//server/share/a.png",
+        ] {
+            assert_eq!(
+                resolve_mdfile_request(bad, dir.path(), None),
+                Err(ProtocolError::Forbidden),
+                "expected Forbidden for {bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_sanitize_allowed_extensions_strips_dangerous_and_normalizes() {
+        let raw = vec![
+            ".PDF".to_string(),
+            "  bat ".to_string(),
+            ".EXE".to_string(),
+            "docx".to_string(),
+            "pdf".to_string(),
+            "ps1".to_string(),
+            "bad/ext".to_string(),
+            "".to_string(),
+            "c++".to_string(),
+        ];
+        assert_eq!(
+            sanitize_allowed_extensions(&raw),
+            vec!["pdf", "docx", "c++"]
+        );
+        assert!(is_dangerous_extension(".bat"));
+        assert!(is_dangerous_extension("EXE"));
+        assert!(!is_dangerous_extension("pdf"));
+    }
+
+    #[test]
+    fn test_classify_link_with_policy_respects_toggle_custom_list_and_blocklist() {
+        let dir = TempDir::new().unwrap();
+        let txt = dir.path().join("notes.txt");
+        let docx = dir.path().join("spec.docx");
+        let bat = dir.path().join("run.bat");
+        std::fs::write(&txt, "hi").unwrap();
+        std::fs::write(&docx, "doc").unwrap();
+        std::fs::write(&bat, "@echo off").unwrap();
+
+        let custom = vec!["docx".to_string(), "bat".to_string()];
+
+        // Toggle off: even allowed .docx reveals in Explorer
+        assert!(matches!(
+            classify_link_with_policy("spec.docx", Some(dir.path()), None, false, &custom),
+            LinkAction::RevealInExplorer(_)
+        ));
+        assert!(matches!(
+            classify_link_with_policy("notes.txt", Some(dir.path()), None, false, &custom),
+            LinkAction::RevealInExplorer(_)
+        ));
+
+        // Toggle on with custom list: .docx opens directly, .txt (not in custom) reveals, .bat STILL blocked
+        assert!(matches!(
+            classify_link_with_policy("spec.docx", Some(dir.path()), None, true, &custom),
+            LinkAction::OpenFile(_)
+        ));
+        assert!(matches!(
+            classify_link_with_policy("notes.txt", Some(dir.path()), None, true, &custom),
+            LinkAction::RevealInExplorer(_)
+        ));
+        assert!(matches!(
+            classify_link_with_policy("run.bat", Some(dir.path()), None, true, &custom),
+            LinkAction::RevealInExplorer(_)
+        ));
+    }
+
+    #[test]
+    fn test_is_unc_path_str_blocks_unc_and_device_paths_allows_verbatim_drives() {
+        assert!(!is_unc_path_str(r"C:\docs\README.md"));
+        assert!(!is_unc_path_str(r"\\?\C:\docs\README.md"));
+        assert!(!is_unc_path_str(r"\\?\d:\a\b.md"));
+
+        assert!(is_unc_path_str(r"\\server\share\a.md"));
+        assert!(is_unc_path_str(r"//server/share/a.md"));
+        assert!(is_unc_path_str(r"\\?\UNC\server\share\a.md"));
+        assert!(is_unc_path_str(
+            r"\\?\GLOBALROOT\Device\Mup\server\share\a.md"
+        ));
+        assert!(is_unc_path_str(
+            r"\\?\Volume{00000000-0000-0000-0000-000000000000}\a.md"
+        ));
+        assert!(is_unc_path_str(r"\\?\Pipe\MyPipe"));
+        assert!(is_unc_path_str(r"\\?\C:/docs/README.md"));
+        assert!(is_unc_path_str(r"\\.\PhysicalDrive0"));
+        assert!(is_unc_path_str(r"\\.\UNC\server\share\a.md"));
+        assert!(is_unc_path_str(r"\??\C:\docs\README.md"));
+        assert!(is_unc_path_str("file:////server/share/a.md"));
+        assert!(is_unc_path_str(r"file://\\server\share\a.md"));
+        assert!(is_unc_path_str("file://server/share/a.md"));
+        assert!(!is_unc_path_str("file:///C:/docs/a.md"));
+    }
+
+    #[test]
+    fn test_svg_and_newly_blocked_dangerous_extensions_cannot_be_enabled() {
+        assert!(!is_safe_open_extension(Path::new("diagram.svg")));
+
+        let newly_blocked = [
+            "svg",
+            "html",
+            "htm",
+            "xhtml",
+            "mht",
+            "mhtml",
+            "scf",
+            "library-ms",
+            "searchconnector-ms",
+            "settingcontent-ms",
+            "msix",
+            "msixbundle",
+            "appx",
+            "appxbundle",
+            "diagcab",
+            "ps2",
+            "ps1xml",
+            "sct",
+            "wsc",
+            "ws",
+            "jnlp",
+            "website",
+            "desktop",
+            "appimage",
+        ];
+
+        for ext in newly_blocked {
+            assert!(is_dangerous_extension(ext), "expected dangerous: {ext}");
+            assert!(
+                sanitize_allowed_extensions(&[ext.to_string()]).is_empty(),
+                "expected stripped from allowlist: {ext}"
+            );
+        }
+
+        let dir = TempDir::new().unwrap();
+        let svg = dir.path().join("diagram.svg");
+        let html = dir.path().join("page.html");
+        let msix = dir.path().join("app.msix");
+        let scf = dir.path().join("cmd.scf");
+        std::fs::write(&svg, "<svg></svg>").unwrap();
+        std::fs::write(&html, "<h1>hi</h1>").unwrap();
+        std::fs::write(&msix, "pkg").unwrap();
+        std::fs::write(&scf, "[Shell]").unwrap();
+
+        let forced: Vec<String> = newly_blocked.iter().map(|s| (*s).to_string()).collect();
+        for (name, p) in [
+            ("diagram.svg", &svg),
+            ("page.html", &html),
+            ("app.msix", &msix),
+            ("cmd.scf", &scf),
+        ] {
+            assert!(
+                !is_extension_allowed(p, true, &forced),
+                "should never allow {name}"
+            );
+            assert!(
+                matches!(
+                    classify_link_with_policy(name, Some(dir.path()), None, true, &forced),
+                    LinkAction::RevealInExplorer(_)
+                ),
+                "expected RevealInExplorer for {name}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_resolve_mdfile_enforces_size_limit() {
+        let dir = TempDir::new().unwrap();
+        let small = dir.path().join("small.png");
+        let big = dir.path().join("big.png");
+        std::fs::write(&small, [1u8; 8]).unwrap();
+        std::fs::write(&big, [2u8; 32]).unwrap();
+
+        let ok = resolve_mdfile_request_with_limit("/rel/small.png", dir.path(), None, 16)
+            .expect("small image within limit should succeed");
+        assert_eq!(ok.bytes.len(), 8);
+
+        let err = resolve_mdfile_request_with_limit("/rel/big.png", dir.path(), None, 16);
+        assert_eq!(err, Err(ProtocolError::PayloadTooLarge));
+    }
+
+    #[test]
+    fn test_ascend_without_root_never_widens_to_drive_root() {
+        #[cfg(target_os = "windows")]
+        {
+            assert_eq!(
+                ascend_without_root(Path::new(r"C:\docs"), 2),
+                PathBuf::from(r"C:\docs")
+            );
+            assert_eq!(
+                ascend_without_root(Path::new(r"C:\a\b"), 2),
+                PathBuf::from(r"C:\a")
+            );
+            assert_eq!(
+                ascend_without_root(Path::new(r"C:\a\b\c"), 2),
+                PathBuf::from(r"C:\a")
+            );
+            assert_eq!(
+                ascend_without_root(Path::new(r"\\?\C:\docs"), 2),
+                PathBuf::from(r"\\?\C:\docs")
+            );
+            assert_eq!(
+                ascend_without_root(Path::new(r"\\?\C:\a\b"), 2),
+                PathBuf::from(r"\\?\C:\a")
+            );
+            assert_eq!(
+                ascend_without_root(Path::new(r"C:\"), 2),
+                PathBuf::from(r"C:\")
+            );
+        }
+
+        #[cfg(unix)]
+        {
+            assert_eq!(
+                ascend_without_root(Path::new("/docs"), 2),
+                PathBuf::from("/docs")
+            );
+            assert_eq!(
+                ascend_without_root(Path::new("/a/b"), 2),
+                PathBuf::from("/a")
+            );
+            assert_eq!(
+                ascend_without_root(Path::new("/a/b/c"), 2),
+                PathBuf::from("/a")
+            );
+            assert_eq!(ascend_without_root(Path::new("/"), 2), PathBuf::from("/"));
+        }
+    }
+}

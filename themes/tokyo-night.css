@@ -1,0 +1,63 @@
+/* @name: Tokyo Night */
+
+html[data-theme="light"] {
+  color-scheme: light;
+  --bg: #e1e2e7;
+  --bg-elevated: #d5d6db;
+  --bg-toolbar: #cbccd4;
+  --bg-hover: #c4c5cf;
+  --bg-active: rgba(52, 84, 138, 0.16);
+  --text: #343b58;
+  --text-muted: #565a6e;
+  --border: #c1c3cc;
+  --border-muted: #d0d1d9;
+  --accent: #1b5bbf;
+  --accent-fg: #ffffff;
+  --code-bg: #d5d6db;
+  --inline-code-bg: rgba(86, 90, 110, 0.15);
+  --quote-border: #9699a3;
+  --table-alt: #d8d9df;
+  --shadow: 0 8px 24px rgba(52, 59, 88, 0.16);
+  --find-bg: #e0c482;
+  --find-active-bg: #965027;
+  --find-active-fg: #e1e2e7;
+  --alert-note: #1b5bbf;
+  --alert-tip: #485e30;
+  --alert-important: #7847bd;
+  --alert-warning: #8f5e15;
+  --alert-caution: #c64343;
+  --scrollbar-track: #d5d6db;
+  --scrollbar-thumb: #b4b5bf;
+  --scrollbar-thumb-hover: #898b99;
+}
+
+html[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #1a1b26;
+  --bg-elevated: #24283b;
+  --bg-toolbar: #16161e;
+  --bg-hover: #292e42;
+  --bg-active: rgba(122, 162, 247, 0.22);
+  --text: #c0caf5;
+  --text-muted: #9aa5ce;
+  --border: #333952;
+  --border-muted: #24283b;
+  --accent: #7aa2f7;
+  --accent-fg: #16161e;
+  --code-bg: #16161e;
+  --inline-code-bg: rgba(154, 165, 206, 0.18);
+  --quote-border: #414868;
+  --table-alt: #1f2335;
+  --shadow: 0 8px 28px rgba(10, 11, 16, 0.72);
+  --find-bg: rgba(224, 175, 104, 0.34);
+  --find-active-bg: #e0af68;
+  --find-active-fg: #16161e;
+  --alert-note: #7aa2f7;
+  --alert-tip: #9ece6a;
+  --alert-important: #bb9af7;
+  --alert-warning: #e0af68;
+  --alert-caution: #f7768e;
+  --scrollbar-track: #16161e;
+  --scrollbar-thumb: #333952;
+  --scrollbar-thumb-hover: #495175;
+}

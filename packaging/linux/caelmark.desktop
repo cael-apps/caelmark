@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=CaelMark
+GenericName=Markdown Viewer
+Comment=Fast, single-binary offline Markdown viewer
+Exec=/usr/bin/caelmark %f
+Icon=caelmark
+Terminal=false
+Categories=Utility;TextEditor;Viewer;
+MimeType=text/markdown;text/x-markdown;
+StartupNotify=true

@@ -1,0 +1,5 @@
+CaelMark manual test fixture — sample non-Markdown file.
+By default, .txt is allowlisted so clicking a link to this file opens it
+in your default Windows text editor. If you disable direct opening or remove
+"txt" under Preferences -> Security, clicking it reveals the file safely in
+Windows File Explorer (explorer.exe /select,...) instead.

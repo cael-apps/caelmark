@@ -1,0 +1,63 @@
+/* @name: GitHub */
+
+html[data-theme="light"] {
+  color-scheme: light;
+  --bg: #ffffff;
+  --bg-elevated: #f6f8fa;
+  --bg-toolbar: #f6f8fa;
+  --bg-hover: #eaeef2;
+  --bg-active: #ddf4ff;
+  --text: #1f2328;
+  --text-muted: #656d76;
+  --border: #d0d7de;
+  --border-muted: #d8dee4;
+  --accent: #0969da;
+  --accent-fg: #ffffff;
+  --code-bg: #f6f8fa;
+  --inline-code-bg: rgba(175, 184, 193, 0.2);
+  --quote-border: #d0d7de;
+  --table-alt: #f6f8fa;
+  --shadow: 0 8px 24px rgba(140, 149, 159, 0.2);
+  --find-bg: #fff8c5;
+  --find-active-bg: #ff9632;
+  --find-active-fg: #1f2328;
+  --alert-note: #0969da;
+  --alert-tip: #1a7f37;
+  --alert-important: #8250df;
+  --alert-warning: #9a6700;
+  --alert-caution: #cf222e;
+  --scrollbar-track: #f6f8fa;
+  --scrollbar-thumb: #c5cdd6;
+  --scrollbar-thumb-hover: #9aa5b1;
+}
+
+html[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0d1117;
+  --bg-elevated: #161b22;
+  --bg-toolbar: #010409;
+  --bg-hover: #21262d;
+  --bg-active: rgba(56, 139, 253, 0.2);
+  --text: #e6edf3;
+  --text-muted: #8d96a0;
+  --border: #30363d;
+  --border-muted: #21262d;
+  --accent: #4493f8;
+  --accent-fg: #0d1117;
+  --code-bg: #161b22;
+  --inline-code-bg: rgba(110, 118, 129, 0.4);
+  --quote-border: #30363d;
+  --table-alt: #161b22;
+  --shadow: 0 8px 28px rgba(1, 4, 9, 0.72);
+  --find-bg: rgba(210, 153, 34, 0.36);
+  --find-active-bg: #d29922;
+  --find-active-fg: #0d1117;
+  --alert-note: #2f81f7;
+  --alert-tip: #3fb950;
+  --alert-important: #a371f7;
+  --alert-warning: #d29922;
+  --alert-caution: #f85149;
+  --scrollbar-track: #010409;
+  --scrollbar-thumb: #30363d;
+  --scrollbar-thumb-hover: #484f58;
+}

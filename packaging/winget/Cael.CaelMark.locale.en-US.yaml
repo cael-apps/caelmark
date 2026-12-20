@@ -1,0 +1,29 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json
+
+PackageIdentifier: Cael.CaelMark
+PackageVersion: 0.1.0
+PackageLocale: en-US
+Publisher: Cael
+PublisherUrl: https://github.com/cael-apps/caelmark
+PublisherSupportUrl: https://github.com/cael-apps/caelmark/issues
+PackageName: CaelMark
+PackageUrl: https://github.com/cael-apps/caelmark
+License: MIT
+LicenseUrl: https://github.com/cael-apps/caelmark/blob/main/LICENSE
+ShortDescription: Fast, single-binary offline Windows Markdown viewer in Rust.
+Description: >-
+  CaelMark is a lightweight Windows Markdown viewer built with Rust, tao, wry
+  (Microsoft Edge WebView2), comrak, syntect, and ammonia. Supports full GFM,
+  syntax highlighting, offline KaTeX math, Mermaid diagrams, GitHub alerts,
+  YAML frontmatter, View Source, Find in Page, and clean Print/PDF output.
+Moniker: caelmark
+Tags:
+  - markdown
+  - viewer
+  - reader
+  - documentation
+  - gfm
+  - katex
+  - mermaid
+ManifestType: defaultLocale
+ManifestVersion: 1.6.0
