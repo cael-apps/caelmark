@@ -10,21 +10,23 @@ mod server;
 #[cfg(target_os = "windows")]
 use app_state::to_wry_theme;
 use app_state::{
-    apply_window_appearance, load_document_into_state, open_path_in_new_or_existing_tab,
-    open_workspace_folder, read_state, reload_current_file, save_session_state,
-    save_window_geometry, show_unc_blocked_dialog, validate_external_open_path, write_state,
-    LoadDocOptions, SharedDocState, TabState, UserEvent,
+    apply_window_appearance, confirm_all_dirty_tabs_for_close, read_state, reload_current_file,
+    save_session_state, save_window_geometry, show_unc_blocked_dialog, write_state,
+    PendingExternalAction, PreviewPatchPayload, PreviewWorker, SharedDocState, TabState, UserEvent,
 };
-use caelmark::config;
+use caelmark::config::{self, ViewMode};
 use caelmark::markdown;
 use caelmark::protocol::{self, HistoryEntry};
 use caelmark::single_instance;
+use caelmark::storage;
+use caelmark::template;
 use caelmark::util;
 use caelmark::watcher::FileWatcher;
 use caelmark::windows_assoc;
 use caelmark::workspace;
-use ipc::{handle_ipc_message, start_pipe_listener, IpcContext};
+use ipc::{execute_external_action, handle_ipc_message, start_pipe_listener, IpcContext};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use tao::dpi::{LogicalSize, PhysicalPosition};
 use tao::event::{Event, WindowEvent};
@@ -158,15 +160,26 @@ fn main() {
                         Some(entry_file) => {
                             let clean_entry =
                                 util::canonical_local_path(&entry_file).unwrap_or(entry_file);
-                            match markdown::read_markdown_file(&clean_entry) {
-                                Ok(raw) => {
-                                    let rendered = markdown::render_markdown(&raw);
-                                    initial_tab.doc_dir =
-                                        clean_entry.parent().map(Path::to_path_buf);
-                                    initial_tab.git_root =
+                            match storage::read_markdown_file_detailed(
+                                &clean_entry,
+                                markdown::MAX_MARKDOWN_FILE_BYTES,
+                            ) {
+                                Ok(loaded) => {
+                                    let rendered = markdown::render_markdown_with_sourcepos(
+                                        &loaded.text,
+                                        initial_cfg.view_mode != ViewMode::Read,
+                                    );
+                                    let doc_dir = clean_entry.parent().map(Path::to_path_buf);
+                                    let git_root =
                                         protocol::find_git_root(&clean_entry).or(Some(clean));
-                                    initial_tab.raw_markdown = raw;
-                                    initial_tab.rendered = Some(rendered);
+                                    initial_tab.apply_loaded_file(
+                                        clean_entry.clone(),
+                                        doc_dir,
+                                        git_root,
+                                        loaded,
+                                        rendered,
+                                        initial_cfg.view_mode,
+                                    );
                                     initial_tab.history.push(HistoryEntry::new(
                                         clean_entry.clone(),
                                         initial_fragment.clone(),
@@ -188,7 +201,6 @@ fn main() {
                                     {
                                         initial_title = format!("CaelMark - {name}");
                                     }
-                                    initial_tab.current_file = Some(clean_entry);
                                 }
                                 Err(e) => {
                                     rfd::MessageDialog::new()
@@ -215,13 +227,25 @@ fn main() {
                     }
                 }
             }
-            Ok(clean) => match markdown::read_markdown_file(&clean) {
-                Ok(raw) => {
-                    let rendered = markdown::render_markdown(&raw);
-                    initial_tab.doc_dir = clean.parent().map(Path::to_path_buf);
-                    initial_tab.git_root = protocol::find_git_root(&clean);
-                    initial_tab.raw_markdown = raw;
-                    initial_tab.rendered = Some(rendered);
+            Ok(clean) => match storage::read_markdown_file_detailed(
+                &clean,
+                markdown::MAX_MARKDOWN_FILE_BYTES,
+            ) {
+                Ok(loaded) => {
+                    let rendered = markdown::render_markdown_with_sourcepos(
+                        &loaded.text,
+                        initial_cfg.view_mode != ViewMode::Read,
+                    );
+                    let doc_dir = clean.parent().map(Path::to_path_buf);
+                    let git_root = protocol::find_git_root(&clean);
+                    initial_tab.apply_loaded_file(
+                        clean.clone(),
+                        doc_dir,
+                        git_root,
+                        loaded,
+                        rendered,
+                        initial_cfg.view_mode,
+                    );
                     initial_tab
                         .history
                         .push(HistoryEntry::new(clean.clone(), initial_fragment.clone()));
@@ -236,7 +260,6 @@ fn main() {
                     if let Some(name) = clean.file_name().and_then(|s| s.to_str()) {
                         initial_title = format!("CaelMark - {name}");
                     }
-                    initial_tab.current_file = Some(clean);
                 }
                 Err(e) => {
                     rfd::MessageDialog::new()
@@ -263,18 +286,28 @@ fn main() {
             if !protocol::is_markdown_path(&clean) || !clean.is_file() {
                 continue;
             }
-            let Ok(raw) = markdown::read_markdown_file(&clean) else {
+            let Ok(loaded) =
+                storage::read_markdown_file_detailed(&clean, markdown::MAX_MARKDOWN_FILE_BYTES)
+            else {
                 continue;
             };
-            let rendered = markdown::render_markdown(&raw);
+            let rendered = markdown::render_markdown_with_sourcepos(
+                &loaded.text,
+                initial_cfg.view_mode != ViewMode::Read,
+            );
             let mut tab = TabState::empty(id_counter);
-            tab.doc_dir = clean.parent().map(Path::to_path_buf);
-            tab.git_root = protocol::find_git_root(&clean);
-            tab.raw_markdown = raw;
-            tab.rendered = Some(rendered);
+            let doc_dir = clean.parent().map(Path::to_path_buf);
+            let git_root = protocol::find_git_root(&clean);
+            tab.apply_loaded_file(
+                clean.clone(),
+                doc_dir,
+                git_root,
+                loaded,
+                rendered,
+                initial_cfg.view_mode,
+            );
             tab.scroll_y = initial_cfg.get_scroll_position(&clean).unwrap_or(0);
-            tab.history.push(HistoryEntry::new(clean.clone(), None));
-            tab.current_file = Some(clean);
+            tab.history.push(HistoryEntry::new(clean, None));
             if src_idx == saved_active || (restored_active_id.is_none() && src_idx > saved_active) {
                 restored_active_id = Some(id_counter);
             }
@@ -317,6 +350,8 @@ fn main() {
         .find(|t| t.id == initial_active_tab_id)
         .and_then(|t| t.current_file.clone());
 
+    let preview_epoch = Arc::new(AtomicU64::new(0));
+    let latest_preview_seq = Arc::new(AtomicU64::new(0));
     let shared = Arc::new(RwLock::new(SharedDocState {
         config: initial_cfg,
         system_dark,
@@ -324,11 +359,15 @@ fn main() {
         tabs: initial_tabs,
         active_tab_id: initial_active_tab_id,
         next_tab_id,
+        next_untitled_num: 1,
         doc_version: 1,
+        preview_epoch: Arc::clone(&preview_epoch),
+        latest_preview_seq: Arc::clone(&latest_preview_seq),
     }));
 
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
+    let preview_worker = PreviewWorker::start(proxy.clone(), preview_epoch, latest_preview_seq);
 
     let mut pipe_listener_started = false;
     if start_open_in_tabs && !force_new_window {
@@ -488,6 +527,9 @@ fn main() {
     let mut window_shown = false;
     let mut last_logical_size: Option<(u32, u32)> = None;
     let mut last_phys_pos: Option<(i32, i32)> = None;
+    let mut next_flush_token: u64 = 1;
+    let mut pending_close_token: Option<u64> = None;
+    let mut pending_external_action: Option<(u64, PendingExternalAction)> = None;
 
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
@@ -522,10 +564,52 @@ fn main() {
                 event: WindowEvent::CloseRequested,
                 ..
             } => {
-                window.set_visible(false);
-                save_session_state(&config_path, &shared);
-                save_window_geometry(&config_path, &window, last_logical_size, last_phys_pos);
-                *control_flow = ControlFlow::Exit;
+                let needs_flush = {
+                    let st = read_state(&shared);
+                    st.active_tab().view_mode != ViewMode::Read || st.tabs.iter().any(|t| t.dirty)
+                };
+                if needs_flush {
+                    let token = next_flush_token;
+                    next_flush_token += 1;
+                    pending_close_token = Some(token);
+                    let _ = webview.evaluate_script(&format!(
+                        "window.__caelmarkRequestClose && window.__caelmarkRequestClose({token});"
+                    ));
+                    let tx = proxy.clone();
+                    let _ = std::thread::Builder::new()
+                        .name("caelmark-close-fallback".to_string())
+                        .spawn(move || {
+                            std::thread::sleep(std::time::Duration::from_millis(600));
+                            let _ = tx.send_event(UserEvent::CloseFallback(token));
+                        });
+                } else {
+                    window.set_visible(false);
+                    save_session_state(&config_path, &shared);
+                    save_window_geometry(&config_path, &window, last_logical_size, last_phys_pos);
+                    *control_flow = ControlFlow::Exit;
+                }
+            }
+            Event::UserEvent(UserEvent::CloseFallback(token)) => {
+                if pending_close_token == Some(token) {
+                    pending_close_token = None;
+                    if confirm_all_dirty_tabs_for_close(
+                        &shared,
+                        &config_path,
+                        &mut watcher,
+                        &window,
+                        &webview,
+                    ) {
+                        window.set_visible(false);
+                        save_session_state(&config_path, &shared);
+                        save_window_geometry(
+                            &config_path,
+                            &window,
+                            last_logical_size,
+                            last_phys_pos,
+                        );
+                        *control_flow = ControlFlow::Exit;
+                    }
+                }
             }
             Event::WindowEvent {
                 event: WindowEvent::ThemeChanged(_),
@@ -549,43 +633,90 @@ fn main() {
                 ));
             }
             Event::UserEvent(UserEvent::FilesDropped(paths)) => {
-                if let Some((first, rest)) = paths.split_first() {
-                    if let Some(url) = load_document_into_state(
-                        &shared,
-                        &config_path,
-                        &mut watcher,
-                        &window,
-                        first,
-                        LoadDocOptions {
-                            fragment: None,
-                            scroll_y: None,
-                            push_history: true,
-                        },
-                    ) {
-                        let _ = webview.load_url(&url);
-                    }
-                    for extra in rest {
-                        open_path_in_new_or_existing_tab(
-                            &shared,
-                            &config_path,
-                            &mut watcher,
-                            &window,
-                            &webview,
-                            extra,
-                            None,
-                        );
-                    }
+                let act = PendingExternalAction::FilesDropped(paths);
+                let needs_flush = {
+                    let st = read_state(&shared);
+                    st.active_tab().view_mode != ViewMode::Read || st.active_tab().dirty
+                };
+                if needs_flush {
+                    let token = next_flush_token;
+                    next_flush_token += 1;
+                    pending_external_action = Some((token, act));
+                    let _ = webview.evaluate_script(&format!(
+                        "window.__caelmarkFlushForAction && window.__caelmarkFlushForAction({token});"
+                    ));
+                    let tx = proxy.clone();
+                    let _ = std::thread::Builder::new()
+                        .name("caelmark-action-flush".to_string())
+                        .spawn(move || {
+                            std::thread::sleep(std::time::Duration::from_millis(600));
+                            let _ = tx.send_event(UserEvent::ActionFlushFallback(token));
+                        });
+                } else {
+                    let mut ctx = IpcContext {
+                        shared: &shared,
+                        config_path: &config_path,
+                        watcher: &mut watcher,
+                        window: &window,
+                        webview: &webview,
+                        hwnd,
+                        proxy: &proxy,
+                        pipe_name: &pipe_name,
+                        pipe_listener_started: &mut pipe_listener_started,
+                        force_new_window,
+                        window_shown: &mut window_shown,
+                        last_logical_size,
+                        last_phys_pos,
+                        preview_worker: &preview_worker,
+                        pending_close_token: &mut pending_close_token,
+                        pending_external_action: &mut pending_external_action,
+                        control_flow,
+                    };
+                    execute_external_action(act, &mut ctx);
                 }
             }
             Event::UserEvent(UserEvent::FolderDropped(dir_path)) => {
-                open_workspace_folder(
-                    &shared,
-                    &config_path,
-                    &mut watcher,
-                    &window,
-                    &webview,
-                    &dir_path,
-                );
+                let act = PendingExternalAction::FolderDropped(dir_path);
+                let needs_flush = {
+                    let st = read_state(&shared);
+                    st.active_tab().view_mode != ViewMode::Read || st.active_tab().dirty
+                };
+                if needs_flush {
+                    let token = next_flush_token;
+                    next_flush_token += 1;
+                    pending_external_action = Some((token, act));
+                    let _ = webview.evaluate_script(&format!(
+                        "window.__caelmarkFlushForAction && window.__caelmarkFlushForAction({token});"
+                    ));
+                    let tx = proxy.clone();
+                    let _ = std::thread::Builder::new()
+                        .name("caelmark-action-flush".to_string())
+                        .spawn(move || {
+                            std::thread::sleep(std::time::Duration::from_millis(600));
+                            let _ = tx.send_event(UserEvent::ActionFlushFallback(token));
+                        });
+                } else {
+                    let mut ctx = IpcContext {
+                        shared: &shared,
+                        config_path: &config_path,
+                        watcher: &mut watcher,
+                        window: &window,
+                        webview: &webview,
+                        hwnd,
+                        proxy: &proxy,
+                        pipe_name: &pipe_name,
+                        pipe_listener_started: &mut pipe_listener_started,
+                        force_new_window,
+                        window_shown: &mut window_shown,
+                        last_logical_size,
+                        last_phys_pos,
+                        preview_worker: &preview_worker,
+                        pending_close_token: &mut pending_close_token,
+                        pending_external_action: &mut pending_external_action,
+                        control_flow,
+                    };
+                    execute_external_action(act, &mut ctx);
+                }
             }
             Event::UserEvent(UserEvent::ShowWindow) => {
                 if !window_shown {
@@ -601,18 +732,75 @@ fn main() {
                 }
                 window.set_minimized(false);
                 window.set_focus();
-                if let Some(path) = path_opt {
-                    if let Some(valid_path) = validate_external_open_path(&path) {
-                        open_path_in_new_or_existing_tab(
-                            &shared,
-                            &config_path,
-                            &mut watcher,
-                            &window,
-                            &webview,
-                            &valid_path,
-                            None,
-                        );
+                if path_opt.is_some() {
+                    let act = PendingExternalAction::ExternalOpen(path_opt);
+                    let needs_flush = {
+                        let st = read_state(&shared);
+                        st.active_tab().view_mode != ViewMode::Read || st.active_tab().dirty
+                    };
+                    if needs_flush {
+                        let token = next_flush_token;
+                        next_flush_token += 1;
+                        pending_external_action = Some((token, act));
+                        let _ = webview.evaluate_script(&format!(
+                            "window.__caelmarkFlushForAction && window.__caelmarkFlushForAction({token});"
+                        ));
+                        let tx = proxy.clone();
+                        let _ = std::thread::Builder::new()
+                            .name("caelmark-action-flush".to_string())
+                            .spawn(move || {
+                                std::thread::sleep(std::time::Duration::from_millis(600));
+                                let _ = tx.send_event(UserEvent::ActionFlushFallback(token));
+                            });
+                    } else {
+                        let mut ctx = IpcContext {
+                            shared: &shared,
+                            config_path: &config_path,
+                            watcher: &mut watcher,
+                            window: &window,
+                            webview: &webview,
+                            hwnd,
+                            proxy: &proxy,
+                            pipe_name: &pipe_name,
+                            pipe_listener_started: &mut pipe_listener_started,
+                            force_new_window,
+                            window_shown: &mut window_shown,
+                            last_logical_size,
+                            last_phys_pos,
+                            preview_worker: &preview_worker,
+                            pending_close_token: &mut pending_close_token,
+                            pending_external_action: &mut pending_external_action,
+                            control_flow,
+                        };
+                        execute_external_action(act, &mut ctx);
                     }
+                }
+            }
+            Event::UserEvent(UserEvent::ActionFlushFallback(token)) => {
+                let pending = pending_external_action
+                    .take()
+                    .and_then(|(t, act)| (t == token).then_some(act));
+                if let Some(act) = pending {
+                    let mut ctx = IpcContext {
+                        shared: &shared,
+                        config_path: &config_path,
+                        watcher: &mut watcher,
+                        window: &window,
+                        webview: &webview,
+                        hwnd,
+                        proxy: &proxy,
+                        pipe_name: &pipe_name,
+                        pipe_listener_started: &mut pipe_listener_started,
+                        force_new_window,
+                        window_shown: &mut window_shown,
+                        last_logical_size,
+                        last_phys_pos,
+                        preview_worker: &preview_worker,
+                        pending_close_token: &mut pending_close_token,
+                        pending_external_action: &mut pending_external_action,
+                        control_flow,
+                    };
+                    execute_external_action(act, &mut ctx);
                 }
             }
             Event::UserEvent(UserEvent::UpdateCheckDone(result)) => {
@@ -629,6 +817,42 @@ fn main() {
                     ));
                 }
             }
+            Event::UserEvent(UserEvent::PreviewRendered {
+                epoch,
+                seq,
+                tab_id,
+                doc,
+            }) => {
+                let payload_json = {
+                    let mut st = write_state(&shared);
+                    if st.preview_epoch.load(Ordering::Relaxed) != epoch
+                        || st.latest_preview_seq.load(Ordering::Relaxed) != seq
+                        || st.active_tab_id != tab_id
+                    {
+                        None
+                    } else {
+                        let payload = PreviewPatchPayload {
+                            seq,
+                            tab_id,
+                            html_body: &doc.html_body,
+                            toc: &doc.toc,
+                            frontmatter: &doc.frontmatter,
+                            has_math: doc.has_math,
+                            has_mermaid: doc.has_mermaid,
+                            word_count: doc.word_count,
+                            reading_minutes: doc.reading_minutes,
+                        };
+                        let json = template::safe_json_for_script_tag(&payload);
+                        st.active_tab_mut().rendered = Some(doc);
+                        Some(json)
+                    }
+                };
+                if let Some(json) = payload_json {
+                    let _ = webview.evaluate_script(&format!(
+                        "window.__caelmarkPreviewPatched && window.__caelmarkPreviewPatched({json});"
+                    ));
+                }
+            }
             Event::UserEvent(UserEvent::FileChanged(changed_path)) => {
                 let clean_changed = util::strip_verbatim(&changed_path);
                 let is_current = {
@@ -641,7 +865,7 @@ fn main() {
                 if !is_current {
                     return;
                 }
-                reload_current_file(&shared, &webview, &clean_changed, false);
+                reload_current_file(&shared, &window, &webview, &clean_changed, false);
             }
             Event::UserEvent(UserEvent::IpcMessage(msg)) => {
                 let mut ctx = IpcContext {
@@ -658,6 +882,9 @@ fn main() {
                     window_shown: &mut window_shown,
                     last_logical_size,
                     last_phys_pos,
+                    preview_worker: &preview_worker,
+                    pending_close_token: &mut pending_close_token,
+                    pending_external_action: &mut pending_external_action,
                     control_flow,
                 };
                 handle_ipc_message(&msg, &mut ctx);

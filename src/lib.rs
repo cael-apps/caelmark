@@ -4,6 +4,7 @@ pub mod fonts;
 pub mod markdown;
 pub mod protocol;
 pub mod single_instance;
+pub mod storage;
 pub mod template;
 pub mod themes;
 pub mod updater;

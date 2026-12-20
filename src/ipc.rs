@@ -1,18 +1,24 @@
 #[cfg(target_os = "windows")]
 use crate::app_state::to_wry_theme;
 use crate::app_state::{
-    apply_window_appearance, effective_theme_str, load_document_into_state,
-    open_external_with_policy, open_path_in_background_tab, open_path_in_new_tab, read_state,
-    reload_current_file, save_scroll_for_active_tab, save_session_state, save_window_geometry,
-    show_unc_blocked_dialog, step_history, sync_window_for_active_tab, write_state,
-    HistoryStatePayload, LinkPreviewPayload, LoadDocOptions, SharedDocState, UserEvent,
+    apply_window_appearance, confirm_all_dirty_tabs_for_close, confirm_replace_active_tab_if_dirty,
+    effective_theme_str, load_document_into_state, open_external_with_policy,
+    open_path_in_background_tab, open_path_in_new_or_existing_tab, open_path_in_new_tab,
+    open_workspace_folder, prompt_confirm_discard_reload, prompt_unsaved_changes,
+    push_tabs_and_title, read_state, reload_current_file, save_scroll_for_active_tab,
+    save_session_state, save_tab_to_disk, save_window_geometry, show_unc_blocked_dialog,
+    step_history, sync_window_for_active_tab, validate_external_open_path, write_state,
+    HistoryStatePayload, LinkPreviewPayload, LoadDocOptions, PendingExternalAction, PreviewJob,
+    PreviewWorker, SavePromptResult, SharedDocState, UserEvent,
 };
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
-use caelmark::config;
+use caelmark::config::{self, ViewMode};
 use caelmark::fonts;
+use caelmark::markdown;
 use caelmark::protocol::{self, HistoryEntry, LinkAction};
 use caelmark::single_instance;
+use caelmark::storage;
 use caelmark::template;
 use caelmark::themes;
 use caelmark::updater;
@@ -22,6 +28,7 @@ use caelmark::windows_assoc;
 use caelmark::workspace;
 use percent_encoding::percent_decode_str;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, RwLock};
 use tao::event_loop::{ControlFlow, EventLoopProxy};
 use tao::window::Fullscreen;
@@ -42,7 +49,78 @@ pub struct IpcContext<'a> {
     pub window_shown: &'a mut bool,
     pub last_logical_size: Option<(u32, u32)>,
     pub last_phys_pos: Option<(i32, i32)>,
+    pub preview_worker: &'a PreviewWorker,
+    pub pending_close_token: &'a mut Option<u64>,
+    pub pending_external_action: &'a mut Option<(u64, PendingExternalAction)>,
     pub control_flow: &'a mut ControlFlow,
+}
+
+pub fn execute_external_action(action: PendingExternalAction, ctx: &mut IpcContext<'_>) {
+    match action {
+        PendingExternalAction::FilesDropped(paths) => {
+            if let Some((first, rest)) = paths.split_first() {
+                if !confirm_replace_active_tab_if_dirty(
+                    ctx.shared,
+                    ctx.config_path,
+                    ctx.watcher,
+                    ctx.window,
+                    ctx.webview,
+                ) {
+                    return;
+                }
+                if let Some(url) = load_document_into_state(
+                    ctx.shared,
+                    ctx.config_path,
+                    ctx.watcher,
+                    ctx.window,
+                    first,
+                    LoadDocOptions {
+                        fragment: None,
+                        scroll_y: None,
+                        push_history: true,
+                    },
+                ) {
+                    let _ = ctx.webview.load_url(&url);
+                }
+                for extra in rest {
+                    open_path_in_new_or_existing_tab(
+                        ctx.shared,
+                        ctx.config_path,
+                        ctx.watcher,
+                        ctx.window,
+                        ctx.webview,
+                        extra,
+                        None,
+                    );
+                }
+            }
+        }
+        PendingExternalAction::FolderDropped(dir_path) => {
+            open_workspace_folder(
+                ctx.shared,
+                ctx.config_path,
+                ctx.watcher,
+                ctx.window,
+                ctx.webview,
+                &dir_path,
+            );
+        }
+        PendingExternalAction::ExternalOpen(path_opt) => {
+            if let Some(path) = path_opt {
+                if let Some(valid_path) = validate_external_open_path(&path) {
+                    open_path_in_new_or_existing_tab(
+                        ctx.shared,
+                        ctx.config_path,
+                        ctx.watcher,
+                        ctx.window,
+                        ctx.webview,
+                        &valid_path,
+                        None,
+                    );
+                }
+            }
+        }
+    }
 }
 
 pub fn start_pipe_listener(pipe_name: &str, proxy: EventLoopProxy<UserEvent>) {
@@ -74,6 +152,46 @@ fn dispatch_non_markdown_link(
     }
 }
 
+fn apply_optional_active_draft_with_dirty(
+    shared: &Arc<RwLock<SharedDocState>>,
+    val: &serde_json::Value,
+) -> Option<bool> {
+    let mut st = write_state(shared);
+    let tab_id = st.active_tab_id;
+    if let Some(scroll) = val.get("editor_scroll_top").and_then(|v| v.as_i64()) {
+        st.active_tab_mut().editor_scroll_top = scroll.clamp(0, 5_000_000) as i32;
+    }
+    if let Some(sel_start) = val.get("editor_sel_start").and_then(|v| v.as_u64()) {
+        st.active_tab_mut().editor_sel_start = sel_start.min(usize::MAX as u64) as usize;
+    }
+    if let Some(sel_end) = val.get("editor_sel_end").and_then(|v| v.as_u64()) {
+        st.active_tab_mut().editor_sel_end = sel_end.min(usize::MAX as u64) as usize;
+    }
+    let mut dirty_changed = false;
+    if let Some(md) = val.get("draft_markdown").and_then(|v| v.as_str()) {
+        match st.apply_tab_draft(tab_id, md) {
+            Ok(changed) => dirty_changed = changed,
+            Err(msg) => {
+                drop(st);
+                rfd::MessageDialog::new()
+                    .set_level(rfd::MessageLevel::Error)
+                    .set_title("CaelMark — Document Too Large")
+                    .set_description(msg)
+                    .show();
+                return None;
+            }
+        }
+    }
+    Some(dirty_changed)
+}
+
+fn apply_optional_active_draft(
+    shared: &Arc<RwLock<SharedDocState>>,
+    val: &serde_json::Value,
+) -> bool {
+    apply_optional_active_draft_with_dirty(shared, val).is_some()
+}
+
 pub fn handle_ipc_message(msg: &str, ctx: &mut IpcContext<'_>) {
     let Ok(val) = serde_json::from_str::<serde_json::Value>(msg) else {
         return;
@@ -84,6 +202,18 @@ pub fn handle_ipc_message(msg: &str, ctx: &mut IpcContext<'_>) {
 
     match action {
         "open_file_dialog" => {
+            if !apply_optional_active_draft(ctx.shared, &val) {
+                return;
+            }
+            if !confirm_replace_active_tab_if_dirty(
+                ctx.shared,
+                ctx.config_path,
+                ctx.watcher,
+                ctx.window,
+                ctx.webview,
+            ) {
+                return;
+            }
             let picked = rfd::FileDialog::new()
                 .add_filter("Markdown Files", &["md", "markdown", "mdown", "mkd"])
                 .add_filter("All Files", &["*"])
@@ -109,6 +239,18 @@ pub fn handle_ipc_message(msg: &str, ctx: &mut IpcContext<'_>) {
             if let Some(p) = val.get("path").and_then(|v| v.as_str()) {
                 let path = PathBuf::from(p);
                 if protocol::is_unc_path_str(p) || !protocol::is_markdown_path(&path) {
+                    return;
+                }
+                if !apply_optional_active_draft(ctx.shared, &val) {
+                    return;
+                }
+                if !confirm_replace_active_tab_if_dirty(
+                    ctx.shared,
+                    ctx.config_path,
+                    ctx.watcher,
+                    ctx.window,
+                    ctx.webview,
+                ) {
                     return;
                 }
                 if let Some(url) = load_document_into_state(
@@ -150,6 +292,9 @@ pub fn handle_ipc_message(msg: &str, ctx: &mut IpcContext<'_>) {
                         None,
                     );
                 } else {
+                    if !apply_optional_active_draft(ctx.shared, &val) {
+                        return;
+                    }
                     open_path_in_new_tab(
                         ctx.shared,
                         ctx.config_path,
@@ -168,6 +313,9 @@ pub fn handle_ipc_message(msg: &str, ctx: &mut IpcContext<'_>) {
         }
         "switch_tab" => {
             if let Some(id) = val.get("id").and_then(|v| v.as_u64()) {
+                if !apply_optional_active_draft(ctx.shared, &val) {
+                    return;
+                }
                 let from_scroll = val
                     .get("from_scroll_y")
                     .and_then(|v| v.as_i64())
@@ -188,6 +336,7 @@ pub fn handle_ipc_message(msg: &str, ctx: &mut IpcContext<'_>) {
                         };
                         st.active_tab_id = id;
                         st.doc_version += 1;
+                        st.bump_preview_epoch();
                         let version = st.doc_version;
                         let tab = st.active_tab_mut();
                         let frag = tab.pending_fragment.take();
@@ -221,6 +370,38 @@ pub fn handle_ipc_message(msg: &str, ctx: &mut IpcContext<'_>) {
         }
         "close_tab" => {
             if let Some(id) = val.get("id").and_then(|v| v.as_u64()) {
+                let is_closing_active = read_state(ctx.shared).active_tab_id == id;
+                if is_closing_active && !apply_optional_active_draft(ctx.shared, &val) {
+                    return;
+                }
+                let dirty_title = {
+                    let st = read_state(ctx.shared);
+                    st.tabs
+                        .iter()
+                        .find(|t| t.id == id && t.dirty)
+                        .map(crate::app_state::TabState::display_title)
+                };
+                if let Some(title) = dirty_title {
+                    match prompt_unsaved_changes(&title) {
+                        SavePromptResult::Save => {
+                            if !save_tab_to_disk(
+                                ctx.shared,
+                                ctx.config_path,
+                                ctx.watcher,
+                                ctx.window,
+                                ctx.webview,
+                                id,
+                                false,
+                                None,
+                                None,
+                            ) {
+                                return;
+                            }
+                        }
+                        SavePromptResult::Discard => {}
+                        SavePromptResult::Cancel => return,
+                    }
+                }
                 let (version, frag, scroll) = {
                     let mut st = write_state(ctx.shared);
                     st.close_tab(id);
@@ -243,6 +424,9 @@ pub fn handle_ipc_message(msg: &str, ctx: &mut IpcContext<'_>) {
             }
         }
         "new_tab" => {
+            if !apply_optional_active_draft(ctx.shared, &val) {
+                return;
+            }
             let from_scroll = val
                 .get("from_scroll_y")
                 .and_then(|v| v.as_i64())
@@ -254,6 +438,7 @@ pub fn handle_ipc_message(msg: &str, ctx: &mut IpcContext<'_>) {
                 }
                 st.add_empty_tab();
                 st.doc_version += 1;
+                st.bump_preview_epoch();
                 st.doc_version
             };
             save_session_state(ctx.config_path, ctx.shared);
@@ -261,6 +446,190 @@ pub fn handle_ipc_message(msg: &str, ctx: &mut IpcContext<'_>) {
             let _ = ctx
                 .webview
                 .load_url(&format!("{}/doc?v={version}", protocol::MDAPP_ORIGIN));
+        }
+        "new_untitled_tab" => {
+            if !apply_optional_active_draft(ctx.shared, &val) {
+                return;
+            }
+            let from_scroll = val
+                .get("from_scroll_y")
+                .and_then(|v| v.as_i64())
+                .map(|n| n.clamp(0, i32::MAX as i64) as i32);
+            let version = {
+                let mut st = write_state(ctx.shared);
+                if let Some(y) = from_scroll {
+                    st.active_tab_mut().scroll_y = y;
+                }
+                st.add_untitled_tab();
+                st.doc_version += 1;
+                st.bump_preview_epoch();
+                st.doc_version
+            };
+            save_session_state(ctx.config_path, ctx.shared);
+            sync_window_for_active_tab(ctx.shared, ctx.watcher, ctx.window);
+            let _ = ctx
+                .webview
+                .load_url(&format!("{}/doc?v={version}", protocol::MDAPP_ORIGIN));
+        }
+        "flush_for_action" => {
+            let Some(token) = val.get("token").and_then(|v| v.as_u64()) else {
+                return;
+            };
+            if !apply_optional_active_draft(ctx.shared, &val) {
+                return;
+            }
+            let pending = ctx
+                .pending_external_action
+                .take()
+                .and_then(|(t, act)| (t == token).then_some(act));
+            if let Some(act) = pending {
+                execute_external_action(act, ctx);
+            }
+        }
+        "set_view_mode" => {
+            let mode = match val.get("mode").and_then(|v| v.as_str()) {
+                Some("split") => ViewMode::Split,
+                Some("edit") => ViewMode::Edit,
+                Some("read") => ViewMode::Read,
+                _ => return,
+            };
+            let Some(dirty_changed) = apply_optional_active_draft_with_dirty(ctx.shared, &val)
+            else {
+                return;
+            };
+            {
+                let mut st = write_state(ctx.shared);
+                let tab = st.active_tab_mut();
+                tab.view_mode = mode;
+                if mode != ViewMode::Read {
+                    tab.ensure_saved_baseline();
+                }
+            }
+            if dirty_changed {
+                push_tabs_and_title(ctx.shared, ctx.window, ctx.webview);
+            }
+        }
+        "set_dirty" => {
+            let tab_id = val.get("tab_id").and_then(|v| v.as_u64());
+            let dirty = val.get("dirty").and_then(|v| v.as_bool()).unwrap_or(false);
+            let changed = {
+                let mut st = write_state(ctx.shared);
+                let target_id = tab_id.unwrap_or(st.active_tab_id);
+                if target_id == st.active_tab_id {
+                    st.set_tab_dirty_flag(target_id, dirty)
+                } else {
+                    false
+                }
+            };
+            if changed {
+                push_tabs_and_title(ctx.shared, ctx.window, ctx.webview);
+            }
+        }
+        "flush_draft" => {
+            if !apply_optional_active_draft(ctx.shared, &val) {
+                return;
+            }
+            push_tabs_and_title(ctx.shared, ctx.window, ctx.webview);
+        }
+        "render_preview" => {
+            let Some(seq) = val.get("seq").and_then(|v| v.as_u64()) else {
+                return;
+            };
+            let Some(raw_md) = val.get("markdown").and_then(|v| v.as_str()) else {
+                return;
+            };
+            if seq == 0 || seq == u64::MAX {
+                return;
+            }
+            if raw_md.len() as u64 > markdown::MAX_MARKDOWN_FILE_BYTES {
+                let _ = ctx.webview.evaluate_script(
+                    "window.__caelmarkPreviewError && window.__caelmarkPreviewError(\"Document exceeds maximum supported preview size (25 MB).\");",
+                );
+                return;
+            }
+            let (tab_id, epoch, dirty_changed) = {
+                let mut st = write_state(ctx.shared);
+                let active_id = st.active_tab_id;
+                let req_tab_id = val
+                    .get("tab_id")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(active_id);
+                if req_tab_id != active_id {
+                    return;
+                }
+                let prev = st.latest_preview_seq.fetch_max(seq, Ordering::Relaxed);
+                if seq <= prev {
+                    return;
+                }
+                let dirty_changed = st.apply_tab_draft(active_id, raw_md).unwrap_or(false);
+                (
+                    active_id,
+                    st.preview_epoch.load(Ordering::Relaxed),
+                    dirty_changed,
+                )
+            };
+            if dirty_changed {
+                push_tabs_and_title(ctx.shared, ctx.window, ctx.webview);
+            }
+            ctx.preview_worker.submit(PreviewJob {
+                epoch,
+                seq,
+                tab_id,
+                markdown: raw_md.to_string(),
+            });
+        }
+        "save_file" | "save_file_as" => {
+            let tab_id = read_state(ctx.shared).active_tab_id;
+            let draft_override = val.get("draft_markdown").and_then(|v| v.as_str());
+            let draft_seq = val.get("draft_seq").and_then(|v| v.as_u64());
+            let _ = save_tab_to_disk(
+                ctx.shared,
+                ctx.config_path,
+                ctx.watcher,
+                ctx.window,
+                ctx.webview,
+                tab_id,
+                action == "save_file_as",
+                draft_override,
+                draft_seq,
+            );
+        }
+        "resolve_conflict" => {
+            let resolution = val.get("resolution").and_then(|v| v.as_str()).unwrap_or("");
+            let cur_file = read_state(ctx.shared).active_tab().current_file.clone();
+            let Some(path) = cur_file else {
+                return;
+            };
+            match resolution {
+                "reload" => {
+                    reload_current_file(ctx.shared, ctx.window, ctx.webview, &path, true);
+                }
+                "keep" => {
+                    match storage::fingerprint_file(&path, markdown::MAX_MARKDOWN_FILE_BYTES) {
+                        Ok(fp) => {
+                            let mut st = write_state(ctx.shared);
+                            let tab = st.active_tab_mut();
+                            tab.last_disk_fingerprint = Some(fp);
+                            tab.external_conflict = false;
+                            drop(st);
+                            let _ = ctx.webview.evaluate_script(
+                                "window.__caelmarkExternalConflict && window.__caelmarkExternalConflict(false);",
+                            );
+                        }
+                        Err(e) => {
+                            rfd::MessageDialog::new()
+                                .set_level(rfd::MessageLevel::Error)
+                                .set_title("CaelMark — Conflict Check Failed")
+                                .set_description(format!(
+                                    "Could not verify the current file on disk:\n{}\n\n{e}",
+                                    path.display()
+                                ))
+                                .show();
+                        }
+                    }
+                }
+                _ => {}
+            }
         }
         "reorder_tab" => {
             if let (Some(from_id), Some(to_id)) = (
@@ -314,6 +683,18 @@ pub fn handle_ipc_message(msg: &str, ctx: &mut IpcContext<'_>) {
                     &allowed_exts,
                 ) {
                     LinkAction::MarkdownFile { path, fragment } => {
+                        if !apply_optional_active_draft(ctx.shared, &val) {
+                            return;
+                        }
+                        if !confirm_replace_active_tab_if_dirty(
+                            ctx.shared,
+                            ctx.config_path,
+                            ctx.watcher,
+                            ctx.window,
+                            ctx.webview,
+                        ) {
+                            return;
+                        }
                         let from_scroll = val
                             .get("from_scroll_y")
                             .and_then(|v| v.as_i64())
@@ -384,6 +765,9 @@ pub fn handle_ipc_message(msg: &str, ctx: &mut IpcContext<'_>) {
                                 fragment,
                             );
                         } else {
+                            if !apply_optional_active_draft(ctx.shared, &val) {
+                                return;
+                            }
                             open_path_in_new_tab(
                                 ctx.shared,
                                 ctx.config_path,
@@ -410,6 +794,9 @@ pub fn handle_ipc_message(msg: &str, ctx: &mut IpcContext<'_>) {
                                     Some(fragment),
                                 );
                             } else {
+                                if !apply_optional_active_draft(ctx.shared, &val) {
+                                    return;
+                                }
                                 open_path_in_new_tab(
                                     ctx.shared,
                                     ctx.config_path,
@@ -557,6 +944,9 @@ pub fn handle_ipc_message(msg: &str, ctx: &mut IpcContext<'_>) {
             }
         }
         "history_back" | "history_forward" => {
+            if !apply_optional_active_draft(ctx.shared, &val) {
+                return;
+            }
             let from_scroll = val
                 .get("scroll_y")
                 .and_then(|v| v.as_i64())
@@ -578,16 +968,34 @@ pub fn handle_ipc_message(msg: &str, ctx: &mut IpcContext<'_>) {
             }
         }
         "manual_reload" => {
-            let cur = read_state(ctx.shared).active_tab().current_file.clone();
+            if !apply_optional_active_draft(ctx.shared, &val) {
+                return;
+            }
+            let (cur, dirty, title) = {
+                let st = read_state(ctx.shared);
+                let tab = st.active_tab();
+                (tab.current_file.clone(), tab.dirty, tab.display_title())
+            };
             if let Some(p) = cur {
-                reload_current_file(ctx.shared, ctx.webview, &p, true);
+                if dirty && !prompt_confirm_discard_reload(&title) {
+                    return;
+                }
+                reload_current_file(ctx.shared, ctx.window, ctx.webview, &p, true);
             }
         }
         "export_html" => {
+            if !apply_optional_active_draft(ctx.shared, &val) {
+                return;
+            }
             let export_data = {
                 let st = read_state(ctx.shared);
                 let tab = st.active_tab();
-                tab.rendered.as_ref().map(|doc| {
+                let rendered_opt = if tab.dirty {
+                    Some(markdown::render_markdown(&tab.raw_markdown))
+                } else {
+                    tab.rendered.clone()
+                };
+                rendered_opt.map(|doc| {
                     let title = tab.display_title();
                     let default_name = tab
                         .current_file
@@ -604,7 +1012,7 @@ pub fn handle_ipc_message(msg: &str, ctx: &mut IpcContext<'_>) {
                         eff_theme,
                         &theme_css,
                         &custom_css,
-                        doc,
+                        &doc,
                         st.config.print.include_frontmatter,
                     );
                     (default_name, html)
@@ -759,6 +1167,9 @@ pub fn handle_ipc_message(msg: &str, ctx: &mut IpcContext<'_>) {
             }
         }
         "update_config" => {
+            if !apply_optional_active_draft(ctx.shared, &val) {
+                return;
+            }
             if let Some(patch) = val.get("patch") {
                 if let Ok(updated) = config::update_at(ctx.config_path, |cfg| {
                     cfg.apply_json_patch(patch);
@@ -782,9 +1193,11 @@ pub fn handle_ipc_message(msg: &str, ctx: &mut IpcContext<'_>) {
                         let session_turned_on =
                             !st.config.restore_session && updated.restore_session;
                         st.config = updated;
-                        let has_doc = st.active_tab().current_file.is_some();
+                        let has_doc =
+                            st.active_tab().current_file.is_some() || st.active_tab().is_untitled;
                         let reload_ver = if csp_changed && has_doc {
                             st.doc_version += 1;
+                            st.bump_preview_epoch();
                             Some(st.doc_version)
                         } else {
                             None
@@ -836,6 +1249,19 @@ pub fn handle_ipc_message(msg: &str, ctx: &mut IpcContext<'_>) {
             }
         }
         "close_window" => {
+            *ctx.pending_close_token = None;
+            if !apply_optional_active_draft(ctx.shared, &val) {
+                return;
+            }
+            if !confirm_all_dirty_tabs_for_close(
+                ctx.shared,
+                ctx.config_path,
+                ctx.watcher,
+                ctx.window,
+                ctx.webview,
+            ) {
+                return;
+            }
             if let Some(y) = val
                 .get("scroll_y")
                 .and_then(|v| v.as_i64())

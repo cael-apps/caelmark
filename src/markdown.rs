@@ -444,6 +444,34 @@ fn rewrite_srcset(raw: &str) -> Option<String> {
     }
 }
 
+fn is_valid_sourcepos(value: &str) -> bool {
+    let Some((start, end)) = value.split_once('-') else {
+        return false;
+    };
+    let parse_pair = |pair: &str| -> Option<(u32, u32)> {
+        let (line_s, col_s) = pair.split_once(':')?;
+        if line_s.is_empty()
+            || line_s.len() > 7
+            || !line_s.bytes().all(|b| b.is_ascii_digit())
+            || col_s.is_empty()
+            || col_s.len() > 7
+            || !col_s.bytes().all(|b| b.is_ascii_digit())
+        {
+            return None;
+        }
+        let line = line_s.parse::<u32>().ok()?;
+        let col = col_s.parse::<u32>().ok()?;
+        if line == 0 || line > 1_000_000 || col == 0 || col > 1_000_000 {
+            return None;
+        }
+        Some((line, col))
+    };
+    match (parse_pair(start), parse_pair(end)) {
+        (Some((sl, _)), Some((el, _))) => el >= sl,
+        _ => false,
+    }
+}
+
 fn sanitize_html(raw_html: &str) -> String {
     let mut builder = ammonia::Builder::default();
 
@@ -511,6 +539,7 @@ fn sanitize_html(raw_html: &str) -> String {
         "aria-label",
         "data-math-style",
         "data-lang",
+        "data-sourcepos",
         "data-footnote-ref",
         "data-footnote-backref",
         "style",
@@ -635,6 +664,7 @@ fn sanitize_html(raw_html: &str) -> String {
             }
         }
         ("input", "disabled") => Some(Cow::Borrowed("")),
+        (_, "data-sourcepos") => is_valid_sourcepos(value).then_some(Cow::Borrowed(value)),
         (_, "href") => {
             if is_unc_path_str(value) {
                 None
@@ -709,6 +739,10 @@ fn inject_alert_icons(html: &str) -> String {
 }
 
 pub fn render_markdown(raw: &str) -> RenderedDocument {
+    render_markdown_with_sourcepos(raw, false)
+}
+
+pub fn render_markdown_with_sourcepos(raw: &str, sourcepos: bool) -> RenderedDocument {
     let clean_raw = raw.strip_prefix('\u{FEFF}').unwrap_or(raw);
 
     let mut options = Options::default();
@@ -730,6 +764,7 @@ pub fn render_markdown(raw: &str) -> RenderedDocument {
     options.parse.smart = false;
     options.render.r#unsafe = true;
     options.render.github_pre_lang = true;
+    options.render.sourcepos = sourcepos;
 
     let arena = Arena::new();
     let root = parse_document(&arena, clean_raw, &options);
@@ -1215,5 +1250,39 @@ name = "caelmark"
         assert_eq!(read_markdown_file_with_limit(&small, 16).unwrap(), "# Ok");
         let err = read_markdown_file_with_limit(&big, 16).unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn test_sourcepos_emitted_only_when_requested() {
+        let md = "# Heading\n\nParagraph text.\n\n- Item 1\n- Item 2\n";
+        let read_doc = render_markdown(md);
+        assert!(!read_doc.html_body.contains("data-sourcepos="));
+
+        let preview_doc = render_markdown_with_sourcepos(md, true);
+        assert!(preview_doc.html_body.contains("data-sourcepos=\"1:1-1:9\""));
+        assert!(preview_doc
+            .html_body
+            .contains("data-sourcepos=\"3:1-3:15\""));
+    }
+
+    #[test]
+    fn test_sourcepos_sanitizes_malicious_attributes_and_xss() {
+        let md = r#"# Safe
+
+<p data-sourcepos="javascript:alert(1)" onclick="evil()">bad attr</p>
+<div id="app-state">{}</div>
+<script>alert(1)</script>
+<img src="ok.png" onerror="alert(2)">
+<p data-sourcepos="9999999999999:1-1:1">huge</p>
+"#;
+        let doc = render_markdown_with_sourcepos(md, true);
+        assert!(!doc.html_body.contains("javascript:"));
+        assert!(!doc.html_body.contains("onclick"));
+        assert!(!doc.html_body.contains("<script"));
+        assert!(!doc.html_body.contains("onerror"));
+        assert!(!doc.html_body.contains("id=\"app-state\""));
+        assert!(doc.html_body.contains("id=\"user-content-app-state\""));
+        assert!(!doc.html_body.contains("9999999999999:1-1:1"));
+        assert!(doc.html_body.contains("data-sourcepos=\"1:1-1:6\""));
     }
 }

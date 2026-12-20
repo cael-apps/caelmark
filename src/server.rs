@@ -62,19 +62,32 @@ pub fn handle_mdapp_request(
         let tab = st.active_tab();
         let tabs = st.tab_summaries();
         let available_themes = themes::list_themes();
-        let page = match (&tab.rendered, &tab.current_file) {
-            (Some(doc), Some(file_path)) => template::render_document_page(&DocumentPageContext {
-                doc,
-                raw_markdown: &tab.raw_markdown,
-                file_path,
-                config: &st.config,
-                system_dark: st.system_dark,
-                can_back: tab.history.can_back(),
-                can_forward: tab.history.can_forward(),
-                is_associated: st.is_associated,
-                tabs: &tabs,
-                themes: &available_themes,
-            }),
+        let page = match (&tab.rendered, tab.current_file.is_some() || tab.is_untitled) {
+            (Some(doc), true) => {
+                let file_name = tab.display_title();
+                template::render_document_page(&DocumentPageContext {
+                    doc,
+                    raw_markdown: &tab.raw_markdown,
+                    file_path: tab.current_file.as_deref(),
+                    file_name: &file_name,
+                    is_untitled: tab.is_untitled,
+                    dirty: tab.dirty,
+                    view_mode: tab.view_mode,
+                    external_conflict: tab.external_conflict,
+                    line_ending: tab.line_ending,
+                    has_bom: tab.has_bom,
+                    editor_scroll_top: tab.editor_scroll_top,
+                    editor_sel_start: tab.editor_sel_start,
+                    editor_sel_end: tab.editor_sel_end,
+                    config: &st.config,
+                    system_dark: st.system_dark,
+                    can_back: tab.history.can_back(),
+                    can_forward: tab.history.can_forward(),
+                    is_associated: st.is_associated,
+                    tabs: &tabs,
+                    themes: &available_themes,
+                })
+            }
             _ => template::render_empty_state_page(&EmptyPageContext {
                 config: &st.config,
                 system_dark: st.system_dark,

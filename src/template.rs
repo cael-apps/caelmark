@@ -1,5 +1,6 @@
-use crate::config::{AppConfig, ThemeMode};
+use crate::config::{AppConfig, ThemeMode, ViewMode};
 use crate::markdown::{FrontmatterEntry, RenderedDocument, TocEntry};
+use crate::storage::LineEnding;
 use crate::themes::ThemeInfo;
 use base64::engine::general_purpose::STANDARD_NO_PAD;
 use base64::Engine;
@@ -12,12 +13,24 @@ pub struct TabSummary {
     pub title: String,
     pub file_path: Option<String>,
     pub active: bool,
+    pub dirty: bool,
+    pub is_untitled: bool,
 }
 
 pub struct DocumentPageContext<'a> {
     pub doc: &'a RenderedDocument,
     pub raw_markdown: &'a str,
-    pub file_path: &'a Path,
+    pub file_path: Option<&'a Path>,
+    pub file_name: &'a str,
+    pub is_untitled: bool,
+    pub dirty: bool,
+    pub view_mode: ViewMode,
+    pub external_conflict: bool,
+    pub line_ending: LineEnding,
+    pub has_bom: bool,
+    pub editor_scroll_top: i32,
+    pub editor_sel_start: usize,
+    pub editor_sel_end: usize,
     pub config: &'a AppConfig,
     pub system_dark: bool,
     pub can_back: bool,
@@ -45,6 +58,15 @@ pub struct RenderedPage {
 #[derive(Serialize)]
 pub struct AppStatePayload<'a> {
     pub is_empty: bool,
+    pub is_untitled: bool,
+    pub dirty: bool,
+    pub view_mode: ViewMode,
+    pub external_conflict: bool,
+    pub line_ending: LineEnding,
+    pub has_bom: bool,
+    pub editor_scroll_top: i32,
+    pub editor_sel_start: usize,
+    pub editor_sel_end: usize,
     pub file_path: Option<String>,
     pub file_name: String,
     pub raw_markdown: &'a str,
@@ -108,6 +130,8 @@ pub fn safe_json_for_script_tag<T: Serialize>(value: &T) -> String {
     json.replace('<', "\\u003c")
         .replace('>', "\\u003e")
         .replace('&', "\\u0026")
+        .replace('\u{2028}', "\\u2028")
+        .replace('\u{2029}', "\\u2029")
 }
 
 fn escape_html_text(input: &str) -> String {
@@ -144,17 +168,31 @@ fn theme_mode_str(mode: ThemeMode) -> &'static str {
 pub fn render_document_page(ctx: &DocumentPageContext<'_>) -> RenderedPage {
     let nonce = generate_nonce();
     let csp = build_csp_with_options(&nonce, ctx.config.block_remote_images);
-    let file_name = ctx
-        .file_path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("Document")
-        .to_string();
-    let file_path_str = ctx.file_path.to_string_lossy().to_string();
+    let file_name = if ctx.file_name.is_empty() {
+        ctx.file_path
+            .and_then(|p| p.file_name())
+            .and_then(|s| s.to_str())
+            .unwrap_or("Document")
+            .to_string()
+    } else {
+        ctx.file_name.to_string()
+    };
+    let file_path_str = ctx.file_path.map(|p| p.to_string_lossy().to_string());
+    let title_prefix = if ctx.dirty { "● " } else { "" };
+    let view_mode_str = ctx.view_mode.as_str();
 
     let payload = AppStatePayload {
         is_empty: false,
-        file_path: Some(file_path_str),
+        is_untitled: ctx.is_untitled,
+        dirty: ctx.dirty,
+        view_mode: ctx.view_mode,
+        external_conflict: ctx.external_conflict,
+        line_ending: ctx.line_ending,
+        has_bom: ctx.has_bom,
+        editor_scroll_top: ctx.editor_scroll_top,
+        editor_sel_start: ctx.editor_sel_start,
+        editor_sel_end: ctx.editor_sel_end,
+        file_path: file_path_str,
         file_name: file_name.clone(),
         raw_markdown: ctx.raw_markdown,
         toc: &ctx.doc.toc,
@@ -207,11 +245,11 @@ pub fn render_document_page(ctx: &DocumentPageContext<'_>) -> RenderedPage {
 
     let html = format!(
         r##"<!DOCTYPE html>
-<html lang="en" data-theme="{eff_theme}" data-theme-mode="{mode_str}" data-print-force-light="{force_light}" data-print-wrap-code="{wrap_code}" data-print-frontmatter="{inc_fm}" data-empty="false">
+<html lang="en" data-theme="{eff_theme}" data-theme-mode="{mode_str}" data-view-mode="{view_mode_str}" data-print-force-light="{force_light}" data-print-wrap-code="{wrap_code}" data-print-frontmatter="{inc_fm}" data-empty="false">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>CaelMark - {title}</title>
+<title>CaelMark - {title_prefix}{title}</title>
 <link rel="stylesheet" href="{mdapp}/viewer.css">
 <link rel="stylesheet" id="theme-css" href="{mdapp}/theme.css">
 <link rel="stylesheet" href="{mdapp}/syntax.css">
@@ -277,6 +315,15 @@ pub fn render_empty_state_page(ctx: &EmptyPageContext<'_>) -> RenderedPage {
     let csp = build_csp_with_options(&nonce, ctx.config.block_remote_images);
     let payload = AppStatePayload {
         is_empty: true,
+        is_untitled: false,
+        dirty: false,
+        view_mode: ViewMode::Read,
+        external_conflict: false,
+        line_ending: LineEnding::Lf,
+        has_bom: false,
+        editor_scroll_top: 0,
+        editor_sel_start: 0,
+        editor_sel_end: 0,
         file_path: None,
         file_name: "CaelMark".to_string(),
         raw_markdown: "",
@@ -380,7 +427,17 @@ mod tests {
         let page = render_document_page(&DocumentPageContext {
             doc: &doc,
             raw_markdown: "![Remote](https://example.com/a.png)",
-            file_path: Path::new(r"C:\docs\test.md"),
+            file_path: Some(Path::new(r"C:\docs\test.md")),
+            file_name: "test.md",
+            is_untitled: false,
+            dirty: false,
+            view_mode: ViewMode::Read,
+            external_conflict: false,
+            line_ending: LineEnding::Lf,
+            has_bom: false,
+            editor_scroll_top: 0,
+            editor_sel_start: 0,
+            editor_sel_end: 0,
             config: &cfg,
             system_dark: false,
             can_back: false,
@@ -401,7 +458,17 @@ mod tests {
         let page_plain = render_document_page(&DocumentPageContext {
             doc: &plain,
             raw_markdown: "# Plain\n\nNo math or mermaid.",
-            file_path: &path,
+            file_path: Some(&path),
+            file_name: "README.md",
+            is_untitled: false,
+            dirty: false,
+            view_mode: ViewMode::Read,
+            external_conflict: false,
+            line_ending: LineEnding::Lf,
+            has_bom: false,
+            editor_scroll_top: 0,
+            editor_sel_start: 0,
+            editor_sel_end: 0,
             config: &cfg,
             system_dark: false,
             can_back: false,
@@ -428,7 +495,17 @@ mod tests {
         let page_math = render_document_page(&DocumentPageContext {
             doc: &math_doc,
             raw_markdown: "Math: $x^2$",
-            file_path: &path,
+            file_path: Some(&path),
+            file_name: "README.md",
+            is_untitled: false,
+            dirty: false,
+            view_mode: ViewMode::Read,
+            external_conflict: false,
+            line_ending: LineEnding::Lf,
+            has_bom: false,
+            editor_scroll_top: 0,
+            editor_sel_start: 0,
+            editor_sel_end: 0,
             config: &cfg,
             system_dark: true,
             can_back: true,
@@ -449,7 +526,17 @@ mod tests {
         let page_mermaid = render_document_page(&DocumentPageContext {
             doc: &mermaid_doc,
             raw_markdown: "```mermaid\ngraph TD\nA-->B\n```",
-            file_path: &path,
+            file_path: Some(&path),
+            file_name: "README.md",
+            is_untitled: false,
+            dirty: false,
+            view_mode: ViewMode::Read,
+            external_conflict: false,
+            line_ending: LineEnding::Lf,
+            has_bom: false,
+            editor_scroll_top: 0,
+            editor_sel_start: 0,
+            editor_sel_end: 0,
             config: &cfg,
             system_dark: false,
             can_back: false,
@@ -475,7 +562,17 @@ mod tests {
         let page = render_document_page(&DocumentPageContext {
             doc: &doc,
             raw_markdown: raw,
-            file_path: &path,
+            file_path: Some(&path),
+            file_name: "evil.md",
+            is_untitled: false,
+            dirty: false,
+            view_mode: ViewMode::Read,
+            external_conflict: false,
+            line_ending: LineEnding::Lf,
+            has_bom: false,
+            editor_scroll_top: 0,
+            editor_sel_start: 0,
+            editor_sel_end: 0,
             config: &cfg,
             system_dark: false,
             can_back: false,
@@ -527,7 +624,17 @@ mod tests {
         let page = render_document_page(&DocumentPageContext {
             doc: &doc,
             raw_markdown: raw,
-            file_path: &path,
+            file_path: Some(&path),
+            file_name: "clobber.md",
+            is_untitled: false,
+            dirty: false,
+            view_mode: ViewMode::Read,
+            external_conflict: false,
+            line_ending: LineEnding::Lf,
+            has_bom: false,
+            editor_scroll_top: 0,
+            editor_sel_start: 0,
+            editor_sel_end: 0,
             config: &cfg,
             system_dark: false,
             can_back: false,
@@ -556,7 +663,17 @@ mod tests {
         let page = render_document_page(&DocumentPageContext {
             doc: &doc,
             raw_markdown: "# Heading\n\nBody text.",
-            file_path: &path,
+            file_path: Some(&path),
+            file_name: "a11y.md",
+            is_untitled: false,
+            dirty: false,
+            view_mode: ViewMode::Read,
+            external_conflict: false,
+            line_ending: LineEnding::Lf,
+            has_bom: false,
+            editor_scroll_top: 0,
+            editor_sel_start: 0,
+            editor_sel_end: 0,
             config: &cfg,
             system_dark: false,
             can_back: false,
@@ -602,5 +719,68 @@ mod tests {
         assert!(empty
             .html
             .contains(r#"<div id="sr-announcer" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>"#));
+    }
+
+    #[test]
+    fn test_read_mode_omits_editor_dom_and_untitled_page_renders_dirty_title() {
+        let cfg = AppConfig::default();
+        let doc = render_markdown("# Draft");
+        let read_page = render_document_page(&DocumentPageContext {
+            doc: &doc,
+            raw_markdown: "# Draft",
+            file_path: Some(Path::new(r"C:\docs\draft.md")),
+            file_name: "draft.md",
+            is_untitled: false,
+            dirty: false,
+            view_mode: ViewMode::Read,
+            external_conflict: false,
+            line_ending: LineEnding::Lf,
+            has_bom: false,
+            editor_scroll_top: 0,
+            editor_sel_start: 0,
+            editor_sel_end: 0,
+            config: &cfg,
+            system_dark: false,
+            can_back: false,
+            can_forward: false,
+            is_associated: false,
+            tabs: &[],
+            themes: &[],
+        });
+        assert!(!read_page.html.contains("id=\"editor-pane\""));
+        assert!(!read_page.html.contains("id=\"editor-resizer\""));
+        assert!(read_page.html.contains("data-view-mode=\"read\""));
+
+        let untitled_page = render_document_page(&DocumentPageContext {
+            doc: &doc,
+            raw_markdown: "# Draft",
+            file_path: None,
+            file_name: "Untitled-1.md",
+            is_untitled: true,
+            dirty: true,
+            view_mode: ViewMode::Split,
+            external_conflict: false,
+            line_ending: LineEnding::Lf,
+            has_bom: false,
+            editor_scroll_top: 0,
+            editor_sel_start: 0,
+            editor_sel_end: 0,
+            config: &cfg,
+            system_dark: false,
+            can_back: false,
+            can_forward: false,
+            is_associated: false,
+            tabs: &[],
+            themes: &[],
+        });
+        assert!(untitled_page
+            .html
+            .contains("<title>CaelMark - ● Untitled-1.md</title>"));
+        assert!(untitled_page.html.contains("data-view-mode=\"split\""));
+        assert!(untitled_page.html.contains("\"is_untitled\":true"));
+        assert!(untitled_page.html.contains("\"dirty\":true"));
+        assert!(untitled_page
+            .csp
+            .contains(&format!("script-src 'nonce-{}'", untitled_page.nonce)));
     }
 }

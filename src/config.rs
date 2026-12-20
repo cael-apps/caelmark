@@ -80,6 +80,25 @@ pub enum SidebarTab {
     Files,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ViewMode {
+    #[default]
+    Read,
+    Split,
+    Edit,
+}
+
+impl ViewMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ViewMode::Read => "read",
+            ViewMode::Split => "split",
+            ViewMode::Edit => "edit",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScrollEntry {
     pub path: String,
@@ -97,6 +116,8 @@ pub struct AppConfig {
     pub base_font_size: u32,
     pub toc_font_size: u32,
     pub reading_width: ReadingWidth,
+    pub view_mode: ViewMode,
+    pub split_ratio: u32,
     pub source_wrap: bool,
     pub toolbar_visible: bool,
     pub toc_open: bool,
@@ -137,6 +158,8 @@ impl Default for AppConfig {
             base_font_size: 16,
             toc_font_size: 13,
             reading_width: ReadingWidth::Standard,
+            view_mode: ViewMode::Read,
+            split_ratio: 50,
             source_wrap: true,
             toolbar_visible: true,
             toc_open: false,
@@ -185,6 +208,7 @@ impl AppConfig {
         self.base_font_size = self.base_font_size.clamp(12, 24);
         self.toc_font_size = self.toc_font_size.clamp(10, 20);
         self.toc_width = self.toc_width.clamp(180, 520);
+        self.split_ratio = self.split_ratio.clamp(20, 80);
         self.allowed_file_extensions =
             crate::protocol::sanitize_allowed_extensions(&self.allowed_file_extensions);
         self.print.font_scale = self.print.font_scale.clamp(50, 200);
@@ -333,6 +357,17 @@ impl AppConfig {
                 "full" => self.reading_width = ReadingWidth::Full,
                 _ => {}
             }
+        }
+        if let Some(v) = obj.get("view_mode").and_then(|v| v.as_str()) {
+            match v {
+                "read" => self.view_mode = ViewMode::Read,
+                "split" => self.view_mode = ViewMode::Split,
+                "edit" => self.view_mode = ViewMode::Edit,
+                _ => {}
+            }
+        }
+        if let Some(v) = obj.get("split_ratio").and_then(|v| v.as_u64()) {
+            self.split_ratio = v.min(u32::MAX as u64) as u32;
         }
         if let Some(v) = obj.get("source_wrap").and_then(|v| v.as_bool()) {
             self.source_wrap = v;
@@ -862,5 +897,48 @@ mod tests {
 
         cfg.set_scroll_position(p2, 250);
         assert_eq!(cfg.get_scroll_position(p2), None);
+    }
+
+    #[test]
+    fn test_view_mode_and_split_ratio_persistence_and_clamping() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("config.toml");
+
+        let def = AppConfig::default();
+        assert_eq!(def.view_mode, ViewMode::Read);
+        assert_eq!(def.split_ratio, 50);
+
+        let mut cfg = AppConfig::default();
+        cfg.apply_json_patch(&serde_json::json!({
+            "view_mode": "split",
+            "split_ratio": 5,
+        }));
+        assert_eq!(cfg.view_mode, ViewMode::Split);
+        assert_eq!(cfg.split_ratio, 20);
+
+        cfg.apply_json_patch(&serde_json::json!({
+            "view_mode": "edit",
+            "split_ratio": 95,
+        }));
+        assert_eq!(cfg.view_mode, ViewMode::Edit);
+        assert_eq!(cfg.split_ratio, 80);
+
+        // Invalid enum string must leave existing view_mode unchanged.
+        cfg.apply_json_patch(&serde_json::json!({
+            "view_mode": "invalid",
+        }));
+        assert_eq!(cfg.view_mode, ViewMode::Edit);
+
+        let saved = update_at(&path, |c| {
+            c.view_mode = ViewMode::Split;
+            c.split_ratio = 62;
+        })
+        .unwrap();
+        assert_eq!(saved.view_mode, ViewMode::Split);
+        assert_eq!(saved.split_ratio, 62);
+
+        let loaded = load_from(&path);
+        assert_eq!(loaded.view_mode, ViewMode::Split);
+        assert_eq!(loaded.split_ratio, 62);
     }
 }

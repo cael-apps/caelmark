@@ -26,6 +26,7 @@ Open `.md`, `.markdown`, `.mdown`, and `.mkd` files directly from your file mana
   - Drag-resizable **Sidebar** (persisted width `180`–`520` px) with **Outline / TOC** (`h1`–`h4`, independent `10`–`20` px font size, active-section scroll-spy, clickable `#` anchor links) and filterable **Workspace Files** tree (`Ctrl+Shift+E`, scoped to `.git` root or current folder).
   - Keyboard-first **Command Palette** (`Ctrl+K`) to jump to document headings (`#`), open workspace/recent files, switch color themes (`@`), or run commands (`>`).
   - Screen-reader and keyboard accessibility support (skip-to-content link, ARIA roles/menus/tabs/live announcements, modal focus trapping, visible `:focus-visible` indicators, and `prefers-reduced-motion` support).
+  - Optional **Split-Pane Markdown Editor** (`Read` / `Split` / `Edit`, `Ctrl+E`): zero editor DOM/listener overhead in Read mode; pure vanilla JS/CSS monospace editor with synced line-number gutter, formatting toolbar, multi-line indent/outdent, smart list/task/blockquote continuation, inline **Find & Replace** (`Ctrl+H`), drag-/keyboard-resizable divider (`split_ratio`), bidirectional `data-sourcepos` scroll-sync, and live Rust-sanitized preview (`comrak` + `syntect` + `ammonia`) with atomic saves, `CRLF`/`LF` + UTF-8 BOM preservation, dirty indicators (`●`), untitled tabs (`Ctrl+N`), and external-change conflict protection.
   - Line-numbered **View Source** (`Ctrl+U`) with word-wrap toggle, Copy Raw Markdown, and scroll-position sync.
   - Floating **Find in Page** (`Ctrl+F`) across Rendered and Source views.
   - Browser-style **Link Hover Preview** pill (with missing-target detection), click-to-zoom/pan **Lightbox** for images and Mermaid diagrams (with **Save SVG…** / **Save PNG…** diagram export and **Save Image…** for local images, plus hover buttons on diagrams), **Ctrl+Click** / middle-click to open links in a new tab (or new window when tabs are disabled), and **Shift+Click** to open in a new window.
@@ -47,6 +48,7 @@ Opening untrusted READMEs and downloaded `.md` files should be safe by default:
 5. **Safe Non-Markdown Links & Hard Blocklist:** By default, allowlisted document/media/archive extensions open in their default Windows handler, while anything outside the allowlist—and all dangerous executable, script, shortcut, or macro formats (always blocked, non-overridable)—reveals safely in File Explorer (`explorer /select,...`) rather than launching. You can customize the allowlist or disable direct opening entirely under **Preferences → Security**.
 6. **Strict Offline Mode (Optional):** Enable **Strict Offline Mode** in **Preferences → Security** to strip `https:` from the CSP `img-src` directive so remote images and tracking pixels cannot make network requests.
 7. **External Link Confirmation (Optional):** Enable **Confirm before opening external links** in **Preferences → Security** to prompt with the exact destination URL before opening `http://`, `https://`, or `mailto:` links.
+8. **Safe Atomic Saves & Local-Only Drafts:** Unsaved editor buffers stay strictly in memory (never written to external temp or cache folders). Saving verifies target paths against UNC, device, reserved-name, and symlink/reparse escapes, preserves `CRLF`/`LF` line endings and UTF-8 BOM, enforces size limits, and writes via a same-directory temp file + `sync_all` + atomic rename with automatic cleanup on failure.
 
 ---
 
@@ -103,7 +105,11 @@ winget install Cael.CaelMark
 
 | Shortcut | Action |
 | --- | --- |
+| `Ctrl+N` | New untitled Markdown document (opens in Split/Edit mode) |
 | `Ctrl+O` | Open file dialog |
+| `Ctrl+S` / `Ctrl+Shift+S` | Save / Save As… (atomic write preserving `CRLF`/`LF` and UTF-8 BOM) |
+| `Ctrl+E` | Cycle View Mode (`Read` ↔ `Split` ↔ `Edit`) |
+| `Ctrl+H` | Find & Replace in editor |
 | `Ctrl+,` | Open Preferences dialog |
 | `Ctrl+T` / `Ctrl+W` | New tab / close active tab |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Switch between open tabs |
@@ -115,7 +121,10 @@ winget install Cael.CaelMark
 | `Ctrl+Shift+E` | Toggle Workspace Files sidebar |
 | `Ctrl+Shift+T` | Cycle Theme (`System` / `Light` / `Dark`) |
 | `Ctrl+Shift+P` | Toggle Always on Top |
-| `Ctrl+B` / `F11` | Toggle toolbar / Fullscreen |
+| `Ctrl+B` / `F11` | Toggle toolbar (or **Bold** when focused inside editor) / Fullscreen |
+| `Ctrl+I` | *Italic* (when focused inside editor) |
+| `Ctrl+Shift+C` / `Ctrl+Shift+K` | Inline or fenced code / Insert link (when focused inside editor) |
+| `Tab` / `Shift+Tab` | Indent / outdent lines (when focused inside editor) |
 | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | Zoom in / out / reset (`50%`–`300%`) |
 | `Ctrl+Wheel` | Zoom in / out |
 | `Alt+Left` / `Alt+Right` | Navigate Back / Forward |
