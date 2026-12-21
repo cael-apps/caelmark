@@ -37,7 +37,8 @@ fn build_http_response(
     let mut builder = Response::builder()
         .status(status)
         .header("Content-Type", content_type)
-        .header("Cache-Control", cache_ctrl);
+        .header("Cache-Control", cache_ctrl)
+        .header("Referrer-Policy", "no-referrer");
     if let Some(c) = csp {
         builder = builder.header("Content-Security-Policy", c);
     }
@@ -58,10 +59,10 @@ pub fn handle_mdapp_request(
 ) -> Response<Cow<'static, [u8]>> {
     let path = req.uri().path();
     if path == "/doc" || path == "/" {
+        let available_themes = themes::list_themes();
         let st = read_state(state);
         let tab = st.active_tab();
         let tabs = st.tab_summaries();
-        let available_themes = themes::list_themes();
         let page = match (&tab.rendered, tab.current_file.is_some() || tab.is_untitled) {
             (Some(doc), true) => {
                 let file_name = tab.display_title();
@@ -74,6 +75,7 @@ pub fn handle_mdapp_request(
                     dirty: tab.dirty,
                     view_mode: tab.view_mode,
                     external_conflict: tab.external_conflict,
+                    allow_remote_images_once: tab.allow_remote_images_once,
                     line_ending: tab.line_ending,
                     has_bom: tab.has_bom,
                     editor_scroll_top: tab.editor_scroll_top,
@@ -139,12 +141,13 @@ pub fn handle_mdapp_request(
             Cow::Borrowed(markdown::syntax_theme_css().as_bytes()),
             None,
             true,
-            false,
+            true,
         );
     }
 
     if let Some(asset) = assets::get_asset(path) {
-        let cache_static = path.starts_with("/vendor/");
+        let cache_static =
+            path.starts_with("/vendor/") || path == "/viewer.css" || path == "/viewer.js";
         return build_http_response(
             StatusCode::OK,
             asset.mime,

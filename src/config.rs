@@ -78,6 +78,16 @@ pub enum SidebarTab {
     #[default]
     Outline,
     Files,
+    Search,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum StatusBarPath {
+    Hidden,
+    #[default]
+    Filename,
+    FullPath,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -119,6 +129,12 @@ pub struct AppConfig {
     pub view_mode: ViewMode,
     pub split_ratio: u32,
     pub source_wrap: bool,
+    pub typewriter_scroll: bool,
+    pub enable_wikilinks: bool,
+    pub ephemeral_webview: bool,
+    pub image_assets_folder: String,
+    pub status_bar_path: StatusBarPath,
+    pub show_metrics: bool,
     pub toolbar_visible: bool,
     pub toc_open: bool,
     pub toc_width: u32,
@@ -161,6 +177,12 @@ impl Default for AppConfig {
             view_mode: ViewMode::Read,
             split_ratio: 50,
             source_wrap: true,
+            typewriter_scroll: false,
+            enable_wikilinks: false,
+            ephemeral_webview: true,
+            image_assets_folder: "assets".to_string(),
+            status_bar_path: StatusBarPath::Filename,
+            show_metrics: false,
             toolbar_visible: true,
             toc_open: false,
             toc_width: 250,
@@ -209,6 +231,7 @@ impl AppConfig {
         self.toc_font_size = self.toc_font_size.clamp(10, 20);
         self.toc_width = self.toc_width.clamp(180, 520);
         self.split_ratio = self.split_ratio.clamp(20, 80);
+        self.image_assets_folder = sanitize_assets_folder(&self.image_assets_folder);
         self.allowed_file_extensions =
             crate::protocol::sanitize_allowed_extensions(&self.allowed_file_extensions);
         self.print.font_scale = self.print.font_scale.clamp(50, 200);
@@ -216,6 +239,8 @@ impl AppConfig {
         self.window_height = self.window_height.map(|h| h.clamp(360, 4320));
         self.window_x = self.window_x.map(|x| x.clamp(-16000, 16000));
         self.window_y = self.window_y.map(|y| y.clamp(-16000, 16000));
+        self.recent_files
+            .retain(|p| !p.trim().is_empty() && !crate::protocol::is_unc_path_str(p));
         if self.recent_files.len() > 10 {
             self.recent_files.truncate(10);
         }
@@ -246,19 +271,33 @@ impl AppConfig {
         self.recent_files
             .retain(|existing| !paths_match(existing, &display));
         self.recent_files.insert(0, display);
+        self.recent_files
+            .retain(|p| !p.trim().is_empty() && !crate::protocol::is_unc_path_str(p));
         if self.recent_files.len() > 10 {
             self.recent_files.truncate(10);
         }
     }
 
     pub fn prune_missing_recent_files(&mut self) -> bool {
-        let before = self.recent_files.len();
-        self.recent_files.retain(|p| Path::new(p).is_file());
-        self.recent_files.len() != before
+        let before_recent = self.recent_files.len();
+        let before_scroll = self.scroll_positions.len();
+        self.recent_files
+            .retain(|p| !crate::protocol::is_unc_path_str(p) && Path::new(p).is_file());
+        self.scroll_positions
+            .retain(|e| !crate::protocol::is_unc_path_str(&e.path) && Path::new(&e.path).is_file());
+        self.recent_files.len() != before_recent || self.scroll_positions.len() != before_scroll
     }
 
     pub fn clear_recent_files(&mut self) {
         self.recent_files.clear();
+        self.scroll_positions.clear();
+    }
+
+    pub fn clear_reading_history(&mut self) {
+        self.recent_files.clear();
+        self.scroll_positions.clear();
+        self.session_tabs.clear();
+        self.session_active_index = 0;
     }
 
     pub fn get_scroll_position(&self, path: &Path) -> Option<i32> {
@@ -372,6 +411,29 @@ impl AppConfig {
         if let Some(v) = obj.get("source_wrap").and_then(|v| v.as_bool()) {
             self.source_wrap = v;
         }
+        if let Some(v) = obj.get("typewriter_scroll").and_then(|v| v.as_bool()) {
+            self.typewriter_scroll = v;
+        }
+        if let Some(v) = obj.get("enable_wikilinks").and_then(|v| v.as_bool()) {
+            self.enable_wikilinks = v;
+        }
+        if let Some(v) = obj.get("ephemeral_webview").and_then(|v| v.as_bool()) {
+            self.ephemeral_webview = v;
+        }
+        if let Some(v) = obj.get("image_assets_folder").and_then(|v| v.as_str()) {
+            self.image_assets_folder = sanitize_assets_folder(v);
+        }
+        if let Some(v) = obj.get("status_bar_path").and_then(|v| v.as_str()) {
+            match v {
+                "hidden" => self.status_bar_path = StatusBarPath::Hidden,
+                "filename" => self.status_bar_path = StatusBarPath::Filename,
+                "full_path" => self.status_bar_path = StatusBarPath::FullPath,
+                _ => {}
+            }
+        }
+        if let Some(v) = obj.get("show_metrics").and_then(|v| v.as_bool()) {
+            self.show_metrics = v;
+        }
         if let Some(v) = obj.get("toolbar_visible").and_then(|v| v.as_bool()) {
             self.toolbar_visible = v;
         }
@@ -385,6 +447,7 @@ impl AppConfig {
             match v {
                 "outline" => self.sidebar_tab = SidebarTab::Outline,
                 "files" => self.sidebar_tab = SidebarTab::Files,
+                "search" => self.sidebar_tab = SidebarTab::Search,
                 _ => {}
             }
         }
@@ -478,6 +541,10 @@ impl AppConfig {
     }
 }
 
+fn sanitize_assets_folder(raw: &str) -> String {
+    crate::storage::sanitize_assets_folder(raw)
+}
+
 pub fn default_config_path() -> PathBuf {
     let base = dirs::config_dir().unwrap_or_else(|| PathBuf::from("."));
     #[cfg(target_os = "windows")]
@@ -513,11 +580,14 @@ fn acquire_lock(lock_path: &Path) -> std::io::Result<LockGuard> {
 
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(lock_path)
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
         {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        match opts.open(lock_path) {
             Ok(_) => return Ok(LockGuard(lock_path.to_path_buf())),
             Err(e)
                 if matches!(
@@ -558,6 +628,11 @@ pub fn update_at<F: FnOnce(&mut AppConfig)>(path: &Path, f: F) -> std::io::Resul
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+            }
         }
     }
 
@@ -575,14 +650,50 @@ pub fn update_at<F: FnOnce(&mut AppConfig)>(path: &Path, f: F) -> std::io::Resul
     let toml_str = toml::to_string_pretty(&cfg)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
 
-    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
     let pid = std::process::id();
-    let tmp_path = path.with_file_name(format!("{file_name}.tmp.{pid}.{seq}"));
+    let (tmp_path, mut tmp_file) = {
+        let mut created = None;
+        for _ in 0..16 {
+            let mut rnd = [0u8; 4];
+            let _ = getrandom::fill(&mut rnd);
+            let rand_hex = u32::from_le_bytes(rnd);
+            let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+            let candidate =
+                path.with_file_name(format!(".{file_name}.{pid}.{rand_hex:08x}.{seq}.tmp"));
+            let mut opts = std::fs::OpenOptions::new();
+            opts.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600);
+            }
+            match opts.open(&candidate) {
+                Ok(f) => {
+                    created = Some((candidate, f));
+                    break;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        created.ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                "Unable to allocate unique temporary config file",
+            )
+        })?
+    };
 
     {
-        let mut tmp_file = std::fs::File::create(&tmp_path)?;
-        tmp_file.write_all(toml_str.as_bytes())?;
-        tmp_file.sync_all()?;
+        if let Err(e) = tmp_file
+            .write_all(toml_str.as_bytes())
+            .and_then(|()| tmp_file.sync_all())
+        {
+            drop(tmp_file);
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(e);
+        }
+        drop(tmp_file);
     }
 
     let mut last_err = None;
@@ -940,5 +1051,102 @@ mod tests {
         let loaded = load_from(&path);
         assert_eq!(loaded.view_mode, ViewMode::Split);
         assert_eq!(loaded.split_ratio, 62);
+    }
+
+    #[test]
+    fn test_clamp_strips_unc_recent_files_and_clear_wipes_scroll_history() {
+        let mut cfg = AppConfig {
+            recent_files: vec![
+                r"\\evil\share\leak.md".to_string(),
+                r"\/evil\share\mixed.md".to_string(),
+                r"C:\docs\ok.md".to_string(),
+            ],
+            ..Default::default()
+        };
+        cfg.set_scroll_position(Path::new(r"C:\docs\ok.md"), 420);
+        cfg.clamp();
+        assert_eq!(cfg.recent_files, vec![r"C:\docs\ok.md".to_string()]);
+        assert_eq!(cfg.scroll_positions.len(), 1);
+
+        cfg.clear_recent_files();
+        assert!(cfg.recent_files.is_empty());
+        assert!(cfg.scroll_positions.is_empty());
+    }
+
+    #[test]
+    fn test_new_feature_config_options_and_clear_reading_history() {
+        let mut cfg = AppConfig::default();
+        assert!(!cfg.typewriter_scroll);
+        assert!(!cfg.enable_wikilinks);
+        assert!(cfg.ephemeral_webview);
+        assert_eq!(cfg.image_assets_folder, "assets");
+
+        cfg.apply_json_patch(&serde_json::json!({
+            "typewriter_scroll": true,
+            "enable_wikilinks": true,
+            "ephemeral_webview": false,
+            "image_assets_folder": "../CON",
+            "sidebar_tab": "search"
+        }));
+        assert!(cfg.typewriter_scroll);
+        assert!(cfg.enable_wikilinks);
+        assert!(!cfg.ephemeral_webview);
+        assert_eq!(cfg.image_assets_folder, "assets");
+        assert_eq!(cfg.sidebar_tab, SidebarTab::Search);
+
+        cfg.apply_json_patch(&serde_json::json!({ "image_assets_folder": "media_files" }));
+        assert_eq!(cfg.image_assets_folder, "media_files");
+
+        cfg.push_recent_file(Path::new(r"C:\docs\a.md"));
+        cfg.set_scroll_position(Path::new(r"C:\docs\a.md"), 120);
+        cfg.set_session(vec![r"C:\docs\a.md".to_string()], 0);
+        cfg.clear_reading_history();
+        assert!(cfg.recent_files.is_empty());
+        assert!(cfg.scroll_positions.is_empty());
+        assert!(cfg.session_tabs.is_empty());
+        assert_eq!(cfg.session_active_index, 0);
+    }
+
+    #[test]
+    fn test_status_bar_path_and_metrics_config_persistence() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("config.toml");
+
+        let def = AppConfig::default();
+        assert_eq!(def.status_bar_path, StatusBarPath::Filename);
+        assert!(!def.show_metrics);
+
+        let mut cfg = AppConfig::default();
+        cfg.apply_json_patch(&serde_json::json!({
+            "status_bar_path": "full_path",
+            "show_metrics": true,
+        }));
+        assert_eq!(cfg.status_bar_path, StatusBarPath::FullPath);
+        assert!(cfg.show_metrics);
+
+        cfg.apply_json_patch(&serde_json::json!({
+            "status_bar_path": "hidden",
+            "show_metrics": false,
+        }));
+        assert_eq!(cfg.status_bar_path, StatusBarPath::Hidden);
+        assert!(!cfg.show_metrics);
+
+        // Invalid enum string must leave existing status_bar_path unchanged.
+        cfg.apply_json_patch(&serde_json::json!({
+            "status_bar_path": "bogus",
+        }));
+        assert_eq!(cfg.status_bar_path, StatusBarPath::Hidden);
+
+        let saved = update_at(&path, |c| {
+            c.status_bar_path = StatusBarPath::FullPath;
+            c.show_metrics = true;
+        })
+        .unwrap();
+        assert_eq!(saved.status_bar_path, StatusBarPath::FullPath);
+        assert!(saved.show_metrics);
+
+        let loaded = load_from(&path);
+        assert_eq!(loaded.status_bar_path, StatusBarPath::FullPath);
+        assert!(loaded.show_metrics);
     }
 }

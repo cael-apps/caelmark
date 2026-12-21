@@ -29,19 +29,24 @@ mod platform {
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::{CloseHandle, ERROR_PIPE_CONNECTED, GENERIC_ALL, HANDLE};
     use windows::Win32::Security::{
-        AddAccessAllowedAce, GetLengthSid, GetTokenInformation, InitializeAcl,
+        AddAccessAllowedAce, EqualSid, GetLengthSid, GetTokenInformation, InitializeAcl,
         InitializeSecurityDescriptor, SetSecurityDescriptorDacl, TokenUser, ACE_REVISION, ACL,
-        PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, SECURITY_DESCRIPTOR, TOKEN_QUERY, TOKEN_USER,
+        PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, SECURITY_DESCRIPTOR, TOKEN_QUERY,
+        TOKEN_USER,
     };
     use windows::Win32::Storage::FileSystem::{
         CreateFileW, FlushFileBuffers, ReadFile, WriteFile, FILE_FLAGS_AND_ATTRIBUTES,
-        FILE_GENERIC_WRITE, FILE_SHARE_NONE, OPEN_EXISTING, PIPE_ACCESS_INBOUND,
+        FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_GENERIC_WRITE, FILE_SHARE_NONE, OPEN_EXISTING,
+        PIPE_ACCESS_INBOUND, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT,
     };
     use windows::Win32::System::Pipes::{
-        ConnectNamedPipe, CreateNamedPipeW, WaitNamedPipeW, PIPE_READMODE_BYTE,
-        PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
+        ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeServerProcessId, WaitNamedPipeW,
+        PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES,
+        PIPE_WAIT,
     };
-    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    use windows::Win32::System::Threading::{
+        GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
 
     const ACL_REVISION: u32 = 2;
     const SECURITY_DESCRIPTOR_REVISION: u32 = 1;
@@ -142,7 +147,82 @@ mod platform {
         }
     }
 
+    fn process_user_token_buf(process: HANDLE) -> Option<Vec<u64>> {
+        unsafe {
+            let mut token_raw = HANDLE::default();
+            if OpenProcessToken(process, TOKEN_QUERY, &mut token_raw).is_err() {
+                return None;
+            }
+            let token_guard = HandleGuard(token_raw);
+            let mut needed = 0u32;
+            let _ = GetTokenInformation(token_guard.0, TokenUser, None, 0, &mut needed);
+            if needed == 0 {
+                return None;
+            }
+            let u64_len = (needed as usize).div_ceil(std::mem::size_of::<u64>());
+            let mut token_buf = vec![0u64; u64_len];
+            if GetTokenInformation(
+                token_guard.0,
+                TokenUser,
+                Some(token_buf.as_mut_ptr() as *mut c_void),
+                needed,
+                &mut needed,
+            )
+            .is_err()
+            {
+                return None;
+            }
+            Some(token_buf)
+        }
+    }
+
+    fn current_user_sid_tag() -> Option<String> {
+        let token_buf = process_user_token_buf(unsafe { GetCurrentProcess() })?;
+        unsafe {
+            let token_user = &*(token_buf.as_ptr() as *const TOKEN_USER);
+            let sid = token_user.User.Sid;
+            let sid_len = GetLengthSid(sid) as usize;
+            if sid_len == 0 || sid.0.is_null() {
+                return None;
+            }
+            let bytes = std::slice::from_raw_parts(sid.0 as *const u8, sid_len);
+            let mut hex = String::with_capacity(sid_len * 2);
+            for b in bytes {
+                use std::fmt::Write;
+                let _ = write!(&mut hex, "{b:02x}");
+            }
+            Some(hex)
+        }
+    }
+
+    fn verify_pipe_server_same_user(pipe_handle: HANDLE) -> bool {
+        unsafe {
+            let mut server_pid = 0u32;
+            if GetNamedPipeServerProcessId(pipe_handle, &mut server_pid).is_err() || server_pid == 0
+            {
+                return false;
+            }
+            let Ok(server_proc) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, server_pid)
+            else {
+                return false;
+            };
+            let proc_guard = HandleGuard(server_proc);
+            let Some(my_buf) = process_user_token_buf(GetCurrentProcess()) else {
+                return false;
+            };
+            let Some(srv_buf) = process_user_token_buf(proc_guard.0) else {
+                return false;
+            };
+            let my_sid: PSID = (*(my_buf.as_ptr() as *const TOKEN_USER)).User.Sid;
+            let srv_sid: PSID = (*(srv_buf.as_ptr() as *const TOKEN_USER)).User.Sid;
+            EqualSid(my_sid, srv_sid).is_ok()
+        }
+    }
+
     pub fn default_pipe_name() -> String {
+        if let Some(sid_hex) = current_user_sid_tag() {
+            return format!(r"\\.\pipe\CaelMark-SingleInstance-{sid_hex}");
+        }
         let raw_user = std::env::var("USERNAME").unwrap_or_else(|_| "user".to_string());
         let sanitized: String = raw_user
             .chars()
@@ -164,16 +244,19 @@ mod platform {
                 FILE_SHARE_NONE,
                 None,
                 OPEN_EXISTING,
-                FILE_FLAGS_AND_ATTRIBUTES(0),
+                FILE_FLAGS_AND_ATTRIBUTES(SECURITY_SQOS_PRESENT.0 | SECURITY_IDENTIFICATION.0),
                 None,
             )
         }
         .ok()?;
         if handle.is_invalid() {
-            None
-        } else {
-            Some(HandleGuard(handle))
+            return None;
         }
+        let guard = HandleGuard(handle);
+        if !verify_pipe_server_same_user(guard.0) {
+            return None;
+        }
+        Some(guard)
     }
 
     pub fn try_forward_to_existing(pipe_name: &str, path: Option<&Path>) -> bool {
@@ -219,12 +302,19 @@ mod platform {
                 let Some(mut owner_sec) = OwnerSecurityAttributes::create() else {
                     return;
                 };
+                let mut first_instance = true;
                 loop {
                     let sa = owner_sec.as_security_attributes();
+                    let open_mode = if first_instance {
+                        first_instance = false;
+                        PIPE_ACCESS_INBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE
+                    } else {
+                        PIPE_ACCESS_INBOUND
+                    };
                     let handle = unsafe {
                         CreateNamedPipeW(
                             PCWSTR(wide.as_ptr()),
-                            PIPE_ACCESS_INBOUND,
+                            open_mode,
                             PIPE_TYPE_BYTE
                                 | PIPE_READMODE_BYTE
                                 | PIPE_WAIT
@@ -275,10 +365,32 @@ mod platform {
 mod platform {
     use super::{decode_open_message, encode_open_message, MAX_MESSAGE_BYTES};
     use std::io::{Read, Write};
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::path::{Path, PathBuf};
     use std::time::Duration;
+
+    fn current_euid() -> Option<u32> {
+        std::fs::metadata("/proc/self").ok().map(|m| m.uid())
+    }
+
+    fn is_safe_socket_dir(dir: &Path) -> bool {
+        let Ok(meta) = std::fs::symlink_metadata(dir) else {
+            return false;
+        };
+        if !meta.file_type().is_dir() || meta.file_type().is_symlink() {
+            return false;
+        }
+        if (meta.mode() & 0o077) != 0 {
+            return false;
+        }
+        if let Some(uid) = current_euid() {
+            if meta.uid() != uid {
+                return false;
+            }
+        }
+        true
+    }
 
     pub fn default_pipe_name() -> String {
         if let Ok(runtime_dir) = std::env::var("XDG_RUNTIME_DIR") {
@@ -289,6 +401,14 @@ mod platform {
                     .to_string_lossy()
                     .into_owned();
             }
+        }
+        if let Some(base) = dirs::cache_dir().or_else(dirs::config_dir) {
+            return base
+                .join("cael")
+                .join("caelmark")
+                .join("caelmark-single-instance.sock")
+                .to_string_lossy()
+                .into_owned();
         }
         let raw_user = std::env::var("USER")
             .or_else(|_| std::env::var("LOGNAME"))
@@ -302,10 +422,27 @@ mod platform {
         } else {
             &sanitized
         };
-        format!("/tmp/caelmark-single-instance-{user}.sock")
+        format!("/tmp/caelmark-{user}/caelmark-single-instance.sock")
     }
 
     pub fn try_forward_to_existing(socket_path: &str, path: Option<&Path>) -> bool {
+        let sock = Path::new(socket_path);
+        let Ok(sock_meta) = std::fs::symlink_metadata(sock) else {
+            return false;
+        };
+        if sock_meta.file_type().is_symlink() {
+            return false;
+        }
+        if let Some(uid) = current_euid() {
+            if sock_meta.uid() != uid {
+                return false;
+            }
+        }
+        if let Some(parent) = sock.parent() {
+            if !is_safe_socket_dir(parent) {
+                return false;
+            }
+        }
         let Ok(mut stream) = UnixStream::connect(socket_path) else {
             return false;
         };
@@ -327,15 +464,22 @@ mod platform {
             .name("caelmark-single-instance".to_string())
             .spawn(move || {
                 let path = PathBuf::from(&socket_path);
-                if path.exists() {
+                if let Some(parent) = path.parent() {
+                    if std::fs::create_dir_all(parent).is_err() {
+                        return;
+                    }
+                    let _ =
+                        std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+                    if !is_safe_socket_dir(parent) {
+                        return;
+                    }
+                }
+                if std::fs::symlink_metadata(&path).is_ok() {
                     if UnixStream::connect(&path).is_ok() {
                         // Another active instance owns this socket.
                         return;
                     }
                     let _ = std::fs::remove_file(&path);
-                }
-                if let Some(parent) = path.parent() {
-                    let _ = std::fs::create_dir_all(parent);
                 }
                 let Ok(listener) = UnixListener::bind(&path) else {
                     return;

@@ -22,9 +22,9 @@ html[data-theme="light"] {
   --find-active-bg: #d9822b;
   --find-active-fg: #ffffff;
   --alert-note: #2f6f9f;
-  --alert-tip: #2d7a47;
+  --alert-tip: #2c7745;
   --alert-important: #7a4c9e;
-  --alert-warning: #9f6510;
+  --alert-warning: #8f5b0e;
   --alert-caution: #b83227;
   --scrollbar-track: #f3ece0;
   --scrollbar-thumb: #cbbca6;

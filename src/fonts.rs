@@ -207,7 +207,10 @@ mod platform {
 }
 
 pub fn list_system_fonts() -> SystemFonts {
-    platform::list_system_fonts()
+    static CACHED_FONTS: std::sync::OnceLock<SystemFonts> = std::sync::OnceLock::new();
+    CACHED_FONTS
+        .get_or_init(platform::list_system_fonts)
+        .clone()
 }
 
 #[cfg(test)]

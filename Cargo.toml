@@ -1,8 +1,8 @@
 [package]
 name = "caelmark"
-version = "0.1.0"
+version = "0.4.0"
 edition = "2021"
-description = "Fast, single-binary offline Markdown viewer for Windows and Linux"
+description = "Fast, single-binary offline Markdown viewer and editor for Windows and Linux"
 license = "MIT"
 readme = "README.md"
 repository = "https://github.com/cael-apps/caelmark"
@@ -34,8 +34,10 @@ windows = { version = "0.62", features = [
     "Win32_Networking_WinHttp",
     "Win32_Security",
     "Win32_Storage_FileSystem",
+    "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_IO",
     "Win32_System_Pipes",
+    "Win32_System_ProcessStatus",
     "Win32_System_Registry",
     "Win32_System_Threading",
     "Win32_UI_Shell",
@@ -55,7 +57,7 @@ strip = true
 maintainer = "vrabant <3385399+vrabant@users.noreply.github.com>"
 copyright = "2026, CaelMark Contributors"
 license-file = ["LICENSE", "0"]
-extended-description = "Fast, single-binary offline Markdown viewer with GitHub Flavored Markdown, syntax highlighting, KaTeX math, Mermaid diagrams, View Source, and native printing."
+extended-description = "Fast, single-binary offline Markdown viewer and editor with GitHub Flavored Markdown, live split preview, syntax highlighting, KaTeX math, Mermaid diagrams, View Source, and native printing."
 depends = "$auto, fontconfig, xdg-utils"
 section = "text"
 priority = "optional"

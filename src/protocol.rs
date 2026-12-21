@@ -216,6 +216,21 @@ pub const DANGEROUS_EXTENSIONS: &[&str] = &[
     "flatpakref",
     "snap",
     "so",
+    "xll",
+    "xlam",
+    "ppam",
+    "pyw",
+    "pyz",
+    "theme",
+    "themepack",
+    "iqy",
+    "slk",
+    "shs",
+    "shb",
+    "vsw",
+    "mjs",
+    "cjs",
+    "xbap",
 ];
 
 pub fn default_allowed_extensions() -> Vec<String> {
@@ -315,29 +330,50 @@ pub fn is_markdown_path(path: &Path) -> bool {
 
 pub fn is_unc_path_str(raw: &str) -> bool {
     let trimmed = raw.trim();
-    let lower = trimmed.to_ascii_lowercase();
-    if lower.starts_with(r"\\?\") {
-        let rest = &trimmed[4..];
-        let bytes = rest.as_bytes();
-        let is_verbatim_drive = bytes.len() >= 3
-            && bytes[0].is_ascii_alphabetic()
-            && bytes[1] == b':'
-            && bytes[2] == b'\\';
+    let bytes = trimmed.as_bytes();
+
+    // Exact Windows local verbatim drive path `\\?\C:\...` is allowed;
+    // any other verbatim/device/UNC prefix (including mixed-slash `\/`, `/\`) is blocked.
+    if trimmed.starts_with(r"\\?\") {
+        let rest = &bytes[4..];
+        let is_verbatim_drive =
+            rest.len() >= 3 && rest[0].is_ascii_alphabetic() && rest[1] == b':' && rest[2] == b'\\';
         return !is_verbatim_drive;
     }
-    if lower.starts_with(r"\\.\")
-        || trimmed.starts_with(r"\??\")
-        || trimmed.starts_with(r"\\")
-        || trimmed.starts_with("//")
+
+    // Any two leading slashes (\\, //, \/, /\) cover UNC shares and Win32 device prefixes.
+    if bytes.len() >= 2
+        && (bytes[0] == b'\\' || bytes[0] == b'/')
+        && (bytes[1] == b'\\' || bytes[1] == b'/')
     {
         return true;
     }
-    if lower.starts_with("file:////") || lower.starts_with(r"file://\\") {
+
+    // NT object namespace prefix `\??\` (and slash-mixed variants).
+    if bytes.len() >= 4
+        && (bytes[0] == b'\\' || bytes[0] == b'/')
+        && bytes[1] == b'?'
+        && bytes[2] == b'?'
+        && (bytes[3] == b'\\' || bytes[3] == b'/')
+    {
         return true;
     }
-    if let Some(after_scheme) = lower.strip_prefix("file://") {
-        if !after_scheme.starts_with('/') {
-            return true;
+
+    let lower = trimmed.to_ascii_lowercase();
+    if let Some(after_scheme) = lower.strip_prefix("file:") {
+        let rest = after_scheme.as_bytes();
+        // `file://host/...`, `file:////...`, `file://\\...`, `file:///\/...`, `file:///\\...`
+        if rest.len() >= 2
+            && (rest[0] == b'/' || rest[0] == b'\\')
+            && (rest[1] == b'/' || rest[1] == b'\\')
+        {
+            let after_slashes = &rest[2..];
+            if after_slashes.is_empty() || after_slashes[0] != b'/' {
+                return true;
+            }
+            if after_slashes.len() >= 2 && (after_slashes[1] == b'/' || after_slashes[1] == b'\\') {
+                return true;
+            }
         }
     }
     false
@@ -363,10 +399,28 @@ fn normalize_join(base: &Path, rel: &str) -> PathBuf {
 }
 
 fn ascend_without_root(start: &Path, max_levels: usize) -> PathBuf {
+    let home_stop = dirs::home_dir()
+        .map(|h| std::fs::canonicalize(&h).unwrap_or(h))
+        .map(|h| crate::util::strip_verbatim(&h));
     let mut base = start.to_path_buf();
     for _ in 0..max_levels {
+        if let Some(ref home) = home_stop {
+            if crate::util::paths_equal(&crate::util::strip_verbatim(&base), home) {
+                break;
+            }
+        }
         if let Some(p) = base.parent() {
             if !p.as_os_str().is_empty() && p.parent().is_some() {
+                if let Some(ref home) = home_stop {
+                    if let Some(home_parent) = home.parent() {
+                        if crate::util::paths_equal(
+                            &crate::util::strip_verbatim(p),
+                            &crate::util::strip_verbatim(home_parent),
+                        ) {
+                            break;
+                        }
+                    }
+                }
                 base = p.to_path_buf();
             } else {
                 break;
@@ -430,6 +484,7 @@ pub fn resolve_mdfile_request_with_limit(
 
     if decoded.contains('\0')
         || decoded.is_empty()
+        || decoded.contains(':')
         || is_unc_path_str(&decoded)
         || decoded.starts_with('/')
         || decoded.starts_with('\\')
@@ -440,7 +495,10 @@ pub fn resolve_mdfile_request_with_limit(
 
     let candidate = normalize_join(&base, &decoded);
 
-    if is_unc_path_str(&candidate.to_string_lossy()) {
+    if is_unc_path_str(&candidate.to_string_lossy())
+        || crate::util::symlink_targets_unc(&candidate)
+        || crate::util::has_relative_symlink_component(&base, &candidate)
+    {
         return Err(ProtocolError::Forbidden);
     }
 
@@ -449,7 +507,19 @@ pub fn resolve_mdfile_request_with_limit(
         .extension()
         .and_then(|s| s.to_str())
         .ok_or(ProtocolError::Forbidden)?;
-    let mime = mime_for_extension(ext).ok_or(ProtocolError::Forbidden)?;
+    let _ = mime_for_extension(ext).ok_or(ProtocolError::Forbidden)?;
+
+    // Reject symlinks/reparse points BEFORE canonicalize() so an untrusted repo cannot
+    // trigger outbound SMB/NTLM handshakes or alias non-image files (e.g. `logo.png -> ../.env`).
+    match std::fs::symlink_metadata(&candidate) {
+        Ok(meta) => {
+            if crate::util::is_symlink_or_reparse(&meta) || !meta.file_type().is_file() {
+                return Err(ProtocolError::Forbidden);
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(ProtocolError::NotFound),
+        Err(e) => return Err(ProtocolError::Io(e.to_string())),
+    }
 
     let canonical = match std::fs::canonicalize(&candidate) {
         Ok(p) => p,
@@ -460,6 +530,13 @@ pub fn resolve_mdfile_request_with_limit(
     if is_unc_path_str(&canonical.to_string_lossy()) {
         return Err(ProtocolError::Forbidden);
     }
+
+    // Re-validate extension after canonicalization to ensure the resolved target is media.
+    let canon_ext = canonical
+        .extension()
+        .and_then(|s| s.to_str())
+        .ok_or(ProtocolError::Forbidden)?;
+    let mime = mime_for_extension(canon_ext).ok_or(ProtocolError::Forbidden)?;
 
     let allowed_root = if let Some(root) = git_root {
         std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf())
@@ -563,28 +640,38 @@ pub fn classify_link_with_policy(
         normalize_join(base, decoded)
     };
 
-    if is_unc_path_str(&resolved.to_string_lossy()) {
+    if is_unc_path_str(&resolved.to_string_lossy()) || crate::util::symlink_targets_unc(&resolved) {
         return LinkAction::Blocked(trimmed.to_string());
     }
 
-    // Strip any prefix components like `..` that didn't resolve cleanly; canonicalize if present.
-    let target = if resolved.exists() {
-        match std::fs::canonicalize(&resolved) {
-            Ok(c) => c,
-            Err(_) => resolved,
-        }
-    } else {
-        let mut clean = PathBuf::new();
-        for comp in resolved.components() {
-            match comp {
-                Component::ParentDir => {
-                    clean.pop();
+    // Inspect symlink_metadata BEFORE exists()/canonicalize() so hovering over a link
+    // to a symlink pointing at a UNC/device share never triggers SMB/NTLM traffic.
+    let target = match std::fs::symlink_metadata(&resolved) {
+        Ok(meta) => {
+            if crate::util::is_symlink_or_reparse(&meta) {
+                match std::fs::read_link(&resolved) {
+                    Ok(link_target) if !is_unc_path_str(&link_target.to_string_lossy()) => {}
+                    _ => return LinkAction::Blocked(trimmed.to_string()),
                 }
-                Component::CurDir => {}
-                other => clean.push(other.as_os_str()),
+            }
+            match std::fs::canonicalize(&resolved) {
+                Ok(c) => c,
+                Err(_) => return LinkAction::Blocked(trimmed.to_string()),
             }
         }
-        clean
+        Err(_) => {
+            let mut clean = PathBuf::new();
+            for comp in resolved.components() {
+                match comp {
+                    Component::ParentDir => {
+                        clean.pop();
+                    }
+                    Component::CurDir => {}
+                    other => clean.push(other.as_os_str()),
+                }
+            }
+            clean
+        }
     };
 
     if is_unc_path_str(&target.to_string_lossy()) {
@@ -1210,6 +1297,52 @@ mod tests {
 
         let err = resolve_mdfile_request_with_limit("/rel/big.png", dir.path(), None, 16);
         assert_eq!(err, Err(ProtocolError::PayloadTooLarge));
+    }
+
+    #[test]
+    fn test_mixed_slash_unc_and_mdfile_colon_and_symlink_rejection() {
+        for bad in [
+            r"\/server\share\doc.md",
+            r"/\server\share\doc.md",
+            r"\/?\GLOBALROOT\Device\Mup",
+            r"/\.\PhysicalDrive0",
+            r"/??/C:/Windows",
+            r"\??/C:/Windows",
+            r"file:///\/server/share/a.md",
+            r"file:///\\server\share\a.md",
+            r"file:///\server/share/a.md",
+        ] {
+            assert!(
+                is_unc_path_str(bad),
+                "expected mixed-slash UNC block for {bad}"
+            );
+        }
+
+        let dir = TempDir::new().unwrap();
+        assert_eq!(
+            resolve_mdfile_request("/rel/sub/C:/Windows/win.ini", dir.path(), None),
+            Err(ProtocolError::Forbidden)
+        );
+
+        let secret = dir.path().join(".env");
+        std::fs::write(&secret, "SECRET=1").unwrap();
+        let symlink_png = dir.path().join("logo.png");
+        let created_symlink = {
+            #[cfg(unix)]
+            {
+                std::os::unix::fs::symlink(&secret, &symlink_png).is_ok()
+            }
+            #[cfg(target_os = "windows")]
+            {
+                std::os::windows::fs::symlink_file(&secret, &symlink_png).is_ok()
+            }
+        };
+        if created_symlink {
+            assert_eq!(
+                resolve_mdfile_request("/rel/logo.png", dir.path(), None),
+                Err(ProtocolError::Forbidden)
+            );
+        }
     }
 
     #[test]

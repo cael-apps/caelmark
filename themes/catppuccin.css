@@ -22,10 +22,10 @@ html[data-theme="light"] {
   --find-active-bg: #fe640b;
   --find-active-fg: #eff1f5;
   --alert-note: #1659e0;
-  --alert-tip: #40a02b;
+  --alert-tip: #2f751f;
   --alert-important: #8839ef;
-  --alert-warning: #df8e1d;
-  --alert-caution: #d20f39;
+  --alert-warning: #875612;
+  --alert-caution: #cc0f37;
   --scrollbar-track: #e6e9ef;
   --scrollbar-thumb: #bcc0cc;
   --scrollbar-thumb-hover: #9ca0b0;

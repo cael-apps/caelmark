@@ -7,6 +7,7 @@
   if (!stateEl) return;
 
   const state = JSON.parse(stateEl.textContent || "{}");
+  stateEl.textContent = "";
   const isWindows = (state.platform || "windows") === "windows";
   const fileManagerLabel = isWindows ? "Explorer" : "File Manager";
   const mdappOrigin =
@@ -19,6 +20,10 @@
       : "http://mdfile.localhost";
   const mdfileBaseUrl = new URL(mdfileOrigin);
   let sourceMode = false;
+  let rawMarkdownLoaded = state.raw_markdown_loaded !== false;
+  let rawMarkdownReqSeq = 0;
+  const rawMarkdownCallbacks = [];
+  let lastRemoteBannerCount = -1;
   let viewMode =
     !state.is_empty && (state.view_mode === "split" || state.view_mode === "edit")
       ? state.view_mode
@@ -41,18 +46,42 @@
   let editorGutter = null;
   let edStatusLeftEl = null;
   let edStatusWrapBtn = null;
+  let edStatusTypewriterBtn = null;
+  let edStatusDiffBtn = null;
   let edStatusEolEl = null;
   let edStatusStateEl = null;
   let editorFindBar = null;
   let editorFindMatches = [];
   let editorFindIndex = -1;
   let editorFindCase = false;
+  let zenMode = false;
+  let wsSearchQuery = "";
+  let wsSearchCase = false;
+  let wsSearchSeq = 0;
+  let wsSearchResult = null;
+  let wsSearchLoading = false;
+  let wsSearchTimer = 0;
+  let backlinksList = null;
+  let backlinksLoading = false;
+  let toastTimer = 0;
+  let latestMemMetrics = null;
+  let metricsPollTimer = 0;
   let editorMirrorEl = null;
   let editorWrapMeasureTimer = 0;
   let editorLineOffsets = null;
+  let editorMetricsCache = null;
+  let editorStatusRaf = 0;
+  let pendingTypewriterCenter = false;
+  let lastEditorStatusKey = "";
+  let previewDirtyInEditMode = false;
   let previewDebounceTimer = 0;
   let previewReqSeq = 0;
   let sourceposCache = null;
+  let tocHeadingElsCache = null;
+  let lastTocSignature = JSON.stringify(state.toc || []);
+  let findInputTimer = 0;
+  let findMatchesCapped = false;
+  const mermaidSvgCache = new Map();
   let scrollSyncSource = null;
   let scrollSyncTimer = 0;
   let katexLoadPromise = null;
@@ -83,12 +112,23 @@
     "skip-link",
     "toolbar",
     "tab-bar",
+    "conflict-banner",
+    "remote-img-banner",
     "find-bar",
     "workspace",
     "empty-state",
+    "status-bar",
     "popover-root",
+    "zen-exit-pill",
   ];
-  const MODAL_IDS = ["lightbox", "about-modal", "prefs-modal", "palette-modal"];
+  const MODAL_IDS = [
+    "lightbox",
+    "about-modal",
+    "prefs-modal",
+    "palette-modal",
+    "diff-modal",
+    "copy-notice-modal",
+  ];
 
   function prefersReducedMotion() {
     return (
@@ -325,6 +365,82 @@
     return Promise.resolve();
   }
 
+  function showToast(message) {
+    if (!message) return;
+    let el = document.getElementById("cm-toast");
+    if (!el) {
+      el = document.createElement("div");
+      el.id = "cm-toast";
+      el.setAttribute("aria-hidden", "true");
+      document.body.appendChild(el);
+    }
+    el.textContent = String(message);
+    el.classList.add("visible");
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => {
+      toastTimer = 0;
+      el.classList.remove("visible");
+    }, 3200);
+    announce(String(message));
+  }
+
+  function ensureRawMarkdown(cb) {
+    if (state.is_empty) {
+      cb();
+      return;
+    }
+    const needBaseline = !!state.dirty && !state.is_untitled && savedBaselineLf === null;
+    if (rawMarkdownLoaded && !needBaseline) {
+      cb();
+      return;
+    }
+    rawMarkdownCallbacks.push(cb);
+    if (rawMarkdownCallbacks.length === 1) {
+      rawMarkdownReqSeq++;
+      postIpc("get_raw_markdown", { tab_id: activeTabId(), seq: rawMarkdownReqSeq });
+    }
+  }
+
+  function renderRemoteImagesBanner() {
+    let banner = document.getElementById("remote-img-banner");
+    const blockedCount =
+      state.config.block_remote_images && !state.allow_remote_images_once
+        ? safeInt(state.remote_image_count, 0)
+        : 0;
+    if (blockedCount <= 0 || state.is_empty) {
+      lastRemoteBannerCount = 0;
+      if (banner) banner.remove();
+      return;
+    }
+    if (banner && lastRemoteBannerCount === blockedCount) {
+      return;
+    }
+    lastRemoteBannerCount = blockedCount;
+    if (!banner) {
+      banner = document.createElement("div");
+      banner.id = "remote-img-banner";
+      banner.setAttribute("role", "status");
+      const ws = document.getElementById("workspace");
+      if (ws && ws.parentNode) {
+        ws.parentNode.insertBefore(banner, ws);
+      } else {
+        return;
+      }
+    }
+    banner.innerHTML = `
+      <span class="remote-img-text">${blockedCount} remote ${blockedCount === 1 ? "image" : "images"} blocked by Strict Offline Mode.</span>
+      <div class="conflict-actions">
+        <button class="tb-btn" id="remote-img-allow-btn" type="button">Allow for this tab</button>
+      </div>
+    `;
+    banner.querySelector("#remote-img-allow-btn")?.addEventListener("click", () => {
+      postIpc("allow_remote_images_tab", {
+        from_scroll_y: currentScrollY(),
+        ...editorPayloadFields(),
+      });
+    });
+  }
+
   function renderConflictBanner() {
     let banner = document.getElementById("conflict-banner");
     if (!state.external_conflict || state.is_empty) {
@@ -345,16 +461,141 @@
     banner.innerHTML = `
       <span class="conflict-text">This file changed on disk while you have unsaved edits.</span>
       <div class="conflict-actions">
+        <button class="tb-btn" id="conflict-diff-btn" type="button">View Diff</button>
         <button class="tb-btn conflict-btn-reload" id="conflict-reload-btn" type="button">Reload from disk</button>
         <button class="tb-btn" id="conflict-keep-btn" type="button">Keep my edits</button>
       </div>
     `;
+    banner.querySelector("#conflict-diff-btn")?.addEventListener("click", () => {
+      requestDiffModal("conflict");
+    });
     banner.querySelector("#conflict-reload-btn")?.addEventListener("click", () => {
       postIpc("resolve_conflict", { resolution: "reload" });
     });
     banner.querySelector("#conflict-keep-btn")?.addEventListener("click", () => {
       postIpc("resolve_conflict", { resolution: "keep" });
     });
+  }
+
+  function requestDiffModal(mode = "unsaved") {
+    if (state.is_empty) return;
+    postIpc("compute_diff", { mode, ...editorPayloadFields() });
+  }
+
+  function closeDiffModal() {
+    const modal = document.getElementById("diff-modal");
+    if (!modal || modal.classList.contains("hidden")) return;
+    modal.classList.add("hidden");
+    modal.innerHTML = "";
+    deactivateModal(modal, true);
+  }
+
+  function openDiffModal(payload) {
+    const modal = document.getElementById("diff-modal");
+    if (!modal || !payload) return;
+    closePopover();
+    closeContextMenu();
+    hideLinkPreview();
+
+    const mode = payload.mode === "conflict" ? "conflict" : "unsaved";
+    const summary = payload.summary || { added: 0, removed: 0, truncated: false, lines: [] };
+    const titleText =
+      mode === "conflict"
+        ? `External Changes Diff — ${payload.title || state.file_name}`
+        : `Unsaved Changes — ${payload.title || state.file_name}`;
+    const subtitleText =
+      mode === "conflict" && payload.disk_missing
+        ? "This file was deleted on disk. Comparing empty file (−) against your in-memory buffer (+)."
+        : mode === "conflict"
+          ? "Comparing current file on disk (−) against your in-memory edits (+)."
+          : "Comparing last saved version (−) against your current unsaved buffer (+).";
+
+    const lines = Array.isArray(summary.lines) ? summary.lines : [];
+    const bodyHtml =
+      lines.length === 0
+        ? `<div class="diff-empty">No differences found.</div>`
+        : `<table class="diff-table"><tbody>${lines
+            .map((l) => {
+              if (l.kind === "separator") {
+                return `<tr class="diff-row diff-sep"><td class="diff-ln" colspan="2">⋯</td><td class="diff-sign"></td><td class="diff-code">${escapeHtml(l.text || "…")}</td></tr>`;
+              }
+              const cls =
+                l.kind === "add" ? "diff-add" : l.kind === "remove" ? "diff-rem" : "diff-ctx";
+              const sign = l.kind === "add" ? "+" : l.kind === "remove" ? "−" : " ";
+              const oldLn = typeof l.old_line === "number" ? String(l.old_line) : "";
+              const newLn = typeof l.new_line === "number" ? String(l.new_line) : "";
+              return `<tr class="diff-row ${cls}"><td class="diff-ln">${oldLn}</td><td class="diff-ln">${newLn}</td><td class="diff-sign">${sign}</td><td class="diff-code">${escapeHtml(l.text || "") || " "}</td></tr>`;
+            })
+            .join("")}</tbody></table>`;
+
+    modal.innerHTML = `
+      <div class="diff-card">
+        <div class="diff-header">
+          <div>
+            <h2 id="diff-modal-title">${escapeHtml(titleText)}</h2>
+            <div class="diff-subtitle">${escapeHtml(subtitleText)} <span class="diff-stat-add">+${safeInt(summary.added, 0)}</span> / <span class="diff-stat-rem">−${safeInt(summary.removed, 0)}</span>${summary.truncated ? " (truncated)" : ""}</div>
+          </div>
+          <div class="diff-header-actions">
+            ${mode === "conflict" && !payload.disk_missing ? '<button class="about-btn" id="diff-reload-btn" type="button">Reload from disk</button>' : ""}
+            ${state.dirty ? '<button class="about-btn about-btn-primary" id="diff-save-btn" type="button">Save</button>' : ""}
+            <button class="tb-btn" id="diff-close-btn" type="button" title="Close (Esc)" aria-label="Close diff">✕</button>
+          </div>
+        </div>
+        <div class="diff-body" tabindex="0" aria-label="Diff contents">${bodyHtml}</div>
+      </div>
+    `;
+    modal.classList.remove("hidden");
+    modal.onclick = (e) => {
+      if (e.target === modal) closeDiffModal();
+    };
+    modal.querySelector("#diff-close-btn")?.addEventListener("click", () => closeDiffModal());
+    modal.querySelector("#diff-save-btn")?.addEventListener("click", () => {
+      closeDiffModal();
+      saveCurrentDocument(false);
+    });
+    modal.querySelector("#diff-reload-btn")?.addEventListener("click", () => {
+      closeDiffModal();
+      postIpc("resolve_conflict", { resolution: "reload" });
+    });
+    activateModal(modal, "#diff-close-btn");
+  }
+
+  function setZenMode(enabled) {
+    if (state.is_empty && enabled) return;
+    zenMode = !!enabled;
+    document.documentElement.setAttribute("data-zen", zenMode ? "true" : "false");
+    let pill = document.getElementById("zen-exit-pill");
+    if (zenMode) {
+      if (!pill) {
+        pill = document.createElement("button");
+        pill.id = "zen-exit-pill";
+        pill.type = "button";
+        pill.textContent = "Exit Focus Mode (Esc · Ctrl+Alt+Z)";
+        pill.addEventListener("click", () => setZenMode(false));
+        document.body.appendChild(pill);
+      }
+      announce("Focus mode enabled");
+    } else {
+      if (pill) pill.remove();
+      announce("Focus mode exited");
+    }
+  }
+
+  function toggleZenMode() {
+    setZenMode(!zenMode);
+  }
+
+  function centerEditorCursorTypewriter() {
+    if (!editorTextarea || !state.config.typewriter_scroll || viewMode === "read") return;
+    const { padTop, lineHeight } = getEditorMetrics();
+    const { line } = computeLineCol(editorTextarea.value, editorTextarea.selectionStart || 0);
+    let cursorY = padTop + (line - 1) * lineHeight;
+    if (editorLineOffsets && line - 1 < editorLineOffsets.length) {
+      cursorY = padTop + editorLineOffsets[line - 1];
+    }
+    const targetTop = Math.max(0, cursorY - editorTextarea.clientHeight * 0.45);
+    editorTextarea.scrollTop = targetTop;
+    if (editorGutter) editorGutter.scrollTop = editorTextarea.scrollTop;
   }
 
   function saveCurrentDocument(saveAs = false) {
@@ -398,25 +639,82 @@
     return state.config.source_wrap !== false;
   }
 
-  function updateEditorStatus() {
+  function ensureSyntaxCssLoaded() {
+    if (document.querySelector('link[href*="/syntax.css"]')) return;
+    const link = document.createElement("link");
+    link.rel = "stylesheet";
+    link.href = `${mdappOrigin}/syntax.css`;
+    link.setAttribute("data-vendor", "syntax-css");
+    document.head.appendChild(link);
+  }
+
+  function invalidateEditorMetrics() {
+    editorMetricsCache = null;
+  }
+
+  function getEditorMetrics() {
+    if (editorMetricsCache) return editorMetricsCache;
+    if (!editorTextarea) return { padTop: 0, lineHeight: 22 };
+    const style = getComputedStyle(editorTextarea);
+    editorMetricsCache = {
+      padTop: parseFloat(style.paddingTop) || 0,
+      lineHeight: parseFloat(style.lineHeight) || 22,
+    };
+    return editorMetricsCache;
+  }
+
+  function countNewlines(text) {
+    let lineCount = 1;
+    for (let i = 0; i < text.length; i++) {
+      if (text.charCodeAt(i) === 10) lineCount++;
+    }
+    return lineCount;
+  }
+
+  function updateEditorStatus(knownLineCount = null) {
     if (!edStatusLeftEl || !editorTextarea) return;
     const text = editorTextarea.value;
-    const { line, col } = computeLineCol(text, editorTextarea.selectionStart || 0);
-    let totalLines = 1;
-    for (let i = 0; i < text.length; i++) {
-      if (text.charCodeAt(i) === 10) totalLines++;
-    }
+    const selStart = editorTextarea.selectionStart || 0;
+    const selEnd = editorTextarea.selectionEnd || selStart;
+    const selLen = Math.max(0, selEnd - selStart);
+    const wrap = editorWrapEnabled();
+    const tw = !!state.config.typewriter_scroll;
+    const statusKey = `${selStart}:${selEnd}:${text.length}:${state.dirty ? 1 : 0}:${state.is_untitled ? 1 : 0}:${state.line_ending}:${state.has_bom ? 1 : 0}:${wrap ? 1 : 0}:${tw ? 1 : 0}:${knownLineCount ?? cachedEditorLineCount}`;
+    if (statusKey === lastEditorStatusKey) return;
+    lastEditorStatusKey = statusKey;
+
+    const { line, col } = computeLineCol(text, selStart);
+    const totalLines =
+      typeof knownLineCount === "number" && knownLineCount > 0
+        ? knownLineCount
+        : cachedEditorLineCount > 0
+          ? cachedEditorLineCount
+          : countNewlines(text);
     const eol = state.line_ending === "crlf" ? "CRLF" : "LF";
     const bom = state.has_bom ? " · UTF-8 BOM" : "";
     const statusLabel = state.dirty ? "Unsaved" : state.is_untitled ? "Draft" : "Saved";
     const statusClass = state.dirty ? "ed-status-dirty" : "ed-status-clean";
-    const wrap = editorWrapEnabled();
 
-    edStatusLeftEl.textContent = `Ln ${safeInt(line, 1)}, Col ${safeInt(col, 1)} · ${safeInt(totalLines, 1)} lines`;
+    let selStats = "";
+    if (selLen > 0) {
+      const selected = text.slice(selStart, selEnd).trim();
+      const selWords = selected ? selected.split(/\s+/).length : 0;
+      selStats = ` · ${selWords} ${selWords === 1 ? "word" : "words"}, ${selLen} chars sel`;
+    }
+
+    edStatusLeftEl.textContent = `Ln ${safeInt(line, 1)}, Col ${safeInt(col, 1)}${selStats} · ${safeInt(totalLines, 1)} lines`;
     if (edStatusWrapBtn) {
       edStatusWrapBtn.classList.toggle("active", wrap);
       edStatusWrapBtn.setAttribute("aria-pressed", wrap ? "true" : "false");
       edStatusWrapBtn.textContent = `Wrap: ${wrap ? "On" : "Off"}`;
+    }
+    if (edStatusTypewriterBtn) {
+      edStatusTypewriterBtn.classList.toggle("active", tw);
+      edStatusTypewriterBtn.setAttribute("aria-pressed", tw ? "true" : "false");
+      edStatusTypewriterBtn.textContent = `Typewriter: ${tw ? "On" : "Off"}`;
+    }
+    if (edStatusDiffBtn) {
+      edStatusDiffBtn.classList.toggle("hidden", !state.dirty);
     }
     if (edStatusEolEl) edStatusEolEl.textContent = `${eol}${bom}`;
     if (edStatusStateEl) {
@@ -425,13 +723,25 @@
     }
   }
 
+  function scheduleEditorStatusUpdate(knownLineCount = null, withTypewriter = false) {
+    if (withTypewriter) pendingTypewriterCenter = true;
+    if (editorStatusRaf) return;
+    editorStatusRaf = requestAnimationFrame(() => {
+      editorStatusRaf = 0;
+      updateEditorStatus(knownLineCount);
+      if (pendingTypewriterCenter) {
+        pendingTypewriterCenter = false;
+        if (state.config.typewriter_scroll) {
+          centerEditorCursorTypewriter();
+        }
+      }
+    });
+  }
+
   function updateEditorGutterFast() {
-    if (!editorGutter || !editorTextarea) return;
+    if (!editorGutter || !editorTextarea) return -1;
     const text = editorTextarea.value;
-    let lineCount = 1;
-    for (let i = 0; i < text.length; i++) {
-      if (text.charCodeAt(i) === 10) lineCount++;
-    }
+    const lineCount = countNewlines(text);
     const wrap = editorWrapEnabled();
     if (!wrap || text.length > 80000 || lineCount > 1500) {
       editorLineOffsets = null;
@@ -445,14 +755,15 @@
         editorGutter.textContent = buf;
       }
       editorGutter.scrollTop = editorTextarea.scrollTop;
-      return;
+      return lineCount;
     }
     cachedEditorLineCount = lineCount;
     if (editorWrapMeasureTimer) clearTimeout(editorWrapMeasureTimer);
     editorWrapMeasureTimer = setTimeout(() => {
       editorWrapMeasureTimer = 0;
       measureWrappedGutter();
-    }, 60);
+    }, 180);
+    return lineCount;
   }
 
   function measureWrappedGutter() {
@@ -516,6 +827,7 @@
 
   function invalidateSourceposCache() {
     sourceposCache = null;
+    tocHeadingElsCache = null;
   }
 
   function getSourceposBlocks() {
@@ -553,8 +865,7 @@
 
   function editorTopLine() {
     if (!editorTextarea) return 1;
-    const style = getComputedStyle(editorTextarea);
-    const padTop = parseFloat(style.paddingTop) || 0;
+    const { padTop, lineHeight: lh } = getEditorMetrics();
     const top = Math.max(0, editorTextarea.scrollTop - padTop);
     if (editorTextarea.scrollTop <= 2) return 1;
     if (editorLineOffsets && editorLineOffsets.length > 1) {
@@ -570,14 +881,12 @@
       const frac = endY > startY ? (top - startY) / (endY - startY) : 0;
       return lo + 1 + Math.max(0, Math.min(1, frac));
     }
-    const lh = parseFloat(style.lineHeight) || 22;
     return 1 + top / lh;
   }
 
   function scrollEditorToLine(targetLine) {
     if (!editorTextarea) return;
-    const style = getComputedStyle(editorTextarea);
-    const padTop = parseFloat(style.paddingTop) || 0;
+    const { padTop, lineHeight: lh } = getEditorMetrics();
     const lineIdx = Math.max(0, targetLine - 1);
     const whole = Math.floor(lineIdx);
     const frac = lineIdx - whole;
@@ -587,7 +896,6 @@
       const y1 = editorLineOffsets[whole + 1];
       targetTop = padTop + y0 + (y1 - y0) * frac;
     } else {
-      const lh = parseFloat(style.lineHeight) || 22;
       targetTop = lineIdx === 0 ? 0 : padTop + lineIdx * lh;
     }
     const maxScroll = Math.max(0, editorTextarea.scrollHeight - editorTextarea.clientHeight);
@@ -618,11 +926,19 @@
       return;
     }
     const line = editorTopLine();
-    let chosen = blocks[0];
-    for (let i = 0; i < blocks.length; i++) {
-      if (blocks[i].startLine <= line) chosen = blocks[i];
-      else break;
+    let lo = 0;
+    let hi = blocks.length - 1;
+    let bestIdx = 0;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (blocks[mid].startLine <= line) {
+        bestIdx = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
     }
+    const chosen = blocks[bestIdx];
     const paneRect = pane.getBoundingClientRect();
     const elRect = chosen.el.getBoundingClientRect();
     const elTopInPane = pane.scrollTop + (elRect.top - paneRect.top);
@@ -657,18 +973,20 @@
       return;
     }
     const paneTop = pane.getBoundingClientRect().top + 16;
-    let chosen = blocks[0];
-    let bestDelta = Infinity;
-    for (let i = 0; i < blocks.length; i++) {
-      const r = blocks[i].el.getBoundingClientRect();
-      if (r.top <= paneTop) {
-        const delta = paneTop - r.top;
-        if (delta < bestDelta) {
-          bestDelta = delta;
-          chosen = blocks[i];
-        }
+    let lo = 0;
+    let hi = blocks.length - 1;
+    let bestIdx = 0;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      const top = blocks[mid].el.getBoundingClientRect().top;
+      if (top <= paneTop) {
+        bestIdx = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
       }
     }
+    const chosen = blocks[bestIdx];
     const r = chosen.el.getBoundingClientRect();
     const frac = r.height > 0 ? Math.max(0, Math.min(1, (paneTop - r.top) / r.height)) : 0;
     const span = Math.max(1, chosen.endLine - chosen.startLine + 1);
@@ -713,8 +1031,8 @@
         postIpc("set_dirty", { tab_id: activeTabId(), dirty: true });
       }
     }
-    updateEditorGutterFast();
-    updateEditorStatus();
+    const lineCount = updateEditorGutterFast();
+    scheduleEditorStatusUpdate(lineCount, true);
     if (editorFindBar && !editorFindBar.classList.contains("hidden")) {
       if (editorFindTimer) clearTimeout(editorFindTimer);
       const q = document.getElementById("ed-find-input")?.value || "";
@@ -728,7 +1046,12 @@
         runEditorFind(q, false);
       }
     }
-    schedulePreviewRender(false);
+    if (viewMode === "split") {
+      previewDirtyInEditMode = false;
+      schedulePreviewRender(false);
+    } else {
+      previewDirtyInEditMode = true;
+    }
   }
 
   function replaceEditorRange(start, end, replacement, selStart, selEnd, opts = {}) {
@@ -1139,6 +1462,317 @@
     });
   }
 
+  function insertEditorTable() {
+    const tpl =
+      "| Column 1 | Column 2 | Column 3 |\n| --- | --- | --- |\n| Cell 1 | Cell 2 | Cell 3 |\n| Cell 4 | Cell 5 | Cell 6 |";
+    insertEditorBlock(tpl);
+  }
+
+  function insertEditorAlert(kind = "NOTE") {
+    if (!editorTextarea) return;
+    const text = editorTextarea.value;
+    const start = editorTextarea.selectionStart;
+    const end = editorTextarea.selectionEnd;
+    const selected = text.slice(start, end) || "Add details here.";
+    const quoted = selected
+      .split("\n")
+      .map((l) => `> ${l}`)
+      .join("\n");
+    const block = `> [!${kind}]\n${quoted}`;
+    const prefix = start > 0 && text[start - 1] !== "\n" ? "\n\n" : "";
+    const suffix = end < text.length && text[end] !== "\n" ? "\n\n" : "\n";
+    const full = `${prefix}${block}${suffix}`;
+    const bodyStart = start + prefix.length + `> [!${kind}]\n> `.length;
+    replaceEditorRange(start, end, full, bodyStart, bodyStart + selected.length);
+  }
+
+  function charDisplayWidth(cp) {
+    if (
+      (cp >= 0x1100 && cp <= 0x115f) ||
+      cp === 0x2329 ||
+      cp === 0x232a ||
+      (cp >= 0x2e80 && cp <= 0xa4cf && cp !== 0x303f) ||
+      (cp >= 0xac00 && cp <= 0xd7a3) ||
+      (cp >= 0xf900 && cp <= 0xfaff) ||
+      (cp >= 0xfe10 && cp <= 0xfe19) ||
+      (cp >= 0xfe30 && cp <= 0xfe6f) ||
+      (cp >= 0xff00 && cp <= 0xff60) ||
+      (cp >= 0xffe0 && cp <= 0xffe6) ||
+      (cp >= 0x1f300 && cp <= 0x1faff) ||
+      (cp >= 0x20000 && cp <= 0x3fffd)
+    ) {
+      return 2;
+    }
+    return 1;
+  }
+
+  function stringDisplayWidth(str) {
+    let w = 0;
+    for (const ch of str) {
+      const cp = ch.codePointAt(0);
+      if (cp !== undefined) w += charDisplayWidth(cp);
+    }
+    return w;
+  }
+
+  function splitMarkdownTableCells(row) {
+    const trimmed = row.trim();
+    const cells = [];
+    let cur = "";
+    let inBackticks = 0;
+    let i = 0;
+    while (i < trimmed.length) {
+      const ch = trimmed[i];
+      if (ch === "\\" && inBackticks === 0 && i + 1 < trimmed.length) {
+        cur += trimmed.slice(i, i + 2);
+        i += 2;
+        continue;
+      }
+      if (ch === "`") {
+        let j = i;
+        while (j < trimmed.length && trimmed[j] === "`") j++;
+        const len = j - i;
+        if (inBackticks === 0) inBackticks = len;
+        else if (inBackticks === len) inBackticks = 0;
+        cur += trimmed.slice(i, j);
+        i = j;
+        continue;
+      }
+      if (ch === "|" && inBackticks === 0) {
+        cells.push(cur.trim());
+        cur = "";
+        i++;
+        continue;
+      }
+      cur += ch;
+      i++;
+    }
+    cells.push(cur.trim());
+    if (trimmed.startsWith("|") && cells.length > 0 && cells[0] === "") {
+      cells.shift();
+    }
+    if (trimmed.endsWith("|") && !trimmed.endsWith("\\|") && cells.length > 0 && cells[cells.length - 1] === "") {
+      cells.pop();
+    }
+    return cells;
+  }
+
+  function hasUnescapedPipe(row) {
+    let inBackticks = 0;
+    for (let i = 0; i < row.length; i++) {
+      const ch = row[i];
+      if (ch === "\\" && inBackticks === 0 && i + 1 < row.length) {
+        i++;
+        continue;
+      }
+      if (ch === "`") {
+        let j = i;
+        while (j < row.length && row[j] === "`") j++;
+        const len = j - i;
+        if (inBackticks === 0) inBackticks = len;
+        else if (inBackticks === len) inBackticks = 0;
+        i = j - 1;
+        continue;
+      }
+      if (ch === "|" && inBackticks === 0) return true;
+    }
+    return false;
+  }
+
+  function formatMarkdownTableAtCursor() {
+    if (!editorTextarea) return false;
+    const text = editorTextarea.value;
+    const lines = text.split("\n");
+    const { line } = computeLineCol(text, editorTextarea.selectionStart || 0);
+    const curIdx = Math.max(0, Math.min(lines.length - 1, line - 1));
+    const isTableRow = (s) => {
+      const t = s.trim();
+      return t.length >= 2 && hasUnescapedPipe(t);
+    };
+    if (!isTableRow(lines[curIdx])) {
+      showToast("Place the cursor inside a Markdown table to format it.");
+      return false;
+    }
+
+    const isSepRow = (cells) =>
+      cells.length > 0 && cells.every((c) => /^:?-{1,}:?$/.test(c));
+
+    // Anchor on the nearest valid GFM separator row to avoid absorbing unrelated prose lines.
+    let first = curIdx;
+    while (first > 0 && isTableRow(lines[first - 1])) first--;
+    let last = curIdx;
+    while (last + 1 < lines.length && isTableRow(lines[last + 1])) last++;
+
+    let headerIdx = -1;
+    for (let i = first + 1; i <= last; i++) {
+      if (isSepRow(splitMarkdownTableCells(lines[i]))) {
+        headerIdx = i - 1;
+        break;
+      }
+    }
+    if (headerIdx < 0 || curIdx < headerIdx) {
+      showToast("Table needs a header row followed by a valid GFM separator (e.g. | --- | --- |).");
+      return false;
+    }
+    first = headerIdx;
+
+    const parsed = [];
+    for (let i = first; i <= last; i++) {
+      parsed.push(splitMarkdownTableCells(lines[i]));
+    }
+    if (parsed.length < 2 || !isSepRow(parsed[1])) {
+      showToast("Second line must be a valid GFM table separator (e.g. | --- | --- |).");
+      return false;
+    }
+
+    const colCount = Math.max(...parsed.map((r) => r.length));
+    const aligns = [];
+    for (let c = 0; c < colCount; c++) {
+      const sep = parsed[1][c] || "---";
+      const left = sep.startsWith(":");
+      const right = sep.endsWith(":");
+      aligns.push(left && right ? "center" : right ? "right" : left ? "left" : "none");
+    }
+
+    const widths = new Array(colCount).fill(3);
+    for (let r = 0; r < parsed.length; r++) {
+      if (r === 1) continue;
+      for (let c = 0; c < colCount; c++) {
+        const cell = parsed[r][c] || "";
+        widths[c] = Math.max(widths[c], stringDisplayWidth(cell));
+      }
+    }
+
+    const formatted = parsed.map((cells, r) => {
+      const cols = [];
+      for (let c = 0; c < colCount; c++) {
+        const w = widths[c];
+        if (r === 1) {
+          const a = aligns[c];
+          if (a === "center") cols.push(`:${"-".repeat(Math.max(1, w - 2))}:`);
+          else if (a === "right") cols.push(`${"-".repeat(Math.max(2, w - 1))}:`);
+          else if (a === "left") cols.push(`:${"-".repeat(Math.max(2, w - 1))}`);
+          else cols.push("-".repeat(w));
+        } else {
+          const val = cells[c] || "";
+          const pad = Math.max(0, w - stringDisplayWidth(val));
+          cols.push(val + " ".repeat(pad));
+        }
+      }
+      return `| ${cols.join(" | ")} |`;
+    });
+
+    let blockStart = 0;
+    for (let i = 0; i < first; i++) blockStart += lines[i].length + 1;
+    let blockEnd = blockStart;
+    for (let i = first; i <= last; i++) {
+      blockEnd += lines[i].length + (i < last ? 1 : 0);
+    }
+    const relLine = Math.max(0, Math.min(formatted.length - 1, curIdx - first));
+    let nextCursor = blockStart;
+    for (let i = 0; i < relLine; i++) nextCursor += formatted[i].length + 1;
+
+    const outText = formatted.join("\n");
+    replaceEditorRange(blockStart, blockEnd, outText, nextCursor, nextCursor);
+    showToast("Formatted Markdown table");
+    return true;
+  }
+
+  function handleEditorAutoPair(e) {
+    if (!editorTextarea || e.ctrlKey || e.altKey || e.metaKey) return false;
+    const pairs = {
+      "`": "`",
+      "*": "*",
+      _: "_",
+      "~": "~",
+      "[": "]",
+      "(": ")",
+      '"': '"',
+    };
+    const closeCh = pairs[e.key];
+    if (!closeCh) return false;
+    const start = editorTextarea.selectionStart;
+    const end = editorTextarea.selectionEnd;
+    if (start === end) return false;
+    const selected = editorTextarea.value.slice(start, end);
+    const hasNewline = selected.includes("\n");
+    const hasBlankLine = /\n\s*\n/.test(selected);
+
+    if (e.key === "`" && hasNewline) {
+      e.preventDefault();
+      const fenced = `\`\`\`\n${selected}\n\`\`\``;
+      replaceEditorRange(start, end, fenced, start + 4, start + 4 + selected.length);
+      return true;
+    }
+    if (e.key === "~") {
+      if (hasBlankLine) return false;
+      e.preventDefault();
+      replaceEditorRange(start, end, `~~${selected}~~`, start + 2, end + 2);
+      return true;
+    }
+    if (hasBlankLine && (e.key === "*" || e.key === "_" || e.key === '"')) {
+      return false;
+    }
+    e.preventDefault();
+    replaceEditorRange(start, end, `${e.key}${selected}${closeCh}`, start + 1, end + 1);
+    return true;
+  }
+
+  function handleEditorPaste(e) {
+    if (!editorTextarea || !e.clipboardData) return;
+
+    // 1. Clipboard image paste -> save safely via Rust into ./assets/ and insert Markdown image.
+    const items = Array.from(e.clipboardData.items || []);
+    const imgItem = items.find((it) => it.kind === "file" && it.type.startsWith("image/"));
+    if (imgItem) {
+      const file = imgItem.getAsFile();
+      if (file) {
+        e.preventDefault();
+        if (file.size > 15 * 1024 * 1024) {
+          showToast("Image exceeds maximum paste size (15 MB).");
+          return;
+        }
+        const reader = new FileReader();
+        reader.onload = () => {
+          const result = typeof reader.result === "string" ? reader.result : "";
+          const commaIdx = result.indexOf(",");
+          if (commaIdx < 0) return;
+          postIpc("save_pasted_image", {
+            mime: file.type || "image/png",
+            base64: result.slice(commaIdx + 1),
+          });
+        };
+        reader.readAsDataURL(file);
+        return;
+      }
+    }
+
+    // 2. Smart URL paste: pasting http(s):// over selected text wraps it as [selected](url).
+    const start = editorTextarea.selectionStart;
+    const end = editorTextarea.selectionEnd;
+    if (start !== end) {
+      const pasted = (e.clipboardData.getData("text/plain") || "").trim();
+      const fullText = editorTextarea.value;
+      const selected = fullText.slice(start, end);
+      const lineStart = fullText.lastIndexOf("\n", start - 1) + 1;
+      const beforeOnLine = fullText.slice(lineStart, start);
+      const insideExistingHref = /\]\([^)]*$/.test(beforeOnLine);
+      if (
+        /^https?:\/\/\S+$/i.test(pasted) &&
+        !/^https?:\/\//i.test(selected.trim()) &&
+        !selected.includes("\n") &&
+        !selected.includes("[") &&
+        !selected.includes("]") &&
+        !insideExistingHref
+      ) {
+        e.preventDefault();
+        const dest = /[()<>]/.test(pasted) ? `<${pasted}>` : pasted;
+        const wrapped = `[${selected}](${dest})`;
+        replaceEditorRange(start, end, wrapped, start + wrapped.length, start + wrapped.length);
+      }
+    }
+  }
+
   function ensureEditorInitialized() {
     if (editorInitialized || state.is_empty) return;
     const ws = document.getElementById("workspace");
@@ -1161,6 +1795,9 @@
           <button class="ed-btn" id="ed-btn-ol" type="button" title="Numbered list" aria-label="Numbered list">1. List</button>
           <button class="ed-btn" id="ed-btn-task" type="button" title="Task list" aria-label="Task list">☐ Task</button>
           <button class="ed-btn" id="ed-btn-quote" type="button" title="Blockquote" aria-label="Blockquote">&gt; Quote</button>
+          <button class="ed-btn" id="ed-btn-alert" type="button" title="Insert GitHub Alert ([!NOTE])" aria-label="Insert alert">! Alert</button>
+          <button class="ed-btn" id="ed-btn-table" type="button" title="Insert GFM Table" aria-label="Insert table">Table</button>
+          <button class="ed-btn" id="ed-btn-fmt-table" type="button" title="Format Table at Cursor (Alt+Shift+F)" aria-label="Format table">Align</button>
           <button class="ed-btn" id="ed-btn-hr" type="button" title="Horizontal rule" aria-label="Horizontal rule">—</button>
         </div>
         <div class="ed-tb-group">
@@ -1171,7 +1808,7 @@
       <div id="editor-find-bar" class="hidden" role="search" aria-label="Find and replace in editor">
         <div class="ed-find-row">
           <input id="ed-find-input" type="search" placeholder="Find…" aria-label="Find in editor">
-          <button class="ed-btn" id="ed-find-case" type="button" title="Match case" aria-pressed="false">Aa</button>
+          <button class="ed-btn" id="ed-find-case" type="button" title="Match case" aria-label="Match case" aria-pressed="false">Aa</button>
           <span id="ed-find-count" role="status" aria-live="polite">0 / 0</span>
           <button class="ed-btn" id="ed-find-prev" type="button" title="Previous match" aria-label="Previous match">↑</button>
           <button class="ed-btn" id="ed-find-next" type="button" title="Next match" aria-label="Next match">↓</button>
@@ -1186,14 +1823,6 @@
       <div id="editor-body">
         <div id="editor-gutter" aria-hidden="true"></div>
         <textarea id="editor-textarea" class="${editorWrapEnabled() ? "" : "nowrap"}" aria-label="Markdown source editor" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off"></textarea>
-      </div>
-      <div id="editor-statusbar" role="status" aria-live="off">
-        <span class="ed-status-left" id="ed-status-left"></span>
-        <span class="ed-status-right">
-          <button class="ed-status-btn" id="ed-status-wrap" type="button" aria-pressed="true"></button>
-          <span class="ed-status-eol" id="ed-status-eol"></span>
-          <span class="ed-status-state" id="ed-status-state"></span>
-        </span>
       </div>
     `;
 
@@ -1212,23 +1841,20 @@
 
     editorTextarea = editorPaneEl.querySelector("#editor-textarea");
     editorGutter = editorPaneEl.querySelector("#editor-gutter");
-    edStatusLeftEl = editorPaneEl.querySelector("#ed-status-left");
-    edStatusWrapBtn = editorPaneEl.querySelector("#ed-status-wrap");
-    edStatusEolEl = editorPaneEl.querySelector("#ed-status-eol");
-    edStatusStateEl = editorPaneEl.querySelector("#ed-status-state");
     editorFindBar = editorPaneEl.querySelector("#editor-find-bar");
 
-    edStatusWrapBtn?.addEventListener("click", () => toggleEditorWrap());
-
-    savedBaselineLf = normalizeLf(state.raw_markdown || "");
-    editorTextarea.value = savedBaselineLf;
+    const initTextLf = normalizeLf(state.raw_markdown || "");
+    if (savedBaselineLf === null) {
+      savedBaselineLf = initTextLf;
+    }
+    editorTextarea.value = initTextLf;
     const initSelStart = Math.max(
       0,
-      Math.min(savedBaselineLf.length, safeInt(state.editor_sel_start, 0))
+      Math.min(initTextLf.length, safeInt(state.editor_sel_start, 0))
     );
     const initSelEnd = Math.max(
       initSelStart,
-      Math.min(savedBaselineLf.length, safeInt(state.editor_sel_end, initSelStart))
+      Math.min(initTextLf.length, safeInt(state.editor_sel_end, initSelStart))
     );
     editorTextarea.setSelectionRange(initSelStart, initSelEnd);
     const initEdScroll = Math.max(0, safeInt(state.editor_scroll_top, 0));
@@ -1244,6 +1870,9 @@
     bind("#ed-btn-ol", () => prefixEditorLines("1. "));
     bind("#ed-btn-task", () => prefixEditorLines("- [ ] "));
     bind("#ed-btn-quote", () => prefixEditorLines("> "));
+    bind("#ed-btn-alert", () => insertEditorAlert("NOTE"));
+    bind("#ed-btn-table", () => insertEditorTable());
+    bind("#ed-btn-fmt-table", () => formatMarkdownTableAtCursor());
     bind("#ed-btn-hr", () => insertEditorBlock("---"));
     bind("#ed-btn-wrap", () => toggleEditorWrap());
     bind("#ed-btn-find", () => openEditorFindBar(true));
@@ -1301,9 +1930,21 @@
     });
 
     editorTextarea.addEventListener("input", () => onEditorInput());
-    editorTextarea.addEventListener("keyup", () => updateEditorStatus());
-    editorTextarea.addEventListener("click", () => updateEditorStatus());
-    editorTextarea.addEventListener("select", () => updateEditorStatus());
+    editorTextarea.addEventListener("keyup", (e) => {
+      const navKeys = [
+        "ArrowUp",
+        "ArrowDown",
+        "ArrowLeft",
+        "ArrowRight",
+        "PageUp",
+        "PageDown",
+        "Home",
+        "End",
+      ];
+      scheduleEditorStatusUpdate(null, navKeys.includes(e.key));
+    });
+    editorTextarea.addEventListener("click", () => scheduleEditorStatusUpdate(null, true));
+    editorTextarea.addEventListener("select", () => scheduleEditorStatusUpdate());
     editorTextarea.addEventListener(
       "scroll",
       () => {
@@ -1317,7 +1958,14 @@
       },
       { passive: true }
     );
+    editorTextarea.addEventListener("paste", (e) => handleEditorPaste(e));
     editorTextarea.addEventListener("keydown", (e) => {
+      if (e.altKey && e.shiftKey && e.key.toLowerCase() === "f") {
+        e.preventDefault();
+        formatMarkdownTableAtCursor();
+        return;
+      }
+      if (handleEditorAutoPair(e)) return;
       if (e.key === "Tab" && !e.ctrlKey && !e.altKey && !e.metaKey) {
         e.preventDefault();
         handleEditorIndent(e.shiftKey);
@@ -1343,6 +1991,7 @@
 
     if (typeof ResizeObserver === "function") {
       editorResizeObserver = new ResizeObserver(() => {
+        invalidateEditorMetrics();
         if (editorWrapEnabled() && viewMode !== "read") {
           if (editorWrapMeasureTimer) clearTimeout(editorWrapMeasureTimer);
           editorWrapMeasureTimer = setTimeout(() => {
@@ -1355,6 +2004,7 @@
     }
 
     window.addEventListener("resize", () => {
+      invalidateEditorMetrics();
       if (editorWrapEnabled() && viewMode !== "read") {
         if (editorWrapMeasureTimer) clearTimeout(editorWrapMeasureTimer);
         editorWrapMeasureTimer = setTimeout(() => {
@@ -1384,6 +2034,11 @@
     const mode = nextMode === "split" || nextMode === "edit" ? nextMode : "read";
     if (mode === viewMode && !opts.force) return;
 
+    if (mode !== "read" && (!rawMarkdownLoaded || (state.dirty && !state.is_untitled && savedBaselineLf === null))) {
+      ensureRawMarkdown(() => setViewMode(mode, opts));
+      return;
+    }
+
     if (mode !== "read") {
       if (sourceMode) {
         sourceMode = false;
@@ -1398,10 +2053,12 @@
     viewMode = mode;
     document.documentElement.setAttribute("data-view-mode", viewMode);
     if (viewMode !== "read") {
+      ensureSyntaxCssLoaded();
       applySplitRatioStyle(state.config.split_ratio || 50);
-      updateEditorGutterFast();
-      updateEditorStatus();
-      if (!opts.skipPreview) {
+      const lineCount = updateEditorGutterFast();
+      updateEditorStatus(lineCount);
+      if (viewMode === "split" && !opts.skipPreview) {
+        previewDirtyInEditMode = false;
         schedulePreviewRender(true);
       }
       if (!opts.skipFocus && editorTextarea) {
@@ -1409,11 +2066,18 @@
           editorTextarea?.focus({ preventScroll: true });
         });
       }
-    } else if (editorFindBar && !editorFindBar.classList.contains("hidden")) {
-      closeEditorFindBar(false);
+    } else {
+      if (previewDirtyInEditMode && !opts.skipPreview) {
+        previewDirtyInEditMode = false;
+        schedulePreviewRender(true);
+      }
+      if (editorFindBar && !editorFindBar.classList.contains("hidden")) {
+        closeEditorFindBar(false);
+      }
     }
 
     renderToolbar();
+    renderStatusBar();
     if (!opts.skipIpc) {
       postIpc("set_view_mode", { mode: viewMode, ...editorPayloadFields() });
     }
@@ -1579,6 +2243,7 @@
       resizer.classList.toggle("closed", isSidebarClosed);
       resizer.setAttribute("aria-valuenow", String(cfg.toc_width || 250));
     }
+    invalidateEditorMetrics();
   }
 
   function updateConfig(patch, shouldReRenderPopovers = false) {
@@ -1599,7 +2264,10 @@
       state.config.view_mode === "split" || state.config.view_mode === "edit"
         ? state.config.view_mode
         : "read";
-    state.config.sidebar_tab = state.config.sidebar_tab === "files" ? "files" : "outline";
+    state.config.sidebar_tab =
+      state.config.sidebar_tab === "files" || state.config.sidebar_tab === "search"
+        ? state.config.sidebar_tab
+        : "outline";
     if (state.config.print) {
       state.config.print.font_scale = Math.max(50, Math.min(200, state.config.print.font_scale || 100));
     }
@@ -1612,13 +2280,20 @@
     }
     renderToolbar();
     renderTabBar();
-    if (!state.is_empty && patch.sidebar_tab !== undefined) {
+    renderStatusBar();
+    if (patch.status_bar_path !== undefined) {
+      renderFrontmatter();
+    }
+    if (patch.show_metrics !== undefined) {
+      syncMetricsPolling();
+    }
+    if (!state.is_empty && (patch.sidebar_tab !== undefined || patch.toc_open === true)) {
       renderToc();
     }
     if (shouldReRenderPopovers && activePopover) {
       openPopover(activePopover.kind, activePopover.anchorId);
     }
-    if (patch.block_remote_images !== undefined) {
+    if (patch.block_remote_images !== undefined || patch.enable_wikilinks !== undefined) {
       postIpc("update_config", { patch, ...editorPayloadFields() });
     } else {
       postIpc("update_config", { patch });
@@ -2047,18 +2722,29 @@
 
   function toggleSidebarTab(tabName) {
     if (state.is_empty) return;
-    const curTab = state.config.sidebar_tab === "files" ? "files" : "outline";
+    const curTab =
+      state.config.sidebar_tab === "files" || state.config.sidebar_tab === "search"
+        ? state.config.sidebar_tab
+        : "outline";
     if (!state.config.toc_open || curTab !== tabName) {
       updateConfig({ toc_open: true, sidebar_tab: tabName });
       if (tabName === "files") {
         requestWorkspaceFiles();
         announce("Workspace files shown");
+      } else if (tabName === "search") {
+        announce("Workspace search shown");
       } else {
         announce("Outline shown");
       }
     } else {
       updateConfig({ toc_open: false });
-      announce(tabName === "files" ? "Workspace files hidden" : "Outline hidden");
+      announce(
+        tabName === "files"
+          ? "Workspace files hidden"
+          : tabName === "search"
+            ? "Workspace search hidden"
+            : "Outline hidden"
+      );
     }
   }
 
@@ -2280,6 +2966,7 @@
         ${!state.is_empty ? `<div class="menu-divider" role="separator"></div>
           ${state.file_path ? `<button class="menu-item" id="fm-reveal" type="button" role="menuitem"><span>Reveal in ${fileManagerLabel}</span></button>` : ""}
           <button class="menu-item" id="fm-export-html" type="button" role="menuitem"><span>Export Standalone HTML…</span></button>
+          <button class="menu-item" id="fm-export-portable" type="button" role="menuitem"><span>Export Portable HTML (Inline Images)…</span></button>
           <button class="menu-item" id="fm-print" type="button" role="menuitem" aria-keyshortcuts="Control+P"><span>Print / Save as PDF…</span><span class="menu-shortcut" aria-hidden="true">Ctrl+P</span></button>` : ""}
         ${recentsHeader ? `<div class="menu-divider" role="separator"></div>${recentsHeader}` : ""}
         <div class="menu-divider" role="separator"></div>
@@ -2322,6 +3009,10 @@
         closePopover();
         postIpc("export_html", editorPayloadFields());
       });
+      pop.querySelector("#fm-export-portable")?.addEventListener("click", () => {
+        closePopover();
+        postIpc("export_portable_html", editorPayloadFields());
+      });
       pop.querySelector("#fm-print")?.addEventListener("click", () => {
         closePopover();
         setTimeout(() => triggerPrint(), 30);
@@ -2353,10 +3044,12 @@
         <button class="menu-item" id="em-copy" type="button" role="menuitem" aria-keyshortcuts="Control+C" ${sel ? "" : "disabled"}><span>Copy</span><span class="menu-shortcut" aria-hidden="true">Ctrl+C</span></button>
         ${!state.is_empty ? `
           <button class="menu-item" id="em-copy-md" type="button" role="menuitem"><span>Copy Raw Markdown</span></button>
-          <button class="menu-item" id="em-copy-html" type="button" role="menuitem"><span>Copy as HTML</span></button>
+          <button class="menu-item" id="em-copy-rich" type="button" role="menuitem"><span>Copy as Rich Text (HTML)</span></button>
+          <button class="menu-item" id="em-copy-html" type="button" role="menuitem"><span>Copy HTML Source</span></button>
           ${state.file_path ? `<button class="menu-item" id="em-copy-path" type="button" role="menuitem"><span>Copy File Path</span></button>` : ""}
           <div class="menu-divider" role="separator"></div>
           <button class="menu-item" id="em-find" type="button" role="menuitem" aria-keyshortcuts="Control+F"><span>Find in Page…</span><span class="menu-shortcut" aria-hidden="true">Ctrl+F</span></button>
+          <button class="menu-item" id="em-ws-search" type="button" role="menuitem" aria-keyshortcuts="Control+Shift+F"><span>Search in Workspace…</span><span class="menu-shortcut" aria-hidden="true">Ctrl+Shift+F</span></button>
         ` : ""}
       `;
       finalizeMenu("Edit menu");
@@ -2366,7 +3059,11 @@
         closePopover();
       });
       pop.querySelector("#em-copy-md")?.addEventListener("click", () => {
-        copyText(state.raw_markdown || "");
+        closePopover();
+        ensureRawMarkdown(() => copyText(state.raw_markdown || "", null, "Raw Markdown copied to clipboard"));
+      });
+      pop.querySelector("#em-copy-rich")?.addEventListener("click", () => {
+        copyAsRichText();
         closePopover();
       });
       pop.querySelector("#em-copy-html")?.addEventListener("click", () => {
@@ -2381,15 +3078,23 @@
         closePopover(true);
         openFindBar();
       });
+      pop.querySelector("#em-ws-search")?.addEventListener("click", () => {
+        closePopover();
+        openWorkspaceSearch();
+      });
       return;
     }
 
     if (kind === "menu_view") {
       const cfg = state.config;
       const zoomPercent = safeInt(cfg.zoom_percent, 100);
-      const curSbTab = cfg.sidebar_tab === "files" ? "files" : "outline";
+      const curSbTab =
+        cfg.sidebar_tab === "files" || cfg.sidebar_tab === "search"
+          ? cfg.sidebar_tab
+          : "outline";
       const outlineOn = cfg.toc_open && curSbTab === "outline";
       const filesOn = cfg.toc_open && curSbTab === "files";
+      const searchOn = cfg.toc_open && curSbTab === "search";
       const modeLabel =
         cfg.theme === "light" ? "Light" : cfg.theme === "dark" ? "Dark" : "System";
       pop.innerHTML = `
@@ -2399,18 +3104,23 @@
         </button>
         <div class="menu-divider" role="separator"></div>
         ${!state.is_empty ? `
-          <button class="menu-item" id="vm-mode-read" type="button" role="menuitemradio" aria-checked="${viewMode === "read" ? "true" : "false"}" aria-keyshortcuts="Control+E">
+          <div class="menu-section-row">
+            <span class="menu-section-title">View Mode</span>
+            <span class="menu-shortcut" aria-hidden="true">Cycle · Ctrl+E</span>
+          </div>
+          <button class="menu-item" id="vm-mode-read" type="button" role="menuitemradio" aria-checked="${viewMode === "read" ? "true" : "false"}">
             <span>Read Mode</span>
-            <span class="menu-shortcut" aria-hidden="true">${viewMode === "read" ? "Active ✓" : "Ctrl+E"}</span>
+            <span class="menu-shortcut" aria-hidden="true">${viewMode === "read" ? "Active ✓" : ""}</span>
           </button>
-          <button class="menu-item" id="vm-mode-split" type="button" role="menuitemradio" aria-checked="${viewMode === "split" ? "true" : "false"}" aria-keyshortcuts="Control+E">
+          <button class="menu-item" id="vm-mode-split" type="button" role="menuitemradio" aria-checked="${viewMode === "split" ? "true" : "false"}">
             <span>Split Mode (Editor + Preview)</span>
-            <span class="menu-shortcut" aria-hidden="true">${viewMode === "split" ? "Active ✓" : "Ctrl+E"}</span>
+            <span class="menu-shortcut" aria-hidden="true">${viewMode === "split" ? "Active ✓" : ""}</span>
           </button>
-          <button class="menu-item" id="vm-mode-edit" type="button" role="menuitemradio" aria-checked="${viewMode === "edit" ? "true" : "false"}" aria-keyshortcuts="Control+E">
+          <button class="menu-item" id="vm-mode-edit" type="button" role="menuitemradio" aria-checked="${viewMode === "edit" ? "true" : "false"}">
             <span>Edit Mode</span>
-            <span class="menu-shortcut" aria-hidden="true">${viewMode === "edit" ? "Active ✓" : "Ctrl+E"}</span>
+            <span class="menu-shortcut" aria-hidden="true">${viewMode === "edit" ? "Active ✓" : ""}</span>
           </button>
+          ${state.dirty ? `<button class="menu-item" id="vm-diff" type="button" role="menuitem"><span>View Unsaved Changes Diff…</span></button>` : ""}
           <div class="menu-divider" role="separator"></div>
           <button class="menu-item" id="vm-source" type="button" role="menuitemcheckbox" aria-checked="${sourceMode ? "true" : "false"}" aria-keyshortcuts="Control+U">
             <span>${sourceMode ? "View Rendered ✓" : "View Source"}</span>
@@ -2423,6 +3133,22 @@
           <button class="menu-item" id="vm-files" type="button" role="menuitemcheckbox" aria-checked="${filesOn ? "true" : "false"}" aria-keyshortcuts="Control+Shift+E">
             <span>Workspace Files</span>
             <span class="menu-shortcut" aria-hidden="true">${filesOn ? "On ✓" : "Ctrl+Shift+E"}</span>
+          </button>
+          <button class="menu-item" id="vm-search" type="button" role="menuitemcheckbox" aria-checked="${searchOn ? "true" : "false"}" aria-keyshortcuts="Control+Shift+F">
+            <span>Workspace Search</span>
+            <span class="menu-shortcut" aria-hidden="true">${searchOn ? "On ✓" : "Ctrl+Shift+F"}</span>
+          </button>
+          <button class="menu-item" id="vm-zen" type="button" role="menuitemcheckbox" aria-checked="${zenMode ? "true" : "false"}" aria-keyshortcuts="Control+Alt+Z">
+            <span>Focus / Zen Mode</span>
+            <span class="menu-shortcut" aria-hidden="true">${zenMode ? "On ✓" : "Ctrl+Alt+Z"}</span>
+          </button>
+          <button class="menu-item" id="vm-typewriter" type="button" role="menuitemcheckbox" aria-checked="${cfg.typewriter_scroll ? "true" : "false"}">
+            <span>Typewriter Scrolling</span>
+            <span class="menu-shortcut" aria-hidden="true">${cfg.typewriter_scroll ? "On ✓" : ""}</span>
+          </button>
+          <button class="menu-item" id="vm-metrics" type="button" role="menuitemcheckbox" aria-checked="${cfg.show_metrics ? "true" : "false"}">
+            <span>Performance Metrics</span>
+            <span class="menu-shortcut" aria-hidden="true">${cfg.show_metrics ? "On ✓" : ""}</span>
           </button>
           <div class="menu-divider" role="separator"></div>
         ` : ""}
@@ -2459,6 +3185,10 @@
         closePopover();
         setViewMode("edit");
       });
+      pop.querySelector("#vm-diff")?.addEventListener("click", () => {
+        closePopover();
+        requestDiffModal("unsaved");
+      });
       pop.querySelector("#vm-source")?.addEventListener("click", () => {
         closePopover();
         toggleSourceView();
@@ -2470,6 +3200,25 @@
       pop.querySelector("#vm-files")?.addEventListener("click", () => {
         closePopover();
         toggleFilesSidebar();
+      });
+      pop.querySelector("#vm-search")?.addEventListener("click", () => {
+        closePopover();
+        openWorkspaceSearch();
+      });
+      pop.querySelector("#vm-zen")?.addEventListener("click", () => {
+        closePopover();
+        toggleZenMode();
+      });
+      pop.querySelector("#vm-typewriter")?.addEventListener("click", () => {
+        const next = !state.config.typewriter_scroll;
+        updateConfig({ typewriter_scroll: next });
+        updateEditorStatus();
+        openPopover("menu_view", anchorId, true);
+      });
+      pop.querySelector("#vm-metrics")?.addEventListener("click", () => {
+        const next = !state.config.show_metrics;
+        updateConfig({ show_metrics: next });
+        openPopover("menu_view", anchorId, true);
       });
       pop.querySelector("#vm-zoom-in")?.addEventListener("click", () => stepZoom(10));
       pop.querySelector("#vm-zoom-out")?.addEventListener("click", () => stepZoom(-10));
@@ -2511,6 +3260,7 @@
     const items = state.toc || [];
     if (items.length === 0) {
       panel.innerHTML = `<div class="toc-empty">No headings</div>`;
+      appendBacklinksSection(panel);
       return;
     }
 
@@ -2549,6 +3299,7 @@
 
     panel.innerHTML = "";
     panel.appendChild(rootUl);
+    appendBacklinksSection(panel);
 
     const tocButtons = Array.from(panel.querySelectorAll(".toc-item"));
     tocButtons.forEach((btn, idx) => {
@@ -2789,6 +3540,250 @@
     renderWorkspaceTreeList(panel.querySelector("#ws-tree-container"));
   }
 
+  function requestBacklinks(force = false) {
+    if (state.is_empty || !state.file_path) return;
+    if (!force && backlinksLoading) return;
+    backlinksLoading = true;
+    postIpc("find_backlinks");
+  }
+
+  function appendBacklinksSection(panel) {
+    if (state.is_empty || !state.file_path) return;
+    // Defer full-workspace backlink scanning until the sidebar is actually open.
+    if (state.config.toc_open && backlinksList === null && !backlinksLoading) {
+      requestBacklinks();
+    }
+    const wrap = document.createElement("div");
+    wrap.id = "backlinks-section";
+    wrap.className = "backlinks-section";
+    renderBacklinksContent(wrap);
+    panel.appendChild(wrap);
+  }
+
+  function renderBacklinksContent(wrap) {
+    if (!wrap) return;
+    const headerTitle = (countStr) =>
+      `<div class="backlinks-header"><span class="backlinks-title">Backlinks${countStr}</span><button class="ed-btn backlinks-refresh-btn" id="backlinks-refresh" type="button" title="Refresh backlinks" aria-label="Refresh backlinks">↻</button></div>`;
+    const wireRefresh = () => {
+      wrap.querySelector("#backlinks-refresh")?.addEventListener("click", () => {
+        backlinksList = null;
+        requestBacklinks(true);
+        renderBacklinksContent(wrap);
+      });
+    };
+    if (!state.config.toc_open && backlinksList === null && !backlinksLoading) {
+      wrap.innerHTML = `${headerTitle("")}<div class="ws-empty">Open Outline to scan backlinks.</div>`;
+      wireRefresh();
+      return;
+    }
+    if (backlinksLoading && backlinksList === null) {
+      wrap.innerHTML = `${headerTitle("")}<div class="ws-empty">Scanning…</div>`;
+      wireRefresh();
+      return;
+    }
+    const list = Array.isArray(backlinksList) ? backlinksList : [];
+    const header = headerTitle(` (${list.length})`);
+    if (list.length === 0) {
+      wrap.innerHTML = `${header}<div class="ws-empty">No workspace files link here.</div>`;
+      wireRefresh();
+      return;
+    }
+    const itemsHtml = list
+      .map(
+        (h) => `
+        <button class="ws-search-hit" type="button" data-bl-path="${escapeHtml(h.path)}" data-bl-line="${safeInt(h.line, 1)}" title="${escapeHtml(h.rel_path)}:${safeInt(h.line, 1)}">
+          <span class="ws-search-hit-file">${escapeHtml(h.name)} <span class="ws-search-ln">:${safeInt(h.line, 1)}</span></span>
+          <span class="ws-search-hit-snip">${escapeHtml(h.snippet)}</span>
+        </button>`
+      )
+      .join("");
+    wrap.innerHTML = `${header}<div class="backlinks-list">${itemsHtml}</div>`;
+    wireRefresh();
+    wrap.querySelectorAll("[data-bl-path]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const p = btn.getAttribute("data-bl-path");
+        const ln = safeInt(btn.getAttribute("data-bl-line"), 1);
+        if (p) postIpc("open_path", { path: p, line: ln, ...editorPayloadFields() });
+      });
+    });
+  }
+
+  function jumpToLine(lineNum, findQuery = "") {
+    const ln = safeInt(lineNum, 0);
+    if (ln <= 0 && !findQuery) return;
+    if (viewMode !== "read" && editorInitialized && editorTextarea && ln > 0) {
+      const text = editorTextarea.value;
+      const lines = text.split("\n");
+      const targetIdx = Math.max(0, Math.min(lines.length - 1, ln - 1));
+      let offset = 0;
+      for (let i = 0; i < targetIdx; i++) offset += lines[i].length + 1;
+      editorTextarea.focus({ preventScroll: true });
+      editorTextarea.setSelectionRange(offset, offset);
+      const { padTop, lineHeight } = getEditorMetrics();
+      const y =
+        editorLineOffsets && targetIdx < editorLineOffsets.length
+          ? padTop + editorLineOffsets[targetIdx]
+          : padTop + targetIdx * lineHeight;
+      editorTextarea.scrollTop = Math.max(0, y - editorTextarea.clientHeight * 0.35);
+      if (editorGutter) editorGutter.scrollTop = editorTextarea.scrollTop;
+      updateEditorStatus();
+      return;
+    }
+    if (findQuery) {
+      openFindBar();
+      const inp = document.getElementById("find-input");
+      if (inp) {
+        inp.value = findQuery;
+        runFind(findQuery);
+      }
+      return;
+    }
+    if (ln > 0) {
+      const blocks = getSourceposBlocks();
+      if (blocks.length > 0) {
+        let best = blocks[0];
+        for (const b of blocks) {
+          if (b.startLine <= ln) best = b;
+          else break;
+        }
+        best.el.scrollIntoView({ behavior: prefersReducedMotion() ? "auto" : "smooth", block: "center" });
+      }
+    }
+  }
+
+  function triggerWorkspaceSearch(immediate = false) {
+    if (wsSearchTimer) {
+      clearTimeout(wsSearchTimer);
+      wsSearchTimer = 0;
+    }
+    const q = wsSearchQuery.trim();
+    if (!q) {
+      wsSearchResult = null;
+      wsSearchLoading = false;
+      const box = document.getElementById("ws-search-results");
+      if (box) renderWorkspaceSearchResults(box);
+      return;
+    }
+    const run = () => {
+      wsSearchTimer = 0;
+      const seq = ++wsSearchSeq;
+      wsSearchLoading = true;
+      const box = document.getElementById("ws-search-results");
+      if (box) renderWorkspaceSearchResults(box);
+      postIpc("search_workspace", {
+        seq,
+        query: q,
+        case_sensitive: wsSearchCase,
+      });
+    };
+    if (immediate) run();
+    else wsSearchTimer = setTimeout(run, 180);
+  }
+
+  function renderWorkspaceSearchResults(container) {
+    if (!container) return;
+    const q = wsSearchQuery.trim();
+    if (!q) {
+      container.innerHTML = `<div class="ws-empty">Type to search across all Markdown files in this workspace.</div>`;
+      return;
+    }
+    if (wsSearchLoading && !wsSearchResult) {
+      container.innerHTML = `<div class="ws-empty">Searching workspace…</div>`;
+      return;
+    }
+    if (!wsSearchResult || wsSearchResult.files.length === 0) {
+      container.innerHTML = wsSearchLoading
+        ? `<div class="ws-empty">Searching workspace…</div>`
+        : `<div class="ws-empty">No matches found for “${escapeHtml(q)}”.</div>`;
+      return;
+    }
+    const total = safeInt(wsSearchResult.total_matches, 0);
+    const fileCount = wsSearchResult.files.length;
+    const loadingSuffix = wsSearchLoading ? " · Searching…" : "";
+    const status = `<div class="ws-search-meta">${total}${wsSearchResult.truncated ? "+" : ""} ${total === 1 ? "match" : "matches"} in ${fileCount} ${fileCount === 1 ? "file" : "files"}${loadingSuffix}</div>`;
+    const groupsHtml = wsSearchResult.files
+      .map((f) => {
+        const hitsHtml = f.matches
+          .map(
+            (m) => `
+            <button class="ws-search-hit" type="button" data-sr-path="${escapeHtml(f.path)}" data-sr-line="${safeInt(m.line, 1)}" data-sr-query="${escapeHtml(q)}" title="${escapeHtml(f.rel_path)}:${safeInt(m.line, 1)}">
+              <span class="ws-search-ln">Ln ${safeInt(m.line, 1)}</span>
+              <span class="ws-search-hit-snip">${escapeHtml(m.snippet)}</span>
+            </button>`
+          )
+          .join("");
+        return `<div class="ws-search-file-group">
+          <div class="ws-search-file-hdr" title="${escapeHtml(f.rel_path)}">${escapeHtml(f.rel_path)}</div>
+          ${hitsHtml}
+        </div>`;
+      })
+      .join("");
+    container.innerHTML = status + groupsHtml;
+    container.querySelectorAll("[data-sr-path]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        const p = btn.getAttribute("data-sr-path");
+        const ln = safeInt(btn.getAttribute("data-sr-line"), 1);
+        const sq = btn.getAttribute("data-sr-query") || "";
+        if (!p) return;
+        if (e.ctrlKey || e.metaKey) {
+          const bg = state.config.open_middle_click_in_background !== false;
+          postIpc("open_path_new_tab", {
+            path: p,
+            background: bg,
+            from_scroll_y: currentScrollY(),
+            ...(bg ? {} : editorPayloadFields()),
+          });
+        } else {
+          postIpc("open_path", { path: p, line: ln, find_query: sq, ...editorPayloadFields() });
+        }
+      });
+    });
+  }
+
+  function renderSearchInto(panel) {
+    panel.innerHTML = `
+      <div class="ws-search-bar">
+        <input class="ws-filter-input" id="ws-search-input" type="search" placeholder="Search workspace…" aria-label="Search text across workspace Markdown files" value="${escapeHtml(wsSearchQuery)}">
+        <button class="ed-btn ${wsSearchCase ? "active" : ""}" id="ws-search-case" type="button" title="Match case" aria-label="Match case" aria-pressed="${wsSearchCase ? "true" : "false"}">Aa</button>
+      </div>
+      <div id="ws-search-results"></div>
+    `;
+    const input = panel.querySelector("#ws-search-input");
+    const caseBtn = panel.querySelector("#ws-search-case");
+    const resultsBox = panel.querySelector("#ws-search-results");
+    input?.addEventListener("input", () => {
+      wsSearchQuery = input.value;
+      triggerWorkspaceSearch(false);
+    });
+    input?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        wsSearchQuery = input.value;
+        triggerWorkspaceSearch(true);
+      }
+    });
+    caseBtn?.addEventListener("click", () => {
+      wsSearchCase = !wsSearchCase;
+      caseBtn.classList.toggle("active", wsSearchCase);
+      caseBtn.setAttribute("aria-pressed", wsSearchCase ? "true" : "false");
+      triggerWorkspaceSearch(true);
+    });
+    renderWorkspaceSearchResults(resultsBox);
+  }
+
+  function openWorkspaceSearch() {
+    if (state.is_empty) return;
+    if (zenMode) setZenMode(false);
+    updateConfig({ toc_open: true, sidebar_tab: "search" });
+    requestAnimationFrame(() => {
+      const inp = document.getElementById("ws-search-input");
+      if (inp) {
+        inp.focus();
+        inp.select();
+      }
+    });
+  }
+
   function renderToc() {
     const sidebar = document.getElementById("toc-sidebar");
     if (!sidebar) return;
@@ -2796,38 +3791,45 @@
       document.activeElement instanceof HTMLElement && sidebar.contains(document.activeElement)
         ? document.activeElement.id
         : null;
-    const tab = state.config.sidebar_tab === "files" ? "files" : "outline";
+    const tab =
+      state.config.sidebar_tab === "files" || state.config.sidebar_tab === "search"
+        ? state.config.sidebar_tab
+        : "outline";
+
+    const labelledBy =
+      tab === "files" ? "sb-tab-files" : tab === "search" ? "sb-tab-search" : "sb-tab-outline";
 
     sidebar.innerHTML = `
       <div class="sidebar-tabs" role="tablist" aria-label="Sidebar views">
         <button class="sidebar-tab-btn ${tab === "outline" ? "active" : ""}" id="sb-tab-outline" type="button" role="tab" aria-selected="${tab === "outline" ? "true" : "false"}" aria-controls="sidebar-panel" tabindex="${tab === "outline" ? "0" : "-1"}">Outline</button>
         <button class="sidebar-tab-btn ${tab === "files" ? "active" : ""}" id="sb-tab-files" type="button" role="tab" aria-selected="${tab === "files" ? "true" : "false"}" aria-controls="sidebar-panel" tabindex="${tab === "files" ? "0" : "-1"}">Files</button>
+        <button class="sidebar-tab-btn ${tab === "search" ? "active" : ""}" id="sb-tab-search" type="button" role="tab" aria-selected="${tab === "search" ? "true" : "false"}" aria-controls="sidebar-panel" tabindex="${tab === "search" ? "0" : "-1"}">Search</button>
       </div>
-      <div class="sidebar-panel" id="sidebar-panel" role="tabpanel" aria-labelledby="${tab === "outline" ? "sb-tab-outline" : "sb-tab-files"}"></div>
+      <div class="sidebar-panel" id="sidebar-panel" role="tabpanel" aria-labelledby="${labelledBy}"></div>
     `;
 
-    const tabBtns = [
-      sidebar.querySelector("#sb-tab-outline"),
-      sidebar.querySelector("#sb-tab-files"),
+    const tabOrder = [
+      { el: sidebar.querySelector("#sb-tab-outline"), id: "sb-tab-outline", key: "outline" },
+      { el: sidebar.querySelector("#sb-tab-files"), id: "sb-tab-files", key: "files" },
+      { el: sidebar.querySelector("#sb-tab-search"), id: "sb-tab-search", key: "search" },
     ];
-    tabBtns.forEach((btn, idx) => {
-      if (!btn) return;
-      const targetTab = btn.id === "sb-tab-files" ? "files" : "outline";
-      btn.addEventListener("click", () => {
-        if ((state.config.sidebar_tab || "outline") !== targetTab) {
-          updateConfig({ sidebar_tab: targetTab });
-          if (targetTab === "files") requestWorkspaceFiles();
+    tabOrder.forEach((entry, idx) => {
+      if (!entry.el) return;
+      entry.el.addEventListener("click", () => {
+        if ((state.config.sidebar_tab || "outline") !== entry.key) {
+          updateConfig({ sidebar_tab: entry.key });
+          if (entry.key === "files") requestWorkspaceFiles();
         }
       });
-      btn.addEventListener("keydown", (e) => {
+      entry.el.addEventListener("keydown", (e) => {
         if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
           e.preventDefault();
-          const other = tabBtns[(idx + 1) % 2];
-          if (!other) return;
-          const nextTab = other.id === "sb-tab-files" ? "files" : "outline";
-          updateConfig({ sidebar_tab: nextTab });
-          if (nextTab === "files") requestWorkspaceFiles();
-          document.getElementById(other.id)?.focus({ preventScroll: true });
+          const delta = e.key === "ArrowRight" ? 1 : -1;
+          const next = tabOrder[(idx + delta + tabOrder.length) % tabOrder.length];
+          if (!next) return;
+          updateConfig({ sidebar_tab: next.key });
+          if (next.key === "files") requestWorkspaceFiles();
+          document.getElementById(next.id)?.focus({ preventScroll: true });
         }
       });
     });
@@ -2836,12 +3838,18 @@
     if (panel) {
       if (tab === "files") {
         renderFilesInto(panel);
+      } else if (tab === "search") {
+        renderSearchInto(panel);
       } else {
         renderOutlineInto(panel);
       }
     }
 
-    if (activeFocusId === "sb-tab-outline" || activeFocusId === "sb-tab-files") {
+    if (
+      activeFocusId === "sb-tab-outline" ||
+      activeFocusId === "sb-tab-files" ||
+      activeFocusId === "sb-tab-search"
+    ) {
       sidebar.querySelector(`#${activeFocusId}`)?.focus({ preventScroll: true });
     }
   }
@@ -2854,15 +3862,204 @@
     return `${wordLabel} · ${minLabel}`;
   }
 
-  function renderDocStats() {
-    const el = document.getElementById("doc-stats");
+  function formatBytesCompact(bytes) {
+    const b = Math.max(0, Number(bytes) || 0);
+    if (b < 1024) return `${b} B`;
+    if (b < 1024 * 1024) return `${(b / 1024).toFixed(1)} KB`;
+    return `${(b / (1024 * 1024)).toFixed(1)} MB`;
+  }
+
+  function formatMbCompact(bytes) {
+    const mb = Math.max(0, Number(bytes) || 0) / (1024 * 1024);
+    return mb >= 100 ? `${Math.round(mb)} MB` : `${mb.toFixed(mb < 10 ? 1 : 0)} MB`;
+  }
+
+  function formatRenderTime(us) {
+    const ms = Math.max(0, Number(us) || 0) / 1000;
+    if (ms < 0.1) return "< 0.1 ms";
+    if (ms < 10) return `${ms.toFixed(1)} ms`;
+    return `${Math.round(ms)} ms`;
+  }
+
+  function formatMetricsText() {
+    const parts = [];
+    if (!state.is_empty) {
+      const sizeBytes =
+        typeof state.file_bytes === "number"
+          ? state.file_bytes
+          : (state.raw_markdown || "").length;
+      parts.push(formatBytesCompact(sizeBytes));
+      parts.push(`Render ${formatRenderTime(state.render_time_us)}`);
+    }
+    const tabCount = Array.isArray(state.tabs) ? state.tabs.length : 0;
+    if (tabCount > 1) {
+      parts.push(`${tabCount} tabs`);
+    }
+    if (latestMemMetrics && latestMemMetrics.app_bytes > 0) {
+      if (latestMemMetrics.webview_bytes > 0) {
+        parts.push(
+          `RAM ${formatMbCompact(latestMemMetrics.total_bytes)} (App ${formatMbCompact(latestMemMetrics.app_bytes)} · WebView ${formatMbCompact(latestMemMetrics.webview_bytes)})`
+        );
+      } else {
+        parts.push(`RAM ${formatMbCompact(latestMemMetrics.app_bytes)}`);
+      }
+    }
+    return parts.join(" · ");
+  }
+
+  function updateStatusBarMetrics() {
+    const el = document.getElementById("sb-metrics");
     if (!el) return;
-    if (state.is_empty) {
+    if (!state.config.show_metrics) {
       el.classList.add("hidden");
+      el.textContent = "";
+      el.removeAttribute("title");
       return;
     }
-    el.classList.remove("hidden");
-    el.innerHTML = `<span class="doc-stats-file" title="${escapeHtml(state.file_path || state.file_name)}">${escapeHtml(state.file_name)}</span><span class="doc-stats-reading">${escapeHtml(formatReadingStats())}</span>`;
+    const txt = formatMetricsText();
+    el.classList.toggle("hidden", !txt);
+    el.textContent = txt;
+    if (txt) {
+      el.title = txt;
+    } else {
+      el.removeAttribute("title");
+    }
+  }
+
+  function syncMetricsPolling() {
+    if (metricsPollTimer) {
+      clearInterval(metricsPollTimer);
+      metricsPollTimer = 0;
+    }
+    if (!state.config.show_metrics) {
+      latestMemMetrics = null;
+      updateStatusBarMetrics();
+      return;
+    }
+    if (document.hidden) return;
+    postIpc("get_metrics");
+    metricsPollTimer = setInterval(() => {
+      if (!document.hidden && state.config.show_metrics) {
+        postIpc("get_metrics");
+      }
+    }, 2500);
+  }
+
+  function renderStatusBar() {
+    const bar = document.getElementById("status-bar");
+    if (!bar) return;
+    const focusedStatusId =
+      document.activeElement instanceof HTMLElement && bar.contains(document.activeElement)
+        ? document.activeElement.id
+        : null;
+    const showMetrics = !!state.config.show_metrics;
+    if (state.is_empty && !showMetrics) {
+      bar.classList.add("hidden");
+      bar.innerHTML = "";
+      edStatusLeftEl = null;
+      edStatusWrapBtn = null;
+      edStatusTypewriterBtn = null;
+      edStatusDiffBtn = null;
+      edStatusEolEl = null;
+      edStatusStateEl = null;
+      return;
+    }
+
+    bar.classList.remove("hidden");
+    const pathMode = state.config.status_bar_path || "filename";
+    const fullPath = state.file_path || state.file_name || "";
+    const fileDisplay =
+      state.is_empty || pathMode === "hidden"
+        ? ""
+        : pathMode === "full_path"
+          ? fullPath
+          : state.file_name || "";
+    const showEditorParts = !state.is_empty && viewMode !== "read" && editorInitialized;
+
+    const fileHtml = fileDisplay
+      ? `<button class="sb-file-btn" id="sb-file-path" type="button" title="${escapeHtml(fullPath)} (Click to copy path)" aria-label="File path: ${escapeHtml(fileDisplay)}. Activate to copy full path">${escapeHtml(fileDisplay)}</button>`
+      : "";
+    const leftSep = fileHtml && showEditorParts ? `<span class="sb-sep" aria-hidden="true"></span>` : "";
+    const edCursorHtml = showEditorParts
+      ? `<span class="sb-item sb-mono" id="ed-status-left"></span>`
+      : "";
+
+    const edRightHtml = showEditorParts
+      ? `<button class="ed-status-btn hidden" id="ed-status-diff" type="button" title="View unsaved changes diff" aria-label="View unsaved changes diff">Diff</button>
+         <button class="ed-status-btn" id="ed-status-typewriter" type="button" aria-pressed="false" title="Keep cursor vertically centered while typing"></button>
+         <button class="ed-status-btn" id="ed-status-wrap" type="button" aria-pressed="true"></button>
+         <span class="ed-status-eol sb-mono" id="ed-status-eol" aria-label="Line ending format"></span>
+         <span class="ed-status-state" id="ed-status-state"></span>
+         <span class="sb-sep" aria-hidden="true"></span>`
+      : "";
+
+    const readingHtml = !state.is_empty
+      ? `<span class="sb-item sb-reading" id="sb-reading-stats">${escapeHtml(formatReadingStats())}</span>`
+      : "";
+    const metricsHtml = showMetrics
+      ? `<span class="sb-item sb-metrics sb-mono" id="sb-metrics"></span>`
+      : "";
+
+    bar.innerHTML = `
+      <div class="sb-left">${fileHtml}${leftSep}${edCursorHtml}</div>
+      <div class="sb-center">${metricsHtml}</div>
+      <div class="sb-right">${edRightHtml}${readingHtml}</div>
+    `;
+
+    bar.querySelector("#sb-file-path")?.addEventListener("click", () => {
+      if (fullPath) copyText(fullPath, null, "File path copied to clipboard");
+    });
+
+    edStatusLeftEl = bar.querySelector("#ed-status-left");
+    edStatusWrapBtn = bar.querySelector("#ed-status-wrap");
+    edStatusTypewriterBtn = bar.querySelector("#ed-status-typewriter");
+    edStatusDiffBtn = bar.querySelector("#ed-status-diff");
+    edStatusEolEl = bar.querySelector("#ed-status-eol");
+    edStatusStateEl = bar.querySelector("#ed-status-state");
+
+    edStatusWrapBtn?.addEventListener("click", () => toggleEditorWrap());
+    edStatusTypewriterBtn?.addEventListener("click", () => {
+      const next = !state.config.typewriter_scroll;
+      updateConfig({ typewriter_scroll: next });
+      updateEditorStatus();
+      announce(next ? "Typewriter scrolling enabled" : "Typewriter scrolling disabled");
+    });
+    edStatusDiffBtn?.addEventListener("click", () => requestDiffModal("unsaved"));
+
+    lastEditorStatusKey = "";
+    if (showEditorParts) {
+      updateEditorStatus();
+    }
+    updateStatusBarMetrics();
+
+    if (focusedStatusId) {
+      const target = bar.querySelector(`#${focusedStatusId}`);
+      if (target && !target.classList.contains("hidden") && typeof target.focus === "function") {
+        target.focus({ preventScroll: true });
+      }
+    }
+  }
+
+  function renderDocStats() {
+    const readingEl = document.getElementById("sb-reading-stats");
+    if (readingEl && !state.is_empty) {
+      readingEl.textContent = formatReadingStats();
+      updateStatusBarMetrics();
+    } else {
+      renderStatusBar();
+    }
+  }
+
+  function getTocHeadingEls() {
+    if (tocHeadingElsCache) return tocHeadingElsCache;
+    const items = state.toc || [];
+    const resolved = [];
+    for (const item of items) {
+      const target = findAnchorTarget(item.id);
+      if (target) resolved.push({ id: item.id, el: target });
+    }
+    tocHeadingElsCache = resolved;
+    return resolved;
   }
 
   let spyPending = false;
@@ -2871,16 +4068,14 @@
     const sidebar = document.getElementById("toc-sidebar");
     const pane = document.getElementById("reader-pane");
     if (!sidebar || sidebar.classList.contains("closed") || !pane) return;
-    const items = state.toc || [];
-    if (items.length === 0) return;
+    const headings = getTocHeadingEls();
+    if (headings.length === 0) return;
 
     const threshold = pane.getBoundingClientRect().top + 96;
-    let activeId = items[0].id;
-    for (const item of items) {
-      const target = findAnchorTarget(item.id);
-      if (!target) continue;
-      if (target.getBoundingClientRect().top <= threshold) {
-        activeId = item.id;
+    let activeId = headings[0].id;
+    for (let i = 0; i < headings.length; i++) {
+      if (headings[i].el.getBoundingClientRect().top <= threshold) {
+        activeId = headings[i].id;
       } else {
         break;
       }
@@ -2922,21 +4117,30 @@
     );
   }
 
+  let frontmatterOpen = false;
+  let lastFrontmatterMarkup = "";
+
   function renderFrontmatter() {
     const fmBar = document.getElementById("frontmatter-bar");
     if (!fmBar) return;
+    const existingDetails = fmBar.querySelector("details");
+    if (existingDetails) {
+      frontmatterOpen = existingDetails.open;
+    }
     const items = state.frontmatter || [];
     if (items.length === 0) {
       fmBar.classList.add("hidden");
       fmBar.innerHTML = "";
+      lastFrontmatterMarkup = "";
       return;
     }
     fmBar.classList.remove("hidden");
     const extraRows = [];
-    if (state.file_name) {
+    const pathMode = state.config.status_bar_path || "filename";
+    if (pathMode !== "hidden" && state.file_name) {
       extraRows.push({ key: "File", value: state.file_name });
     }
-    if (state.file_path) {
+    if (pathMode === "full_path" && state.file_path) {
       extraRows.push({ key: "Path", value: state.file_path });
     }
     const allRows = [...extraRows, ...items];
@@ -2946,7 +4150,18 @@
           `<tr><th>${escapeHtml(entry.key)}</th><td>${escapeHtml(entry.value)}</td></tr>`
       )
       .join("");
-    fmBar.innerHTML = `<details><summary>Metadata (${items.length} ${items.length === 1 ? "field" : "fields"})</summary><table class="fm-table">${rows}</table></details>`;
+    const innerContent = `<summary>Metadata (${items.length} ${items.length === 1 ? "field" : "fields"})</summary><table class="fm-table">${rows}</table>`;
+    if (existingDetails && innerContent === lastFrontmatterMarkup) {
+      return;
+    }
+    lastFrontmatterMarkup = innerContent;
+    fmBar.innerHTML = `<details${frontmatterOpen ? " open" : ""}>${innerContent}</details>`;
+    const details = fmBar.querySelector("details");
+    if (details) {
+      details.addEventListener("toggle", () => {
+        frontmatterOpen = details.open;
+      });
+    }
   }
 
   function copyText(text, btn, label = "Copied to clipboard") {
@@ -2981,21 +4196,257 @@
     }
   }
 
-  function copyDocumentHtml() {
-    const docEl = document.getElementById("doc-content");
-    if (!docEl) return;
-    const clone = docEl.cloneNode(true);
-    clone.querySelectorAll(".code-copy-btn").forEach((b) => {
-      b.remove();
+  function inspectAndCleanFragment(container, stripDisallowed) {
+    const strictOffline = !!state.config.block_remote_images && !state.allow_remote_images_once;
+    let blockedRemoteCount = 0;
+    let localMdfileCount = 0;
+
+    const isRemoteHttp = (url) => /^https?:\/\//i.test((url || "").trim());
+
+    container.querySelectorAll("img[src], source[src]").forEach((el) => {
+      const src = el.getAttribute("src") || "";
+      if (strictOffline && isRemoteHttp(src)) {
+        blockedRemoteCount++;
+        if (stripDisallowed) el.removeAttribute("src");
+      } else if (isMdfileUrl(src)) {
+        localMdfileCount++;
+        if (stripDisallowed) el.removeAttribute("src");
+      }
     });
-    clone.querySelectorAll("mark.find-match").forEach((mark) => {
+
+    container.querySelectorAll("source[srcset], img[srcset]").forEach((el) => {
+      const srcset = el.getAttribute("srcset") || "";
+      const kept = [];
+      let changed = false;
+      for (const part of srcset.split(",")) {
+        const trimmed = part.trim();
+        if (!trimmed) continue;
+        const url = trimmed.split(/\s+/)[0] || "";
+        if (strictOffline && isRemoteHttp(url)) {
+          blockedRemoteCount++;
+          changed = true;
+        } else if (isMdfileUrl(url)) {
+          localMdfileCount++;
+          changed = true;
+        } else {
+          kept.push(trimmed);
+        }
+      }
+      if (stripDisallowed && changed) {
+        if (kept.length > 0) el.setAttribute("srcset", kept.join(", "));
+        else el.removeAttribute("srcset");
+      }
+    });
+
+    return {
+      blockedRemoteCount,
+      localMdfileCount,
+      html: container.innerHTML,
+      plain: container.textContent || "",
+    };
+  }
+
+  function buildCleanHtmlContainer() {
+    const docEl = document.getElementById("doc-content");
+    if (!docEl) return null;
+    const sel = window.getSelection ? window.getSelection() : null;
+    const hasDocSelection =
+      sel &&
+      sel.rangeCount > 0 &&
+      !sel.isCollapsed &&
+      docEl.contains(sel.getRangeAt(0).commonAncestorContainer);
+
+    const container = document.createElement("div");
+    if (hasDocSelection) {
+      container.appendChild(sel.getRangeAt(0).cloneContents());
+    } else {
+      container.appendChild(docEl.cloneNode(true));
+    }
+    container
+      .querySelectorAll(".code-copy-btn, .mermaid-actions, a.anchor")
+      .forEach((el) => {
+        el.remove();
+      });
+    const touched = new Set();
+    container.querySelectorAll("mark.find-match").forEach((mark) => {
       const parent = mark.parentNode;
       if (parent) {
         parent.replaceChild(document.createTextNode(mark.textContent || ""), mark);
-        parent.normalize();
+        touched.add(parent);
       }
     });
-    copyText(clone.innerHTML);
+    touched.forEach((p) => {
+      p.normalize();
+    });
+    return container;
+  }
+
+  function writeHtmlToClipboard(kind, html, plain, strippedNote = "") {
+    if (!html) return;
+    if (kind === "html_source") {
+      copyText(html, null, strippedNote || "HTML source copied to clipboard");
+      return;
+    }
+    if (navigator.clipboard && typeof navigator.clipboard.write === "function" && typeof ClipboardItem === "function") {
+      const item = new ClipboardItem({
+        "text/html": new Blob([html], { type: "text/html" }),
+        "text/plain": new Blob([plain], { type: "text/plain" }),
+      });
+      navigator.clipboard
+        .write([item])
+        .then(() => showToast(strippedNote || "Copied as rich text (HTML)"))
+        .catch(() => copyText(plain, null, "Copied plain text fallback"));
+    } else {
+      copyText(plain, null, "Copied plain text");
+    }
+  }
+
+  function closeCopyNoticeModal() {
+    const modal = document.getElementById("copy-notice-modal");
+    if (!modal || modal.classList.contains("hidden")) return;
+    modal.classList.add("hidden");
+    modal.innerHTML = "";
+    deactivateModal(modal, true);
+  }
+
+  function openCopyNoticeModal(kind, info, container) {
+    const modal = document.getElementById("copy-notice-modal");
+    if (!modal) {
+      const cleaned = inspectAndCleanFragment(container, true);
+      writeHtmlToClipboard(kind, cleaned.html, cleaned.plain);
+      return;
+    }
+    closePopover();
+    closeContextMenu();
+    hideLinkPreview();
+
+    const bullets = [];
+    if (info.blockedRemoteCount > 0) {
+      bullets.push(
+        `<li><strong>${info.blockedRemoteCount} remote ${info.blockedRemoteCount === 1 ? "image" : "images"}</strong> blocked by Strict Offline Mode — keeping these URLs may cause the receiving app to load external tracking pixels.</li>`
+      );
+    }
+    if (info.localMdfileCount > 0) {
+      bullets.push(
+        `<li><strong>${info.localMdfileCount} local workspace ${info.localMdfileCount === 1 ? "image link" : "image links"}</strong> using internal CaelMark URLs that will not load in other apps.</li>`
+      );
+    }
+
+    const actionLabel = kind === "html_source" ? "HTML source" : "rich text (HTML)";
+    modal.innerHTML = `
+      <div class="copy-notice-card">
+        <div class="copy-notice-header">
+          <h2 id="copy-notice-title">Image URLs in Copied Content</h2>
+          <button class="tb-btn" id="copy-notice-close" type="button" title="Close (Esc)" aria-label="Close notice">✕</button>
+        </div>
+        <p class="copy-notice-lead">Before copying ${escapeHtml(actionLabel)} to your clipboard, note that the content includes:</p>
+        <ul class="copy-notice-list">${bullets.join("")}</ul>
+        <div class="copy-notice-actions">
+          <button class="about-btn about-btn-primary" id="copy-notice-strip" type="button">Copy Without These Image URLs</button>
+          <button class="about-btn" id="copy-notice-raw" type="button">Copy As-Is (Keep URLs)</button>
+          <button class="about-btn" id="copy-notice-cancel" type="button">Cancel</button>
+        </div>
+      </div>
+    `;
+    modal.classList.remove("hidden");
+    modal.onclick = (e) => {
+      if (e.target === modal) closeCopyNoticeModal();
+    };
+    modal.querySelector("#copy-notice-close")?.addEventListener("click", () => closeCopyNoticeModal());
+    modal.querySelector("#copy-notice-cancel")?.addEventListener("click", () => closeCopyNoticeModal());
+    modal.querySelector("#copy-notice-strip")?.addEventListener("click", () => {
+      const cleaned = inspectAndCleanFragment(container.cloneNode(true), true);
+      closeCopyNoticeModal();
+      writeHtmlToClipboard(
+        kind,
+        cleaned.html,
+        cleaned.plain,
+        kind === "html_source"
+          ? "Copied HTML source (blocked/local image URLs removed)"
+          : "Copied rich text (blocked/local image URLs removed)"
+      );
+    });
+    modal.querySelector("#copy-notice-raw")?.addEventListener("click", () => {
+      closeCopyNoticeModal();
+      writeHtmlToClipboard(kind, info.html, info.plain);
+    });
+    activateModal(modal, "#copy-notice-strip");
+  }
+
+  function copyDocumentHtml() {
+    const container = buildCleanHtmlContainer();
+    if (!container) return;
+    const info = inspectAndCleanFragment(container, false);
+    if (!info.html) return;
+    if (info.blockedRemoteCount > 0 || info.localMdfileCount > 0) {
+      openCopyNoticeModal("html_source", info, container);
+      return;
+    }
+    writeHtmlToClipboard("html_source", info.html, info.plain);
+  }
+
+  function copyAsRichText() {
+    const container = buildCleanHtmlContainer();
+    if (!container) return;
+    const info = inspectAndCleanFragment(container, false);
+    if (!info.html) return;
+    if (info.blockedRemoteCount > 0 || info.localMdfileCount > 0) {
+      openCopyNoticeModal("rich_text", info, container);
+      return;
+    }
+    writeHtmlToClipboard("rich_text", info.html, info.plain);
+  }
+
+  function taskItemAccessibleLabel(cb) {
+    const li = cb.closest("li");
+    if (!li) return "Task item";
+    const clone = li.cloneNode(true);
+    clone.querySelectorAll("ul, ol, input").forEach((n) => {
+      n.remove();
+    });
+    const text = (clone.textContent || "").replace(/\s+/g, " ").trim();
+    return text ? text.slice(0, 140) : "Task item";
+  }
+
+  function enhanceTaskCheckboxes() {
+    const root = document.getElementById("doc-content");
+    if (!root || state.is_empty) return;
+    root.querySelectorAll('input.task-list-item-checkbox[data-task-line]').forEach((cb) => {
+      if (cb.dataset.taskWired === "1") return;
+      const lineNum = Number(cb.getAttribute("data-task-line"));
+      if (!Number.isInteger(lineNum) || lineNum <= 0) return;
+      cb.dataset.taskWired = "1";
+      cb.disabled = false;
+      cb.setAttribute("aria-label", taskItemAccessibleLabel(cb));
+      cb.title = "Toggle task";
+      cb.addEventListener("change", (e) => {
+        e.stopPropagation();
+        if (viewMode !== "read" && editorInitialized && editorTextarea) {
+          const text = editorTextarea.value;
+          const lines = text.split("\n");
+          const idx = lineNum - 1;
+          if (idx >= 0 && idx < lines.length) {
+            const m = /^([\t >]*(?:[-*+]|\d+[.)])[\t ]+\[)([ xX])(\])/.exec(lines[idx]);
+            if (m) {
+              let offset = 0;
+              for (let i = 0; i < idx; i++) offset += lines[i].length + 1;
+              const charPos = offset + m[1].length;
+              const nextChar = m[2] === " " ? "x" : " ";
+              const prevStart = editorTextarea.selectionStart;
+              const prevEnd = editorTextarea.selectionEnd;
+              replaceEditorRange(charPos, charPos + 1, nextChar, prevStart, prevEnd, {
+                restoreFocusEl: cb,
+              });
+              return;
+            }
+          }
+        }
+        postIpc("toggle_task_item", {
+          line: lineNum,
+          ...editorPayloadFields(),
+        });
+      });
+    });
   }
 
   function enhanceHeadingAnchors() {
@@ -3040,7 +4491,12 @@
       const tex = el.textContent || "";
       const displayMode = el.getAttribute("data-math-style") === "display";
       try {
-        window.katex.render(tex, el, { displayMode, throwOnError: false });
+        window.katex.render(tex, el, {
+          displayMode,
+          throwOnError: false,
+          trust: false,
+          maxSize: 20,
+        });
         el.dataset.katexDone = "1";
       } catch (_) {}
     });
@@ -3116,6 +4572,37 @@
     img.src = svgDataUrl;
   }
 
+  function decorateMermaidBlock(el, svg, idx) {
+    el.setAttribute("tabindex", "0");
+    el.setAttribute("role", "button");
+    el.setAttribute("aria-label", "Mermaid diagram, open zoomed view");
+    svg.setAttribute("aria-hidden", "true");
+    const baseName = exportBaseName(`diagram-${idx + 1}`);
+    const actions = document.createElement("div");
+    actions.className = "mermaid-actions";
+    const btnSvg = document.createElement("button");
+    btnSvg.type = "button";
+    btnSvg.className = "mermaid-action-btn";
+    btnSvg.textContent = "Save SVG";
+    btnSvg.title = "Save diagram as SVG";
+    btnSvg.addEventListener("click", (e) => {
+      e.stopPropagation();
+      exportMermaidSvg(svg, baseName);
+    });
+    const btnPng = document.createElement("button");
+    btnPng.type = "button";
+    btnPng.className = "mermaid-action-btn";
+    btnPng.textContent = "Save PNG";
+    btnPng.title = "Save diagram as PNG";
+    btnPng.addEventListener("click", (e) => {
+      e.stopPropagation();
+      exportMermaidPng(svg, baseName);
+    });
+    actions.appendChild(btnSvg);
+    actions.appendChild(btnPng);
+    el.appendChild(actions);
+  }
+
   function renderMermaid(themeOverride) {
     if (!window.mermaid) return Promise.resolve();
     const root = document.getElementById("doc-content");
@@ -3124,6 +4611,31 @@
     if (blocks.length === 0) return Promise.resolve();
 
     const theme = themeOverride || (effectiveTheme() === "dark" ? "dark" : "default");
+    const uncached = [];
+
+    blocks.forEach((el, idx) => {
+      el.dataset.mermaidIndex = String(idx + 1);
+      const src = el.dataset.mermaidSource || el.textContent || "";
+      el.dataset.mermaidSource = src;
+      const cacheKey = `${theme}\0${src}`;
+      const cachedSvg = mermaidSvgCache.get(cacheKey);
+      if (cachedSvg) {
+        const cloned = cachedSvg.cloneNode(true);
+        el.textContent = "";
+        el.appendChild(cloned);
+        el.setAttribute("data-processed", "true");
+        decorateMermaidBlock(el, cloned, idx);
+      } else {
+        el.removeAttribute("data-processed");
+        el.textContent = src;
+        uncached.push({ el, idx, cacheKey });
+      }
+    });
+
+    if (uncached.length === 0) {
+      return Promise.resolve();
+    }
+
     window.mermaid.initialize({
       startOnLoad: false,
       theme,
@@ -3132,50 +4644,18 @@
       flowchart: { htmlLabels: false },
     });
 
-    blocks.forEach((el, idx) => {
-      el.dataset.mermaidIndex = String(idx + 1);
-      if (!el.dataset.mermaidSource) {
-        el.dataset.mermaidSource = el.textContent || "";
-      } else {
-        el.removeAttribute("data-processed");
-        el.textContent = el.dataset.mermaidSource;
-      }
-    });
-
     try {
-      return Promise.resolve(window.mermaid.run({ nodes: blocks }))
+      return Promise.resolve(window.mermaid.run({ nodes: uncached.map((u) => u.el) }))
         .then(() => {
-          blocks.forEach((el, idx) => {
+          uncached.forEach(({ el, idx, cacheKey }) => {
             const svg = el.querySelector("svg");
             if (svg) {
-              el.setAttribute("tabindex", "0");
-              el.setAttribute("role", "button");
-              el.setAttribute("aria-label", "Mermaid diagram, open zoomed view");
-              svg.setAttribute("aria-hidden", "true");
-              const baseName = exportBaseName(`diagram-${idx + 1}`);
-              const actions = document.createElement("div");
-              actions.className = "mermaid-actions";
-              const btnSvg = document.createElement("button");
-              btnSvg.type = "button";
-              btnSvg.className = "mermaid-action-btn";
-              btnSvg.textContent = "Save SVG";
-              btnSvg.title = "Save diagram as SVG";
-              btnSvg.addEventListener("click", (e) => {
-                e.stopPropagation();
-                exportMermaidSvg(svg, baseName);
-              });
-              const btnPng = document.createElement("button");
-              btnPng.type = "button";
-              btnPng.className = "mermaid-action-btn";
-              btnPng.textContent = "Save PNG";
-              btnPng.title = "Save diagram as PNG";
-              btnPng.addEventListener("click", (e) => {
-                e.stopPropagation();
-                exportMermaidPng(svg, baseName);
-              });
-              actions.appendChild(btnSvg);
-              actions.appendChild(btnPng);
-              el.appendChild(actions);
+              if (mermaidSvgCache.size >= 64) {
+                const oldestKey = mermaidSvgCache.keys().next().value;
+                if (oldestKey !== undefined) mermaidSvgCache.delete(oldestKey);
+              }
+              mermaidSvgCache.set(cacheKey, svg.cloneNode(true));
+              decorateMermaidBlock(el, svg, idx);
             }
           });
         })
@@ -3185,20 +4665,29 @@
     }
   }
 
+  let sourceRenderToken = 0;
+
   function renderSourceView() {
     const view = document.getElementById("source-view");
     if (!view) return;
+    const token = ++sourceRenderToken;
     const raw = state.raw_markdown || "";
     const lines = raw.split(/\r?\n/);
     const wrap = state.config.source_wrap !== false;
 
-    const rowsHtml = lines
-      .map(
-        (line, i) =>
-          `<tr><td class="src-ln" aria-hidden="true">${i + 1}</td><td class="src-txt">${escapeHtml(line) || " "}</td></tr>`
-      )
-      .join("");
+    const INITIAL_ROWS = 1500;
+    const CHUNK_ROWS = 2000;
+    const buildRows = (start, end) => {
+      const parts = [];
+      for (let i = start; i < end; i++) {
+        parts.push(
+          `<tr><td class="src-ln" aria-hidden="true">${i + 1}</td><td class="src-txt">${escapeHtml(lines[i]) || " "}</td></tr>`
+        );
+      }
+      return parts.join("");
+    };
 
+    const firstEnd = Math.min(lines.length, INITIAL_ROWS);
     view.innerHTML = `
       <div class="source-header">
         <span>${escapeHtml(state.file_name)} — ${lines.length} lines</span>
@@ -3208,9 +4697,31 @@
         </div>
       </div>
       <table class="source-table ${wrap ? "" : "nowrap"}" id="source-table">
-        <tbody>${rowsHtml}</tbody>
+        <tbody>${buildRows(0, firstEnd)}</tbody>
       </table>
     `;
+
+    if (firstEnd < lines.length) {
+      const tbody = view.querySelector("#source-table tbody");
+      let cursor = firstEnd;
+      const appendNext = () => {
+        if (token !== sourceRenderToken || !sourceMode || !tbody || !tbody.isConnected) return;
+        const nextEnd = Math.min(lines.length, cursor + CHUNK_ROWS);
+        const tpl = document.createElement("template");
+        tpl.innerHTML = `<table><tbody>${buildRows(cursor, nextEnd)}</tbody></table>`;
+        const rows = tpl.content.querySelector("tbody");
+        if (rows) {
+          const frag = document.createDocumentFragment();
+          while (rows.firstChild) frag.appendChild(rows.firstChild);
+          tbody.appendChild(frag);
+        }
+        cursor = nextEnd;
+        if (cursor < lines.length) {
+          requestAnimationFrame(appendNext);
+        }
+      };
+      requestAnimationFrame(appendNext);
+    }
 
     view.querySelector("#src-wrap-btn")?.addEventListener("click", () => {
       const nextWrap = !(state.config.source_wrap !== false);
@@ -3232,6 +4743,10 @@
   function toggleSourceView(force) {
     if (state.is_empty) return;
     const next = typeof force === "boolean" ? force : !sourceMode;
+    if (next && !rawMarkdownLoaded) {
+      ensureRawMarkdown(() => toggleSourceView(true));
+      return;
+    }
     if (next && viewMode !== "read") {
       setViewMode("read", { skipFocus: true, silent: true });
     }
@@ -3310,14 +4825,19 @@
   }
 
   function clearFindMarks() {
+    const touchedParents = new Set();
     findMatches.forEach((mark) => {
       const parent = mark.parentNode;
       if (!parent) return;
       parent.replaceChild(document.createTextNode(mark.textContent || ""), mark);
+      touchedParents.add(parent);
+    });
+    touchedParents.forEach((parent) => {
       parent.normalize();
     });
     findMatches = [];
     findIndex = -1;
+    findMatchesCapped = false;
     updateFindCount();
   }
 
@@ -3328,11 +4848,13 @@
       const q = document.getElementById("find-input")?.value.trim() || "";
       countEl.textContent = q ? "No matches" : "0 / 0";
     } else {
-      countEl.textContent = `${findIndex + 1} / ${findMatches.length}`;
+      const suffix = findMatchesCapped ? "+" : "";
+      countEl.textContent = `${findIndex + 1} / ${findMatches.length}${suffix}`;
     }
   }
 
   function runFind(query) {
+    const MAX_FIND_MATCHES = 5000;
     clearFindMarks();
     const q = query.trim();
     if (!q) return;
@@ -3362,15 +4884,24 @@
       cur = walker.nextNode();
     }
 
-    textNodes.forEach((node) => {
+    for (let nIdx = 0; nIdx < textNodes.length; nIdx++) {
+      if (findMatches.length >= MAX_FIND_MATCHES) {
+        findMatchesCapped = true;
+        break;
+      }
+      const node = textNodes[nIdx];
       const text = node.nodeValue;
       const lower = text.toLowerCase();
       let pos = 0;
       let idx = lower.indexOf(qLower, pos);
-      if (idx === -1) return;
+      if (idx === -1) continue;
 
       const frag = document.createDocumentFragment();
       while (idx !== -1) {
+        if (findMatches.length >= MAX_FIND_MATCHES) {
+          findMatchesCapped = true;
+          break;
+        }
         if (idx > pos) {
           frag.appendChild(document.createTextNode(text.slice(pos, idx)));
         }
@@ -3386,7 +4917,7 @@
         frag.appendChild(document.createTextNode(text.slice(pos)));
       }
       node.parentNode.replaceChild(frag, node);
-    });
+    }
 
     if (findMatches.length > 0) {
       jumpToMatch(0);
@@ -3427,11 +4958,30 @@
     `;
 
     const input = bar.querySelector("#find-input");
-    input.addEventListener("input", () => runFind(input.value));
+    input.addEventListener("input", () => {
+      if (findInputTimer) {
+        clearTimeout(findInputTimer);
+        findInputTimer = 0;
+      }
+      if (!input.value.trim()) {
+        runFind("");
+      } else {
+        findInputTimer = setTimeout(() => {
+          findInputTimer = 0;
+          runFind(input.value);
+        }, 100);
+      }
+    });
     input.addEventListener("keydown", (e) => {
       if (e.key === "Enter") {
         e.preventDefault();
-        jumpToMatch(findIndex + (e.shiftKey ? -1 : 1));
+        if (findInputTimer) {
+          clearTimeout(findInputTimer);
+          findInputTimer = 0;
+          runFind(input.value);
+        } else {
+          jumpToMatch(findIndex + (e.shiftKey ? -1 : 1));
+        }
       } else if (e.key === "Escape") {
         closeFindBar();
       }
@@ -3494,14 +5044,14 @@
     el.innerHTML = `
       <div class="empty-card">
         <h1>CaelMark</h1>
-        <p class="empty-subtitle">Drop a Markdown file (<code>.md</code>, <code>.markdown</code>, <code>.mdown</code>, <code>.mkd</code>) here to read.</p>
+        <p class="empty-subtitle">Drop a Markdown file (<code>.md</code>, <code>.markdown</code>, <code>.mdown</code>, <code>.mkd</code>) here to read or edit.</p>
         <div class="empty-actions">
           <button class="primary-btn" id="empty-open-btn" type="button">Open File…</button>
           <button class="secondary-btn" id="empty-new-btn" type="button">New Document</button>
         </div>
         ${recentsHtml}
         <div class="assoc-box">
-          <span>Default <code>.md</code> viewer: <strong>${state.is_associated ? "Registered" : "Not registered"}</strong></span>
+          <span>Default <code>.md</code> app: <strong>${state.is_associated ? "Registered" : "Not registered"}</strong></span>
           <div>
             <button class="secondary-btn" id="empty-assoc-btn" type="button">${state.is_associated ? "Unregister" : "Register"}</button>
             ${isWindows ? '<button class="secondary-btn" id="empty-default-apps" type="button">Windows Defaults…</button>' : ""}
@@ -4148,7 +5698,14 @@
     const active = document.activeElement;
     if (!(active instanceof HTMLElement) || !modal.contains(active)) return null;
     if (active.id) return `#${active.id}`;
-    for (const attr of ["data-prefs-tab", "data-theme-mode", "data-pref-width", "data-pref-margin", "data-pref-view-mode"]) {
+    for (const attr of [
+      "data-prefs-tab",
+      "data-theme-mode",
+      "data-pref-width",
+      "data-pref-margin",
+      "data-pref-view-mode",
+      "data-pref-sb-path",
+    ]) {
       const val = active.getAttribute(attr);
       if (val) return `[${attr}="${val}"]`;
     }
@@ -4334,6 +5891,36 @@
           <div class="prefs-desc">Choose whether newly opened Markdown files start in Read mode, Split editor + preview mode, or full-width Edit mode.</div>
         </div>
         <div class="prefs-row">
+          <div class="prefs-row-label" id="lbl-status-bar-path"><span>Status Bar File Path</span></div>
+          <div class="seg-group three" role="group" aria-labelledby="lbl-status-bar-path">
+            <button class="seg-btn ${cfg.status_bar_path === "hidden" ? "active" : ""}" data-pref-sb-path="hidden" type="button" aria-pressed="${cfg.status_bar_path === "hidden" ? "true" : "false"}">Hidden</button>
+            <button class="seg-btn ${(cfg.status_bar_path || "filename") === "filename" ? "active" : ""}" data-pref-sb-path="filename" type="button" aria-pressed="${(cfg.status_bar_path || "filename") === "filename" ? "true" : "false"}">Filename</button>
+            <button class="seg-btn ${cfg.status_bar_path === "full_path" ? "active" : ""}" data-pref-sb-path="full_path" type="button" aria-pressed="${cfg.status_bar_path === "full_path" ? "true" : "false"}">Full Path</button>
+          </div>
+          <div class="prefs-desc">Choose whether the bottom status bar shows the filename, full file path, or hides it. Clicking the path copies it.</div>
+          <label class="pop-check">
+            <input type="checkbox" id="pref-show-metrics" ${cfg.show_metrics ? "checked" : ""}>
+            <span>Show performance metrics in status bar (RAM, render time, file size)</span>
+          </label>
+          <div class="prefs-desc">Displays file size, Rust Markdown render time, and live App + WebView memory usage. Off by default with zero background polling.</div>
+        </div>
+        <div class="prefs-row">
+          <label class="pop-check">
+            <input type="checkbox" id="pref-typewriter" ${cfg.typewriter_scroll ? "checked" : ""}>
+            <span>Typewriter scrolling in editor</span>
+          </label>
+          <div class="prefs-desc">Gently keeps the active cursor line vertically centered while typing in Split or Edit mode.</div>
+          <label class="pop-check">
+            <input type="checkbox" id="pref-wikilinks" ${cfg.enable_wikilinks ? "checked" : ""}>
+            <span>Enable <code>[[Wiki-Links]]</code> syntax</span>
+          </label>
+          <div class="prefs-desc">Resolves <code>[[Note]]</code> / <code>[[Note|Label]]</code> links to local Markdown files (standard Markdown Backlinks are always available under Outline).</div>
+          <label class="prefs-row-label" for="pref-assets-folder"><span>Pasted Image Folder</span></label>
+          <input class="ws-filter-input" id="pref-assets-folder" type="text" value="${escapeHtml(cfg.image_assets_folder || "assets")}" maxlength="48" spellcheck="false">
+          <div class="prefs-desc">Single relative subfolder name next to the current Markdown file (letters, digits, <code>-</code>, <code>_</code>, <code>.</code>; no slashes).</div>
+          <div class="prefs-notice" id="pref-assets-feedback" role="status" aria-live="polite"></div>
+        </div>
+        <div class="prefs-row">
           <label class="pop-check">
             <input type="checkbox" id="pref-pin" ${cfg.always_on_top ? "checked" : ""}>
             <span>Keep window Always on Top (<code>Ctrl+Shift+P</code>)</span>
@@ -4357,6 +5944,21 @@
             <span>Confirm before opening external links</span>
           </label>
           <div class="prefs-desc">Prompts with the exact URL before launching <code>http://</code>, <code>https://</code>, or <code>mailto:</code> links in your browser or email client.</div>
+        </div>
+        <div class="prefs-row">
+          <label class="pop-check">
+            <input type="checkbox" id="pref-ephemeral" ${cfg.ephemeral_webview !== false ? "checked" : ""}>
+            <span>Ephemeral WebView session (Incognito, takes effect on restart)</span>
+          </label>
+          <div class="prefs-desc">Keeps cookies, web storage, and HTTP cache in memory instead of persisting them across sessions. The WebView runtime still keeps a minimal local metadata directory; enabling this clears prior persistent cache folders.</div>
+          <label class="pop-check">
+            <input type="checkbox" id="pref-clear-disable-persist" checked>
+            <span>Also turn off session restore &amp; scroll memory (prevents re-saving open tabs)</span>
+          </label>
+          <div class="prefs-actions-row">
+            <button class="about-btn" id="pref-clear-history" type="button">Clear All Reading History &amp; Recent Files</button>
+          </div>
+          <div class="prefs-desc">Clears recent files, per-file scroll memory, saved session tabs, and in-window back/forward navigation history.</div>
         </div>
         <div class="prefs-row">
           <label class="pop-check">
@@ -4417,7 +6019,7 @@
         : "Installs a per-user desktop entry at <code>~/.local/share/applications/caelmark.desktop</code> and associates Markdown MIME types via <code>xdg-mime</code>.";
       panelHtml = `
         <div class="prefs-row">
-          <div class="prefs-row-label"><span>Default Markdown Viewer</span><span>${state.is_associated ? "Registered ✓" : "Not registered"}</span></div>
+          <div class="prefs-row-label"><span>Default Markdown App</span><span>${state.is_associated ? "Registered ✓" : "Not registered"}</span></div>
           <div class="prefs-desc">${assocDesc}</div>
           <div class="prefs-actions-row">
             <button class="about-btn about-btn-primary" id="pref-assoc" type="button">${state.is_associated ? "Unregister" : "Register CaelMark"}</button>
@@ -4565,6 +6167,45 @@
     modal.querySelector("#pref-remember-scroll")?.addEventListener("change", (e) => {
       updateConfig({ remember_scroll_position: e.target.checked });
     });
+    modal.querySelectorAll("[data-pref-sb-path]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        updateConfig({ status_bar_path: btn.getAttribute("data-pref-sb-path") });
+        renderPrefsModal();
+      });
+    });
+    modal.querySelector("#pref-show-metrics")?.addEventListener("change", (e) => {
+      updateConfig({ show_metrics: e.target.checked });
+    });
+    modal.querySelector("#pref-typewriter")?.addEventListener("change", (e) => {
+      updateConfig({ typewriter_scroll: e.target.checked });
+      updateEditorStatus();
+    });
+    modal.querySelector("#pref-wikilinks")?.addEventListener("change", (e) => {
+      updateConfig({ enable_wikilinks: e.target.checked });
+    });
+    modal.querySelector("#pref-assets-folder")?.addEventListener("change", (e) => {
+      const raw = String(e.target.value || "").trim();
+      const reserved = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i;
+      let sanitized = "assets";
+      if (raw && !raw.includes("/") && !raw.includes("\\") && !raw.includes("..")) {
+        const cleaned = raw.replace(/[^a-zA-Z0-9._-]/g, "").replace(/^\.+|\.+$/g, "").slice(0, 48);
+        if (cleaned && !cleaned.includes("..") && !reserved.test(cleaned)) {
+          sanitized = cleaned;
+        }
+      }
+      e.target.value = sanitized;
+      updateConfig({ image_assets_folder: sanitized });
+      const fb = modal.querySelector("#pref-assets-feedback");
+      if (fb) {
+        if (raw !== sanitized) {
+          fb.className = "prefs-notice warn";
+          fb.textContent = `Adjusted invalid folder name to "${sanitized}" (single subfolder without slashes or reserved names).`;
+        } else {
+          fb.className = "prefs-notice";
+          fb.textContent = `Saved image folder "${sanitized}".`;
+        }
+      }
+    });
     modal.querySelector("#pref-pin")?.addEventListener("change", (e) => {
       updateConfig({ always_on_top: e.target.checked });
     });
@@ -4575,6 +6216,13 @@
     });
     modal.querySelector("#pref-confirm-ext")?.addEventListener("change", (e) => {
       updateConfig({ confirm_external_links: e.target.checked });
+    });
+    modal.querySelector("#pref-ephemeral")?.addEventListener("change", (e) => {
+      updateConfig({ ephemeral_webview: e.target.checked });
+    });
+    modal.querySelector("#pref-clear-history")?.addEventListener("click", () => {
+      const disablePersist = !!modal.querySelector("#pref-clear-disable-persist")?.checked;
+      postIpc("clear_reading_history", { disable_persistence: disablePersist });
     });
     modal.querySelector("#pref-open-safe-files")?.addEventListener("change", (e) => {
       updateConfig({ open_safe_local_files: e.target.checked });
@@ -4705,7 +6353,7 @@
     closeContextMenu();
     hideLinkPreview();
 
-    const ver = escapeHtml(state.app_version || "0.1.0");
+    const ver = escapeHtml(state.app_version || "0.4.0");
     modal.innerHTML = `
       <div class="about-card">
         <div class="about-header">
@@ -4715,7 +6363,7 @@
           </div>
           <button class="tb-btn" id="about-close" type="button" title="Close (Esc)" aria-label="Close about dialog">✕</button>
         </div>
-        <p class="about-desc">Fast, lightweight, offline Markdown viewer with GitHub Flavored Markdown, KaTeX math, Mermaid diagrams, and native printing.</p>
+        <p class="about-desc">Fast, lightweight, offline Markdown viewer and editor with GitHub Flavored Markdown, live split preview, KaTeX math, Mermaid diagrams, and native printing.</p>
         <div class="about-actions">
           <button class="about-btn about-btn-primary" id="btn-check-updates" type="button">Check for Updates…</button>
           <button class="about-btn" id="btn-about-repo" type="button">GitHub Repository</button>
@@ -5001,6 +6649,90 @@
             fn: () => toggleFilesSidebar(),
           },
           {
+            title: "Search in Workspace…",
+            sub: "Ctrl+Shift+F",
+            restoreFocus: false,
+            fn: () => openWorkspaceSearch(),
+          },
+          {
+            title: zenMode ? "Exit Focus / Zen Mode" : "Enter Focus / Zen Mode",
+            sub: "Ctrl+Alt+Z",
+            restoreFocus: true,
+            fn: () => toggleZenMode(),
+          },
+          {
+            title: state.config.show_metrics ? "Hide Performance Metrics" : "Show Performance Metrics",
+            sub: "RAM · Render · Size",
+            restoreFocus: true,
+            fn: () => updateConfig({ show_metrics: !state.config.show_metrics }),
+          },
+          {
+            title: "Status Bar Path: Filename",
+            sub: (state.config.status_bar_path || "filename") === "filename" ? "Active" : "Status bar",
+            restoreFocus: true,
+            fn: () => updateConfig({ status_bar_path: "filename" }),
+          },
+          {
+            title: "Status Bar Path: Full Path",
+            sub: state.config.status_bar_path === "full_path" ? "Active" : "Status bar",
+            restoreFocus: true,
+            fn: () => updateConfig({ status_bar_path: "full_path" }),
+          },
+          {
+            title: "Status Bar Path: Hidden",
+            sub: state.config.status_bar_path === "hidden" ? "Active" : "Status bar",
+            restoreFocus: true,
+            fn: () => updateConfig({ status_bar_path: "hidden" }),
+          },
+          {
+            title: state.config.typewriter_scroll ? "Disable Typewriter Scrolling" : "Enable Typewriter Scrolling",
+            sub: "Editor",
+            restoreFocus: true,
+            fn: () => {
+              updateConfig({ typewriter_scroll: !state.config.typewriter_scroll });
+              updateEditorStatus();
+            },
+          },
+          {
+            title: "View Unsaved Changes Diff…",
+            sub: state.dirty ? "Modified" : "Clean",
+            restoreFocus: false,
+            fn: () => requestDiffModal("unsaved"),
+          },
+          {
+            title: "Insert Markdown Table",
+            sub: "Editor",
+            restoreFocus: false,
+            fn: () => {
+              if (viewMode === "read") setViewMode("split", { skipFocus: true });
+              insertEditorTable();
+            },
+          },
+          {
+            title: "Format Markdown Table at Cursor",
+            sub: "Alt+Shift+F",
+            restoreFocus: false,
+            fn: () => {
+              if (viewMode === "read") setViewMode("split", { skipFocus: true });
+              formatMarkdownTableAtCursor();
+            },
+          },
+          {
+            title: "Insert GitHub Alert ([!NOTE])",
+            sub: "Editor",
+            restoreFocus: false,
+            fn: () => {
+              if (viewMode === "read") setViewMode("split", { skipFocus: true });
+              insertEditorAlert("NOTE");
+            },
+          },
+          {
+            title: "Copy as Rich Text (HTML)",
+            sub: "Clipboard",
+            restoreFocus: true,
+            fn: () => copyAsRichText(),
+          },
+          {
             title: sourceMode ? "View Rendered Document" : "View Source",
             sub: "Ctrl+U",
             restoreFocus: true,
@@ -5023,6 +6755,12 @@
             sub: "HTML file",
             restoreFocus: true,
             fn: () => postIpc("export_html", editorPayloadFields()),
+          },
+          {
+            title: "Export Portable HTML (Inline Images)…",
+            sub: "Self-contained HTML",
+            restoreFocus: true,
+            fn: () => postIpc("export_portable_html", editorPayloadFields()),
           },
           {
             title: "Print / Save as PDF…",
@@ -5292,6 +7030,16 @@
       const key = e.key.toLowerCase();
 
       if (e.key === "Escape") {
+        const copyNotice = document.getElementById("copy-notice-modal");
+        if (copyNotice && !copyNotice.classList.contains("hidden")) {
+          closeCopyNoticeModal();
+          return;
+        }
+        const diffModal = document.getElementById("diff-modal");
+        if (diffModal && !diffModal.classList.contains("hidden")) {
+          closeDiffModal();
+          return;
+        }
         const palette = document.getElementById("palette-modal");
         if (palette && !palette.classList.contains("hidden")) {
           closeCommandPalette(true);
@@ -5329,6 +7077,10 @@
         const findBar = document.getElementById("find-bar");
         if (findBar && !findBar.classList.contains("hidden")) {
           closeFindBar(true);
+          return;
+        }
+        if (zenMode) {
+          setZenMode(false);
           return;
         }
       }
@@ -5418,12 +7170,27 @@
       }
       if (ctrl && !e.shiftKey && key === "k") {
         e.preventDefault();
+        const diffModal = document.getElementById("diff-modal");
+        if (diffModal && !diffModal.classList.contains("hidden")) {
+          closeDiffModal();
+          return;
+        }
         const palette = document.getElementById("palette-modal");
         if (palette && !palette.classList.contains("hidden")) {
           closeCommandPalette(true);
         } else {
           openCommandPalette();
         }
+        return;
+      }
+      if (ctrl && e.shiftKey && key === "f" && !state.is_empty) {
+        e.preventDefault();
+        openWorkspaceSearch();
+        return;
+      }
+      if (e.ctrlKey && e.altKey && !e.shiftKey && key === "z" && !state.is_empty) {
+        e.preventDefault();
+        toggleZenMode();
         return;
       }
       if (ctrl && e.shiftKey && key === "o") {
@@ -5578,31 +7345,72 @@
     state.frontmatter = payload.frontmatter || [];
     state.has_math = !!payload.has_math;
     state.has_mermaid = !!payload.has_mermaid;
+    if (typeof payload.remote_image_count === "number") {
+      state.remote_image_count = payload.remote_image_count;
+    }
     if (typeof payload.word_count === "number") {
       state.word_count = payload.word_count;
     }
     if (typeof payload.reading_minutes === "number") {
       state.reading_minutes = payload.reading_minutes;
     }
+    if (typeof payload.file_bytes === "number") {
+      state.file_bytes = payload.file_bytes;
+    }
+    if (typeof payload.render_time_us === "number") {
+      state.render_time_us = payload.render_time_us;
+    }
 
+    const htmlBody = payload.html_body || "";
+    if (htmlBody.includes('class="sy-')) {
+      ensureSyntaxCssLoaded();
+    }
     const docContent = document.getElementById("doc-content");
+    let focusedTaskLine = null;
+    if (
+      docContent &&
+      document.activeElement instanceof HTMLElement &&
+      docContent.contains(document.activeElement) &&
+      document.activeElement.matches("input.task-list-item-checkbox[data-task-line]")
+    ) {
+      focusedTaskLine = document.activeElement.getAttribute("data-task-line");
+    }
     if (docContent) {
       if (viewMode === "split") lockScrollSync("editor");
-      docContent.innerHTML = payload.html_body || "";
+      docContent.innerHTML = htmlBody;
     }
     invalidateSourceposCache();
     renderFrontmatter();
+    const nextTocSig = JSON.stringify(state.toc || []);
     const sidebar = document.getElementById("toc-sidebar");
     const editingWsFilter =
       document.activeElement instanceof HTMLElement &&
       document.activeElement.id === "ws-filter";
-    if (!editingWsFilter && sidebar && (state.config.sidebar_tab || "outline") === "outline") {
+    if (
+      nextTocSig !== lastTocSignature &&
+      !editingWsFilter &&
+      sidebar &&
+      (state.config.sidebar_tab || "outline") === "outline"
+    ) {
+      lastTocSignature = nextTocSig;
       renderToc();
+    } else if (nextTocSig !== lastTocSignature) {
+      lastTocSignature = nextTocSig;
     }
     renderDocStats();
     enhanceHeadingAnchors();
     enhanceCodeBlocks();
+    enhanceTaskCheckboxes();
+    if (focusedTaskLine && docContent) {
+      const nextCb = docContent.querySelector(
+        `input.task-list-item-checkbox[data-task-line="${focusedTaskLine}"]`
+      );
+      if (nextCb instanceof HTMLElement) {
+        nextCb.focus({ preventScroll: true });
+      }
+    }
     markZoomableMedia();
+    renderRemoteImagesBanner();
 
     if (state.has_math) {
       if (window.katex) {
@@ -5712,10 +7520,10 @@
         postIpc("set_dirty", { tab_id: activeTabId(), dirty: true });
         announce(`Saved earlier snapshot of ${state.file_name}; newer edits remain unsaved`);
       }
+      backlinksList = null;
       renderConflictBanner();
-      renderDocStats();
+      renderStatusBar();
       updateDocumentTitle();
-      updateEditorStatus();
     }
     renderTabBar();
     renderToolbar();
@@ -5747,6 +7555,7 @@
       previewDebounceTimer = 0;
     }
     state.raw_markdown = payload.raw_markdown;
+    rawMarkdownLoaded = true;
     const nextLf = normalizeLf(payload.raw_markdown || "");
     if (editorInitialized) {
       savedBaselineLf = nextLf;
@@ -5829,6 +7638,145 @@
     }
   };
 
+  window.__caelmarkRawMarkdown = (payload) => {
+    if (!payload) return;
+    if (payload.tab_id !== activeTabId() || payload.seq !== rawMarkdownReqSeq) return;
+    if (typeof payload.raw_markdown === "string") {
+      state.raw_markdown = payload.raw_markdown;
+      rawMarkdownLoaded = true;
+    }
+    if (typeof payload.saved_baseline_lf === "string") {
+      savedBaselineLf = normalizeLf(payload.saved_baseline_lf);
+    }
+    if (typeof payload.dirty === "boolean") {
+      state.dirty = payload.dirty;
+    }
+    const cbs = rawMarkdownCallbacks.splice(0, rawMarkdownCallbacks.length);
+    for (const fn of cbs) {
+      try {
+        fn();
+      } catch (_) {}
+    }
+  };
+
+  window.__caelmarkHistoryCleared = (payload) => {
+    state.config.recent_files = [];
+    if (payload && typeof payload.restore_session === "boolean") {
+      state.config.restore_session = payload.restore_session;
+    }
+    if (payload && typeof payload.remember_scroll_position === "boolean") {
+      state.config.remember_scroll_position = payload.remember_scroll_position;
+    }
+    state.can_back = false;
+    state.can_forward = false;
+    renderToolbar();
+    if (state.is_empty) {
+      renderEmptyState();
+    }
+    if (activePopover && activePopover.kind === "menu_file") {
+      openPopover("menu_file", activePopover.anchorId);
+    }
+    const prefs = document.getElementById("prefs-modal");
+    if (prefs && !prefs.classList.contains("hidden")) {
+      renderPrefsModal();
+    }
+    if (payload && payload.message) {
+      showToast(payload.message);
+    }
+  };
+
+  window.__caelmarkJumpToLine = (lineNum, findQuery) => {
+    jumpToLine(lineNum, findQuery || "");
+  };
+
+  window.__caelmarkTaskToggled = (payload) => {
+    if (!payload) return;
+    if (typeof payload.raw_markdown === "string") {
+      state.raw_markdown = payload.raw_markdown;
+      rawMarkdownLoaded = true;
+    }
+    if (typeof payload.saved_baseline_lf === "string") {
+      savedBaselineLf = normalizeLf(payload.saved_baseline_lf);
+    }
+    if (typeof payload.dirty === "boolean") {
+      state.dirty = payload.dirty;
+    }
+    if (editorInitialized && editorTextarea && typeof payload.raw_markdown === "string") {
+      const nextLf = normalizeLf(payload.raw_markdown);
+      if (editorTextarea.value !== nextLf) {
+        editorTextarea.value = nextLf;
+        updateEditorGutterFast();
+        updateEditorStatus();
+      }
+    }
+    patchPreviewDom(payload, true);
+    updateDocumentTitle();
+    renderToolbar();
+    renderTabBar();
+    if (sourceMode) renderSourceView();
+  };
+
+  window.__caelmarkInsertImage = (relPath) => {
+    if (!relPath || !editorTextarea) return;
+    const alt = "image";
+    const md = `![${alt}](${relPath})`;
+    const start = editorTextarea.selectionStart;
+    const end = editorTextarea.selectionEnd;
+    replaceEditorRange(start, end, md, start + 2, start + 2 + alt.length);
+    showToast(`Saved image to ${relPath}`);
+  };
+
+  window.__caelmarkInsertImages = (relPaths, skipped = 0) => {
+    if (!Array.isArray(relPaths) || relPaths.length === 0 || !editorTextarea) return;
+    if (relPaths.length === 1 && !skipped) {
+      window.__caelmarkInsertImage(relPaths[0]);
+      return;
+    }
+    const md = relPaths.map((p) => `![image](${p})`).join("\n");
+    const start = editorTextarea.selectionStart;
+    const end = editorTextarea.selectionEnd;
+    replaceEditorRange(start, end, md, start + md.length, start + md.length);
+    const note = skipped > 0 ? ` (${skipped} skipped)` : "";
+    showToast(`Inserted ${relPaths.length} ${relPaths.length === 1 ? "image" : "images"}${note}`);
+  };
+
+  window.__caelmarkDiffResult = (payload) => {
+    openDiffModal(payload);
+  };
+
+  window.__caelmarkWorkspaceSearch = (payload) => {
+    if (!payload || payload.seq !== wsSearchSeq) return;
+    wsSearchLoading = false;
+    wsSearchResult = payload.result || null;
+    const box = document.getElementById("ws-search-results");
+    if (box) renderWorkspaceSearchResults(box);
+    if (wsSearchResult) {
+      const n = safeInt(wsSearchResult.total_matches, 0);
+      const files = Array.isArray(wsSearchResult.files) ? wsSearchResult.files.length : 0;
+      announce(
+        n === 0
+          ? `No matches found for ${wsSearchResult.query || ""}`
+          : `${n}${wsSearchResult.truncated ? " plus" : ""} ${n === 1 ? "match" : "matches"} in ${files} ${files === 1 ? "file" : "files"}`
+      );
+    }
+  };
+
+  window.__caelmarkBacklinks = (hits) => {
+    backlinksLoading = false;
+    backlinksList = Array.isArray(hits) ? hits : [];
+    const wrap = document.getElementById("backlinks-section");
+    if (wrap) renderBacklinksContent(wrap);
+  };
+
+  window.__caelmarkMetrics = (metrics) => {
+    latestMemMetrics = metrics || null;
+    updateStatusBarMetrics();
+  };
+
+  window.__caelmarkToast = (message) => {
+    showToast(message);
+  };
+
   window.__caelmarkWorkspaceTree = (tree) => {
     workspaceTree = tree;
     workspaceLoaded = true;
@@ -5886,6 +7834,7 @@
     if (!Array.isArray(tabs)) return;
     state.tabs = tabs;
     renderTabBar();
+    updateStatusBarMetrics();
   };
 
   window.__caelmarkClearLinkCache = () => {
@@ -5940,6 +7889,9 @@
   applyConfigStyles();
   renderToolbar();
   renderTabBar();
+  renderStatusBar();
+  syncMetricsPolling();
+  document.addEventListener("visibilitychange", () => syncMetricsPolling());
   wireShortcuts();
   wireContextMenu();
   wireSidebarResizer();
@@ -5961,12 +7913,14 @@
     initFindBar();
     enhanceHeadingAnchors();
     enhanceCodeBlocks();
+    enhanceTaskCheckboxes();
     markZoomableMedia();
     wireDocumentLinks();
     wireTocScrollSpy();
     if (state.has_math) renderMath();
     if (state.has_mermaid) renderMermaid();
     if (state.external_conflict) renderConflictBanner();
+    renderRemoteImagesBanner();
     if (viewMode !== "read") {
       setViewMode(viewMode, { force: true, skipIpc: true, silent: true, skipFocus: false });
     }
@@ -5999,14 +7953,21 @@
     } catch (_) {}
 
     if (!restoredReload) {
-      if (window.location.hash) {
-        const targetId = window.location.hash.slice(1);
-        requestAnimationFrame(() => {
-          scrollToAnchor(targetId, false);
-        });
-      } else {
-        try {
-          const scrollParam = new URLSearchParams(window.location.search).get("scroll");
+      try {
+        const bootParams = new URLSearchParams(window.location.search);
+        const lineParam = safeInt(bootParams.get("line"), 0);
+        const qParam = bootParams.get("q") || "";
+        if (lineParam > 0 || qParam) {
+          requestAnimationFrame(() => {
+            jumpToLine(lineParam, qParam);
+          });
+        } else if (window.location.hash) {
+          const targetId = window.location.hash.slice(1);
+          requestAnimationFrame(() => {
+            scrollToAnchor(targetId, false);
+          });
+        } else {
+          const scrollParam = bootParams.get("scroll");
           if (scrollParam !== null) {
             const y = Number(scrollParam);
             const pane = document.getElementById("reader-pane");
@@ -6016,8 +7977,8 @@
               });
             }
           }
-        } catch (_) {}
-      }
+        }
+      } catch (_) {}
     }
   }
 

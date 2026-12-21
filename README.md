@@ -1,6 +1,6 @@
 # CaelMark
 
-**A fast, single-binary offline Markdown viewer for Windows and Linux written in Rust.**
+**A fast, single-binary offline Markdown viewer and editor for Windows and Linux written in Rust.**
 
 Open `.md`, `.markdown`, `.mdown`, and `.mkd` files directly from your file manager with full offline CommonMark/GFM fidelity, syntax highlighting, LaTeX math, Mermaid diagrams, View Source, and clean print-to-PDF output—in a single **~7 MB** portable binary with zero Electron or Node.js runtime overhead.
 
@@ -63,7 +63,7 @@ Opening untrusted READMEs and downloaded `.md` files should be safe by default:
    caelmark.exe path\to\README.md
    caelmark.exe path\to\folder
    ```
-3. To register `.md` / `.markdown` / `.mdown` / `.mkd` per-user (no admin required), either toggle **Default Markdown Viewer** under **File → Preferences… → Windows** (or on the start screen), or run:
+3. To register `.md` / `.markdown` / `.mdown` / `.mkd` per-user (no admin required), either toggle **Default Markdown App** under **File → Preferences… → Windows** (or on the start screen), or run:
    ```powershell
    caelmark.exe --register
    caelmark.exe --unregister
@@ -83,7 +83,7 @@ Download packages or portable archives for `x64` (`amd64` / `x86_64`) or `arm64`
 - **Portable Archive (`.tar.gz`):**
   1. Ensure WebKitGTK 4.1, GTK 3, and Fontconfig are installed (e.g., on Debian/Ubuntu: `sudo apt install libgtk-3-0 libwebkit2gtk-4.1-0 fontconfig`).
   2. Extract `caelmark-linux-x64.tar.gz` (or `caelmark-linux-arm64.tar.gz`) and place `caelmark` on your `PATH` (e.g., `~/.local/bin/caelmark`).
-  3. To register per-user Markdown MIME types (`~/.local/share/applications/caelmark.desktop`), toggle **Default Markdown Viewer** under **File → Preferences… → Desktop**, or run:
+  3. To register per-user Markdown MIME types (`~/.local/share/applications/caelmark.desktop`), toggle **Default Markdown App** under **File → Preferences… → Desktop**, or run:
      ```bash
      caelmark --register
      caelmark --unregister

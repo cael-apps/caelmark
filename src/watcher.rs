@@ -64,9 +64,13 @@ impl FileWatcher {
                     return;
                 };
                 event.paths.iter().any(|p| {
-                    p.file_name()
-                        .and_then(|n| n.to_str())
-                        .is_some_and(|n| n.to_ascii_lowercase() == t.file_name_lower)
+                    p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                        if cfg!(target_os = "windows") {
+                            n.eq_ignore_ascii_case(&t.file_name_lower)
+                        } else {
+                            n == t.file_name_lower
+                        }
+                    })
                 })
             };
             if matches_target {
@@ -89,11 +93,12 @@ impl FileWatcher {
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new("."))
             .to_path_buf();
-        let file_name_lower = abs
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or_default()
-            .to_ascii_lowercase();
+        let raw_name = abs.file_name().and_then(|s| s.to_str()).unwrap_or_default();
+        let file_name_lower = if cfg!(target_os = "windows") {
+            raw_name.to_ascii_lowercase()
+        } else {
+            raw_name.to_string()
+        };
 
         if let Some(prev_dir) = self.watched_dir.take() {
             if prev_dir != parent {

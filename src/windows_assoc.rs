@@ -514,7 +514,7 @@ fn format_desktop_entry(exe_path: &Path) -> String {
         "[Desktop Entry]\n\
          Type=Application\n\
          Name=CaelMark\n\
-         Comment=Fast, single-binary offline Markdown viewer\n\
+         Comment=Fast, single-binary offline Markdown viewer and editor\n\
          Exec=\"{escaped}\" %f\n\
          Terminal=false\n\
          Categories=Utility;TextEditor;Viewer;\n\

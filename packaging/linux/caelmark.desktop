@@ -1,8 +1,8 @@
 [Desktop Entry]
 Type=Application
 Name=CaelMark
-GenericName=Markdown Viewer
-Comment=Fast, single-binary offline Markdown viewer
+GenericName=Markdown Viewer & Editor
+Comment=Fast, single-binary offline Markdown viewer and editor
 Exec=/usr/bin/caelmark %f
 Icon=caelmark
 Terminal=false

@@ -22,10 +22,10 @@ html[data-theme="light"] {
   --find-active-bg: #d08770;
   --find-active-fg: #2e3440;
   --alert-note: #3b608c;
-  --alert-tip: #558859;
+  --alert-tip: #467049;
   --alert-important: #8f6c9a;
-  --alert-warning: #b07c2e;
-  --alert-caution: #bf616a;
+  --alert-warning: #885f23;
+  --alert-caution: #9c4f56;
   --scrollbar-track: #e5e9f0;
   --scrollbar-thumb: #b8c4d8;
   --scrollbar-thumb-hover: #8fa1bf;
@@ -56,7 +56,7 @@ html[data-theme="dark"] {
   --alert-tip: #a3be8c;
   --alert-important: #b48ead;
   --alert-warning: #ebcb8b;
-  --alert-caution: #bf616a;
+  --alert-caution: #daa3a8;
   --scrollbar-track: #272c36;
   --scrollbar-thumb: #434c5e;
   --scrollbar-thumb-hover: #5c6880;

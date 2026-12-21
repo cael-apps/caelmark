@@ -379,7 +379,14 @@ fn check_existing_target_safety(final_target: &Path, canon_parent: &Path) -> io:
                     "Save target exists and is not a regular file.",
                 ));
             }
-            let canon_target = util::strip_verbatim(&std::fs::canonicalize(final_target)?);
+            let raw_canon_target = std::fs::canonicalize(final_target)?;
+            if is_unc_path_str(&raw_canon_target.to_string_lossy()) {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "Save target resolves to a blocked UNC or device path.",
+                ));
+            }
+            let canon_target = util::strip_verbatim(&raw_canon_target);
             if is_unc_path_str(&canon_target.to_string_lossy()) {
                 return Err(io::Error::new(
                     io::ErrorKind::PermissionDenied,
@@ -476,7 +483,14 @@ pub fn verify_save_target(target: &Path, expected_parent: Option<&Path>) -> io::
         ));
     }
 
-    let canon_parent = util::strip_verbatim(&std::fs::canonicalize(parent)?);
+    let raw_canon_parent = std::fs::canonicalize(parent)?;
+    if is_unc_path_str(&raw_canon_parent.to_string_lossy()) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "Parent directory resolves to a blocked UNC or device path.",
+        ));
+    }
+    let canon_parent = util::strip_verbatim(&raw_canon_parent);
     if is_unc_path_str(&canon_parent.to_string_lossy()) {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
@@ -646,6 +660,153 @@ pub fn atomic_write_markdown(
     let fp = compute_fingerprint(&encoded);
     let written = atomic_write_file(target, expected_parent, &encoded, MAX_MARKDOWN_FILE_BYTES)?;
     Ok((written, fp))
+}
+
+const MAX_PASTED_IMAGE_BYTES: u64 = 15 * 1024 * 1024;
+
+fn detect_validated_image_ext(mime: &str, bytes: &[u8]) -> Option<&'static str> {
+    if bytes.len() < 8 {
+        return None;
+    }
+    let m = mime.trim().to_ascii_lowercase();
+    if (m == "image/png" || m.is_empty()) && bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Some("png");
+    }
+    if (m == "image/jpeg" || m == "image/jpg" || m.is_empty())
+        && bytes.starts_with(&[0xFF, 0xD8, 0xFF])
+    {
+        return Some("jpg");
+    }
+    if (m == "image/gif" || m.is_empty())
+        && (bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a"))
+    {
+        return Some("gif");
+    }
+    if (m == "image/webp" || m.is_empty())
+        && bytes.len() >= 12
+        && &bytes[0..4] == b"RIFF"
+        && &bytes[8..12] == b"WEBP"
+    {
+        return Some("webp");
+    }
+    None
+}
+
+/// Sanitizes a single-segment relative assets subfolder name (alphanumeric, `-`, `_`, `.`,
+/// max 48 chars, rejecting path separators, `..`, and Windows reserved device names).
+pub fn sanitize_assets_folder(raw: &str) -> String {
+    let raw_trimmed = raw.trim();
+    if raw_trimmed.is_empty()
+        || raw_trimmed.contains('/')
+        || raw_trimmed.contains('\\')
+        || raw_trimmed.contains("..")
+    {
+        return "assets".to_string();
+    }
+    let clean: String = raw_trimmed
+        .chars()
+        .filter(|&c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        .collect();
+    let trimmed = clean.trim_matches('.');
+    if trimmed.is_empty() || trimmed.contains("..") || is_windows_reserved_name(trimmed) {
+        "assets".to_string()
+    } else {
+        trimmed.chars().take(48).collect()
+    }
+}
+
+/// Saves a pasted or dropped image safely into `<doc_dir>/<assets_subdir>/` using
+/// magic-byte verification and atomic writes, returning the relative Markdown path.
+pub fn save_pasted_image(
+    doc_path: &Path,
+    assets_subdir: &str,
+    mime: &str,
+    bytes: &[u8],
+) -> io::Result<String> {
+    if bytes.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Empty image data.",
+        ));
+    }
+    if bytes.len() as u64 > MAX_PASTED_IMAGE_BYTES {
+        return Err(size_limit_error(MAX_PASTED_IMAGE_BYTES));
+    }
+    let ext = detect_validated_image_ext(mime, bytes).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Unsupported or invalid image format (expected PNG, JPEG, GIF, or WebP).",
+        )
+    })?;
+
+    let clean_doc = util::canonical_local_path(doc_path).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "Cannot save images for a blocked UNC or device document path.",
+        )
+    })?;
+    let doc_dir = clean_doc.parent().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Document has no parent directory.",
+        )
+    })?;
+
+    let folder = sanitize_assets_folder(assets_subdir);
+    let assets_dir = doc_dir.join(&folder);
+    match std::fs::symlink_metadata(&assets_dir) {
+        Ok(meta) => {
+            if is_reparse_or_symlink(&meta) || !meta.file_type().is_dir() {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "Assets folder exists as a symlink or non-directory.",
+                ));
+            }
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            std::fs::create_dir(&assets_dir)?;
+        }
+        Err(e) => return Err(e),
+    }
+
+    // Re-verify assets_dir after creation/lookup to eliminate symlink-swap TOCTOU.
+    let recheck_meta = std::fs::symlink_metadata(&assets_dir)?;
+    if is_reparse_or_symlink(&recheck_meta) || !recheck_meta.file_type().is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "Assets folder changed into a symlink or non-directory.",
+        ));
+    }
+
+    let canon_assets = util::canonical_local_path(&assets_dir).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "Assets directory resolves to a blocked path.",
+        )
+    })?;
+    let canon_doc_dir =
+        util::canonical_local_path(doc_dir).unwrap_or_else(|_| doc_dir.to_path_buf());
+    if !canon_assets
+        .parent()
+        .is_some_and(|p| util::paths_equal(p, &canon_doc_dir))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "Assets directory resolves outside the document parent directory.",
+        ));
+    }
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let mut rnd = [0u8; 4];
+    getrandom::fill(&mut rnd).map_err(|e| io::Error::other(e.to_string()))?;
+    let rand_hex = u32::from_le_bytes(rnd);
+    let file_name = format!("image-{ts}-{rand_hex:08x}.{ext}");
+    let target = canon_assets.join(&file_name);
+
+    atomic_write_file(&target, Some(&canon_assets), bytes, MAX_PASTED_IMAGE_BYTES)?;
+    Ok(format!("{folder}/{file_name}"))
 }
 
 #[cfg(test)]
@@ -883,6 +1044,26 @@ mod tests {
         let c = compute_fingerprint(b"# Hello world");
         assert_eq!(a, c);
         assert_ne!(a, b);
+    }
+
+    #[test]
+    fn test_save_pasted_image_validates_magic_bytes_and_writes_atomically() {
+        let dir = TempDir::new().unwrap();
+        let doc = dir.path().join("notes.md");
+        std::fs::write(&doc, "# Notes").unwrap();
+
+        let png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR";
+        let rel = save_pasted_image(&doc, "assets", "image/png", png).unwrap();
+        assert!(rel.starts_with("assets/image-"));
+        assert!(rel.ends_with(".png"));
+        let saved_bytes = std::fs::read(dir.path().join(&rel)).unwrap();
+        assert_eq!(saved_bytes, png);
+
+        // Spoofed non-image payload must be rejected.
+        assert!(save_pasted_image(&doc, "assets", "image/png", b"not a png at all").is_err());
+        // Path traversal folder name falls back safely to `assets`.
+        let safe_rel = save_pasted_image(&doc, "../../evil", "image/png", png).unwrap();
+        assert!(safe_rel.starts_with("assets/image-"));
     }
 
     #[cfg(unix)]

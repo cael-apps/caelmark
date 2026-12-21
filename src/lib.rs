@@ -1,8 +1,11 @@
 pub mod assets;
 pub mod config;
+pub mod diff;
 pub mod fonts;
 pub mod markdown;
+pub mod metrics;
 pub mod protocol;
+pub mod search;
 pub mod single_instance;
 pub mod storage;
 pub mod template;

@@ -1,10 +1,11 @@
 use crate::protocol::is_unc_path_str;
 use comrak::adapters::{SyntaxHighlightMeta, SyntaxHighlighterAdapter};
-use comrak::nodes::{AstNode, NodeValue};
+use comrak::nodes::{Ast, AstNode, NodeLink, NodeValue};
 use comrak::options::Plugins;
 use comrak::{parse_document, Anchorizer, Arena, Options};
 use percent_encoding::{percent_decode_str, utf8_percent_encode, AsciiSet, CONTROLS};
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::io::Read;
@@ -32,6 +33,14 @@ const MDFILE_PATH_ENCODE_SET: &AsciiSet = &CONTROLS
     .add(b'^')
     .add(b'|');
 
+const WIKILINK_ENCODE_SET: &AsciiSet = &MDFILE_PATH_ENCODE_SET
+    .add(b'(')
+    .add(b')')
+    .add(b'[')
+    .add(b']')
+    .add(b'\'')
+    .add(b'&');
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct FrontmatterEntry {
     pub key: String,
@@ -53,8 +62,16 @@ pub struct RenderedDocument {
     pub toc: Vec<TocEntry>,
     pub has_math: bool,
     pub has_mermaid: bool,
+    pub remote_image_count: usize,
     pub word_count: usize,
     pub reading_minutes: u32,
+    pub render_time_us: u64,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RenderOptions {
+    pub sourcepos: bool,
+    pub enable_wikilinks: bool,
 }
 
 pub fn read_markdown_file(path: &Path) -> std::io::Result<String> {
@@ -348,7 +365,7 @@ fn rewrite_img_src(raw_src: &str) -> Option<String> {
         .decode_utf8()
         .map(Cow::into_owned)
         .unwrap_or_else(|_| trimmed.to_string());
-    if is_unc_path_str(&decoded) || decoded.starts_with('\\') {
+    if is_unc_path_str(&decoded) || decoded.starts_with('\\') || decoded.contains(':') {
         return None;
     }
     let slash_norm = decoded.replace('\\', "/");
@@ -472,7 +489,12 @@ fn is_valid_sourcepos(value: &str) -> bool {
     }
 }
 
-fn sanitize_html(raw_html: &str) -> String {
+fn sanitize_html(raw_html: &str, task_nonce: Option<&str>) -> (String, usize) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    let remote_images = Arc::new(AtomicUsize::new(0));
+    let remote_images_cb = Arc::clone(&remote_images);
+    let task_prefix = task_nonce.map(|n| format!("{n}:"));
     let mut builder = ammonia::Builder::default();
 
     let extra_tags = [
@@ -524,7 +546,6 @@ fn sanitize_html(raw_html: &str) -> String {
         "radialGradient",
         "stop",
         "clipPath",
-        "title",
         "desc",
     ];
     builder.add_tags(extra_tags);
@@ -563,6 +584,9 @@ fn sanitize_html(raw_html: &str) -> String {
     );
     builder.add_tag_attributes("source", ["srcset", "media", "type"]);
     builder.add_tag_attributes("input", ["type", "disabled", "checked"]);
+    if task_prefix.is_some() {
+        builder.add_tag_attributes("span", ["data-cm-task"]);
+    }
     builder.add_tag_attributes(
         "svg",
         [
@@ -653,42 +677,130 @@ fn sanitize_html(raw_html: &str) -> String {
     builder.url_relative(ammonia::UrlRelative::PassThrough);
     builder.link_rel(Some("noopener noreferrer"));
 
-    builder.attribute_filter(|element, attribute, value| match (element, attribute) {
-        ("img", "src") => rewrite_img_src(value).map(Cow::Owned),
-        ("source", "srcset") => rewrite_srcset(value).map(Cow::Owned),
-        ("input", "type") => {
-            if value.eq_ignore_ascii_case("checkbox") {
-                Some(Cow::Borrowed("checkbox"))
-            } else {
+    builder.attribute_filter(
+        move |element, attribute, value| match (element, attribute) {
+            ("img", "src") => {
+                let rewritten = rewrite_img_src(value);
+                if let Some(ref url) = rewritten {
+                    if url.to_ascii_lowercase().starts_with("https://") {
+                        remote_images_cb.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+                rewritten.map(Cow::Owned)
+            }
+            ("source", "srcset") => {
+                let rewritten = rewrite_srcset(value);
+                if let Some(ref val) = rewritten {
+                    let count = val
+                        .split(',')
+                        .filter(|part| part.trim().to_ascii_lowercase().starts_with("https://"))
+                        .count();
+                    if count > 0 {
+                        remote_images_cb.fetch_add(count, Ordering::Relaxed);
+                    }
+                }
+                rewritten.map(Cow::Owned)
+            }
+            ("input", "type") => {
+                if value.eq_ignore_ascii_case("checkbox") {
+                    Some(Cow::Borrowed("checkbox"))
+                } else {
+                    None
+                }
+            }
+            ("input", "disabled") => Some(Cow::Borrowed("")),
+            ("span", "data-cm-task") => {
+                if let Some(ref prefix) = task_prefix {
+                    if let Some(rest) = value.strip_prefix(prefix.as_str()) {
+                        if !rest.is_empty()
+                            && rest.len() <= 8
+                            && rest.bytes().all(|b| b.is_ascii_digit())
+                        {
+                            return Some(Cow::Borrowed(value));
+                        }
+                    }
+                }
                 None
             }
-        }
-        ("input", "disabled") => Some(Cow::Borrowed("")),
-        (_, "data-sourcepos") => is_valid_sourcepos(value).then_some(Cow::Borrowed(value)),
-        (_, "href") => {
-            if is_unc_path_str(value) {
-                None
-            } else {
-                Some(Cow::Borrowed(value))
+            (_, "data-sourcepos") => is_valid_sourcepos(value).then_some(Cow::Borrowed(value)),
+            (_, "class") => filter_allowed_classes(value).map(Cow::Owned),
+            (_, "href") => {
+                if is_unc_path_str(value) {
+                    None
+                } else {
+                    Some(Cow::Borrowed(value))
+                }
             }
-        }
-        (_, "id") => {
-            let trimmed = value.trim();
-            if trimmed.is_empty() {
-                None
-            } else if trimmed.starts_with("user-content-") {
-                Some(Cow::Borrowed(trimmed))
-            } else {
-                Some(Cow::Owned(format!("user-content-{trimmed}")))
+            (_, "id") => {
+                let trimmed = value.trim();
+                if trimmed.is_empty() {
+                    None
+                } else if trimmed.starts_with("user-content-") {
+                    Some(Cow::Borrowed(trimmed))
+                } else {
+                    Some(Cow::Owned(format!("user-content-{trimmed}")))
+                }
             }
-        }
-        _ => Some(Cow::Borrowed(value)),
-    });
+            _ => Some(Cow::Borrowed(value)),
+        },
+    );
 
-    builder.clean(raw_html).to_string()
+    (
+        builder.clean(raw_html).to_string(),
+        remote_images.load(Ordering::Relaxed),
+    )
+}
+
+fn is_allowed_class_token(tok: &str) -> bool {
+    if tok.is_empty()
+        || !tok
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return false;
+    }
+    matches!(
+        tok,
+        "markdown-alert"
+            | "markdown-alert-title"
+            | "markdown-alert-note"
+            | "markdown-alert-tip"
+            | "markdown-alert-important"
+            | "markdown-alert-warning"
+            | "markdown-alert-caution"
+            | "mermaid"
+            | "task-list-item"
+            | "task-list-item-checkbox"
+            | "footnotes"
+            | "footnote-definition"
+            | "footnote-ref"
+            | "footnote-backref"
+            | "anchor"
+            | "math"
+            | "math-inline"
+            | "math-display"
+            | "alert-icon"
+    ) || tok.starts_with("sy-")
+        || tok.starts_with("language-")
+        || tok.starts_with("footnote-")
+}
+
+fn filter_allowed_classes(value: &str) -> Option<String> {
+    let kept: Vec<&str> = value
+        .split_ascii_whitespace()
+        .filter(|tok| is_allowed_class_token(tok))
+        .collect();
+    if kept.is_empty() {
+        None
+    } else {
+        Some(kept.join(" "))
+    }
 }
 
 fn inject_alert_icons(html: &str) -> String {
+    if !html.contains("markdown-alert") {
+        return html.to_string();
+    }
     const ALERTS: [(&str, &str); 5] = [
         (
             "markdown-alert-note",
@@ -738,11 +850,330 @@ fn inject_alert_icons(html: &str) -> String {
     result
 }
 
+fn encode_wikilink_href(file_part: &str, frag_part: Option<&str>) -> Option<String> {
+    if file_part.is_empty()
+        || is_unc_path_str(file_part)
+        || file_part.contains(':')
+        || file_part.chars().any(|c| c.is_control())
+    {
+        return None;
+    }
+    let normalized_file = file_part.replace('\\', "/");
+    let lower = normalized_file.to_ascii_lowercase();
+    let href_file = if lower.ends_with(".md")
+        || lower.ends_with(".markdown")
+        || lower.ends_with(".mdown")
+        || lower.ends_with(".mkd")
+    {
+        normalized_file
+    } else {
+        format!("{normalized_file}.md")
+    };
+    let encoded_file = href_file
+        .split('/')
+        .map(|seg| utf8_percent_encode(seg, WIKILINK_ENCODE_SET).to_string())
+        .collect::<Vec<_>>()
+        .join("/");
+    let href = match frag_part.filter(|h| !h.is_empty()) {
+        Some(h) => {
+            let slug = h.replace(' ', "-").to_ascii_lowercase();
+            let encoded_frag = utf8_percent_encode(&slug, WIKILINK_ENCODE_SET).to_string();
+            format!("{encoded_file}#{encoded_frag}")
+        }
+        None => encoded_file,
+    };
+    Some(href)
+}
+
+enum WikiSegment<'a> {
+    Text(&'a str),
+    Link { href: String, label: &'a str },
+}
+
+fn split_wikilink_segments(text: &str) -> Option<Vec<WikiSegment<'_>>> {
+    if !text.contains("[[") {
+        return None;
+    }
+    let bytes = text.as_bytes();
+    let mut segments = Vec::new();
+    let mut plain_start = 0usize;
+    let mut i = 0usize;
+    let mut found_any = false;
+
+    while i + 1 < bytes.len() {
+        if bytes[i] == b'[' && bytes[i + 1] == b'[' {
+            let prev_is_bang = i > 0 && bytes[i - 1] == b'!';
+            if !prev_is_bang {
+                if let Some(close_rel) = text[i + 2..].find("]]") {
+                    let inner = &text[i + 2..i + 2 + close_rel];
+                    if !inner.is_empty()
+                        && !inner.contains('[')
+                        && !inner.contains(']')
+                        && !inner.contains('\n')
+                        && !inner.contains('\r')
+                    {
+                        let (raw_target, raw_label) = match inner.split_once('|') {
+                            Some((t, l)) => (t.trim(), Some(l.trim())),
+                            None => (inner.trim(), None),
+                        };
+                        let (file_part, frag_part) = match raw_target.split_once('#') {
+                            Some((f, h)) => (f.trim(), Some(h.trim())),
+                            None => (raw_target, None),
+                        };
+                        if let Some(href) = encode_wikilink_href(file_part, frag_part) {
+                            if i > plain_start {
+                                segments.push(WikiSegment::Text(&text[plain_start..i]));
+                            }
+                            let label = raw_label.filter(|l| !l.is_empty()).unwrap_or(raw_target);
+                            segments.push(WikiSegment::Link { href, label });
+                            found_any = true;
+                            i = i + 2 + close_rel + 2;
+                            plain_start = i;
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+        let ch = text[i..].chars().next().unwrap();
+        i += ch.len_utf8();
+    }
+
+    if !found_any {
+        return None;
+    }
+    if plain_start < text.len() {
+        segments.push(WikiSegment::Text(&text[plain_start..]));
+    }
+    Some(segments)
+}
+
+/// Transforms `[[Target]]`, `[[Target|Label]]`, and `[[Target#Heading]]` inside Comrak
+/// `NodeValue::Text` AST nodes so code blocks (fenced of any length or indented), inline code
+/// spans, YAML frontmatter, HTML blocks, and existing links/images are automatically skipped.
+fn transform_wikilinks_ast<'a>(arena: &'a Arena<'a>, root: &'a AstNode<'a>) {
+    fn collect_text_nodes<'a>(node: &'a AstNode<'a>, out: &mut Vec<&'a AstNode<'a>>) {
+        let data = node.data.borrow();
+        match &data.value {
+            NodeValue::Link(_)
+            | NodeValue::Image(_)
+            | NodeValue::Code(_)
+            | NodeValue::CodeBlock(_)
+            | NodeValue::Math(_)
+            | NodeValue::HtmlBlock(_)
+            | NodeValue::HtmlInline(_)
+            | NodeValue::FrontMatter(_) => return,
+            NodeValue::Text(t) if t.contains("[[") => {
+                out.push(node);
+                return;
+            }
+            _ => {}
+        }
+        drop(data);
+        for child in node.children() {
+            collect_text_nodes(child, out);
+        }
+    }
+
+    let mut targets = Vec::new();
+    collect_text_nodes(root, &mut targets);
+
+    for node in targets {
+        let (literal, start_pos) = {
+            let data = node.data.borrow();
+            match &data.value {
+                NodeValue::Text(t) => (t.to_string(), data.sourcepos.start),
+                _ => continue,
+            }
+        };
+        let Some(segments) = split_wikilink_segments(&literal) else {
+            continue;
+        };
+        for seg in segments {
+            match seg {
+                WikiSegment::Text(chunk) => {
+                    let text_node = arena.alloc(comrak::arena_tree::Node::new(RefCell::new(
+                        Ast::new(NodeValue::Text(chunk.to_string().into()), start_pos),
+                    )));
+                    node.insert_before(text_node);
+                }
+                WikiSegment::Link { href, label } => {
+                    let mut link = NodeLink::default();
+                    link.url = href;
+                    let link_node = arena.alloc(comrak::arena_tree::Node::new(RefCell::new(
+                        Ast::new(NodeValue::Link(Box::new(link)), start_pos),
+                    )));
+                    let label_node = arena.alloc(comrak::arena_tree::Node::new(RefCell::new(
+                        Ast::new(NodeValue::Text(label.to_string().into()), start_pos),
+                    )));
+                    link_node.append(label_node);
+                    node.insert_before(link_node);
+                }
+            }
+        }
+        node.detach();
+    }
+}
+
+fn generate_task_nonce() -> String {
+    let mut raw = [0u8; 16];
+    let _ = getrandom::fill(&mut raw);
+    let mut hex = String::with_capacity(32);
+    for b in raw {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{b:02x}");
+    }
+    hex
+}
+
+fn inject_task_lines(html: &str, task_nonce: Option<&str>) -> String {
+    let Some(nonce) = task_nonce else {
+        return html.to_string();
+    };
+    let marker_prefix = format!("<span data-cm-task=\"{nonce}:");
+    if !html.contains(&marker_prefix) {
+        return html.to_string();
+    }
+    const MARKER_SUFFIX: &str = "\"></span>";
+    let mut out = String::with_capacity(html.len() + 64);
+    let mut cursor = 0usize;
+    while let Some(rel) = html[cursor..].find(&marker_prefix) {
+        let abs = cursor + rel;
+        let line_start = abs + marker_prefix.len();
+        let Some(end_rel) = html[line_start..].find(MARKER_SUFFIX) else {
+            break;
+        };
+        let line_str = &html[line_start..line_start + end_rel];
+        out.push_str(&html[cursor..abs]);
+
+        // Attach `data-task-line` strictly to the immediately preceding Comrak checkbox `<input>`.
+        if !line_str.is_empty() && line_str.bytes().all(|b| b.is_ascii_digit()) {
+            let trimmed_len = out
+                .trim_end_matches(|c: char| c.is_ascii_whitespace())
+                .len();
+            if trimmed_len > 0 && out.as_bytes()[trimmed_len - 1] == b'>' {
+                let search_from = trimmed_len.saturating_sub(180);
+                if let Some(tag_rel) = out[search_from..trimmed_len].rfind("<input ") {
+                    let tag_start = search_from + tag_rel;
+                    let tag_slice = &out[tag_start..trimmed_len];
+                    if tag_slice.contains("type=\"checkbox\"")
+                        && !tag_slice.contains("data-task-line=")
+                    {
+                        let insert_at =
+                            if trimmed_len >= 2 && out.as_bytes()[trimmed_len - 2] == b'/' {
+                                trimmed_len - 2
+                            } else {
+                                trimmed_len - 1
+                            };
+                        let attr = format!(" data-task-line=\"{line_str}\"");
+                        out.insert_str(insert_at, &attr);
+                    }
+                }
+            }
+        }
+
+        cursor = line_start + end_rel + MARKER_SUFFIX.len();
+    }
+    out.push_str(&html[cursor..]);
+    out
+}
+
+/// Toggles a GFM task-list checkbox (`[ ]` ↔ `[x]`) on the given 1-based line number.
+/// Verifies via Comrak AST that the target line is a genuine GFM `TaskItem` (never inside
+/// YAML frontmatter or fenced/indented code blocks), and preserves indentation, list markers,
+/// and original line endings.
+pub fn toggle_task_checkbox_line(raw_markdown: &str, one_based_line: usize) -> Option<String> {
+    if one_based_line == 0 {
+        return None;
+    }
+    let stripped = raw_markdown
+        .strip_prefix('\u{FEFF}')
+        .unwrap_or(raw_markdown);
+    let mut options = Options::default();
+    options.extension.tasklist = true;
+    options.extension.front_matter_delimiter = Some("---".to_string());
+    let arena = Arena::new();
+    let root = parse_document(&arena, stripped, &options);
+    let is_real_task = root.descendants().any(|n| {
+        let d = n.data.borrow();
+        matches!(d.value, NodeValue::TaskItem(_)) && d.sourcepos.start.line == one_based_line
+    });
+    if !is_real_task {
+        return None;
+    }
+
+    let mut out = String::with_capacity(raw_markdown.len());
+    let mut toggled = false;
+    for (idx, line) in raw_markdown.split_inclusive('\n').enumerate() {
+        if idx + 1 != one_based_line {
+            out.push_str(line);
+            continue;
+        }
+        let line_body = if idx == 0 {
+            line.strip_prefix('\u{FEFF}').unwrap_or(line)
+        } else {
+            line
+        };
+        let bom_len = line.len() - line_body.len();
+        let bytes = line_body.as_bytes();
+        let mut pos = 0usize;
+        // Skip leading whitespace and optional blockquote `>` markers.
+        while pos < bytes.len() && matches!(bytes[pos], b' ' | b'\t' | b'>') {
+            pos += 1;
+        }
+        // Match bullet marker (`-`, `*`, `+`) or ordered list marker (`1.` / `1)`).
+        let after_marker = if pos < bytes.len() && matches!(bytes[pos], b'-' | b'*' | b'+') {
+            pos + 1
+        } else {
+            let num_start = pos;
+            while pos < bytes.len() && bytes[pos].is_ascii_digit() {
+                pos += 1;
+            }
+            if pos > num_start && pos < bytes.len() && matches!(bytes[pos], b'.' | b')') {
+                pos + 1
+            } else {
+                return None;
+            }
+        };
+        let mut cb = after_marker;
+        if cb >= bytes.len() || !matches!(bytes[cb], b' ' | b'\t') {
+            return None;
+        }
+        while cb < bytes.len() && matches!(bytes[cb], b' ' | b'\t') {
+            cb += 1;
+        }
+        if cb + 2 >= bytes.len() || bytes[cb] != b'[' || bytes[cb + 2] != b']' {
+            return None;
+        }
+        let replacement = match bytes[cb + 1] {
+            b' ' => 'x',
+            b'x' | b'X' => ' ',
+            _ => return None,
+        };
+        out.push_str(&line[..bom_len + cb + 1]);
+        out.push(replacement);
+        out.push_str(&line[bom_len + cb + 2..]);
+        toggled = true;
+    }
+    toggled.then_some(out)
+}
+
 pub fn render_markdown(raw: &str) -> RenderedDocument {
-    render_markdown_with_sourcepos(raw, false)
+    render_markdown_with_options(raw, RenderOptions::default())
 }
 
 pub fn render_markdown_with_sourcepos(raw: &str, sourcepos: bool) -> RenderedDocument {
+    render_markdown_with_options(
+        raw,
+        RenderOptions {
+            sourcepos,
+            enable_wikilinks: false,
+        },
+    )
+}
+
+pub fn render_markdown_with_options(raw: &str, render_opts: RenderOptions) -> RenderedDocument {
+    let render_start = std::time::Instant::now();
     let clean_raw = raw.strip_prefix('\u{FEFF}').unwrap_or(raw);
 
     let mut options = Options::default();
@@ -764,27 +1195,36 @@ pub fn render_markdown_with_sourcepos(raw: &str, sourcepos: bool) -> RenderedDoc
     options.parse.smart = false;
     options.render.r#unsafe = true;
     options.render.github_pre_lang = true;
-    options.render.sourcepos = sourcepos;
+    options.render.sourcepos = render_opts.sourcepos;
 
     let arena = Arena::new();
     let root = parse_document(&arena, clean_raw, &options);
 
+    if render_opts.enable_wikilinks {
+        transform_wikilinks_ast(&arena, root);
+    }
+
     let mut frontmatter = Vec::new();
     let mut raw_frontmatter = None;
     let mut toc = Vec::new();
+    let mut task_nodes = Vec::new();
     let mut has_math = false;
     let mut has_mermaid = false;
     let mut word_count: usize = 0;
     let mut anchorizer = Anchorizer::new();
 
     for node in root.descendants() {
-        match &node.data.borrow().value {
+        let data = node.data.borrow();
+        match &data.value {
             NodeValue::FrontMatter(fm) => {
                 if raw_frontmatter.is_none() {
                     let (entries, raw_fm) = parse_yaml_frontmatter(fm);
                     frontmatter = entries;
                     raw_frontmatter = raw_fm;
                 }
+            }
+            NodeValue::TaskItem(_) => {
+                task_nodes.push((node, data.sourcepos.start.line, data.sourcepos.start));
             }
             NodeValue::Text(t) => {
                 word_count += t.split_whitespace().count();
@@ -806,13 +1246,15 @@ pub fn render_markdown_with_sourcepos(raw: &str, sourcepos: bool) -> RenderedDoc
                 }
             }
             NodeValue::Heading(h) => {
+                let level = h.level;
+                drop(data);
                 let mut text = String::new();
                 collect_heading_text(node, &mut text);
                 let text_trimmed = text.trim().to_string();
                 let id = anchorizer.anchorize(&text_trimmed);
-                if h.level <= 4 && !text_trimmed.is_empty() {
+                if level <= 4 && !text_trimmed.is_empty() {
                     toc.push(TocEntry {
-                        level: h.level,
+                        level,
                         id,
                         text: text_trimmed,
                     });
@@ -822,6 +1264,29 @@ pub fn render_markdown_with_sourcepos(raw: &str, sourcepos: bool) -> RenderedDoc
         }
     }
 
+    let task_nonce = if !task_nodes.is_empty() {
+        let nonce = generate_task_nonce();
+        for (node, line, start_pos) in task_nodes {
+            let marker = arena.alloc(comrak::arena_tree::Node::new(RefCell::new(Ast::new(
+                NodeValue::HtmlInline(format!("<span data-cm-task=\"{nonce}:{line}\"></span>")),
+                start_pos,
+            ))));
+            let first_is_para = node
+                .first_child()
+                .is_some_and(|c| matches!(c.data.borrow().value, NodeValue::Paragraph));
+            if first_is_para {
+                if let Some(first) = node.first_child() {
+                    first.prepend(marker);
+                }
+            } else {
+                node.prepend(marker);
+            }
+        }
+        Some(nonce)
+    } else {
+        None
+    };
+
     let adapter = ClassedSyntectAdapter;
     let mut plugins = Plugins::default();
     plugins.render.codefence_syntax_highlighter = Some(&adapter);
@@ -829,14 +1294,17 @@ pub fn render_markdown_with_sourcepos(raw: &str, sourcepos: bool) -> RenderedDoc
     let mut raw_html = String::new();
     let _ = comrak::format_html_with_plugins(root, &options, &mut raw_html, &plugins);
 
-    let sanitized = sanitize_html(&raw_html);
-    let html_body = inject_alert_icons(&sanitized);
+    let (sanitized, remote_image_count) = sanitize_html(&raw_html, task_nonce.as_deref());
+    let with_tasks = inject_task_lines(&sanitized, task_nonce.as_deref());
+    let html_body = inject_alert_icons(&with_tasks);
 
     let reading_minutes = if word_count == 0 {
         0
     } else {
         word_count.div_ceil(200) as u32
     };
+
+    let render_time_us = render_start.elapsed().as_micros().min(u64::MAX as u128) as u64;
 
     RenderedDocument {
         html_body,
@@ -845,8 +1313,10 @@ pub fn render_markdown_with_sourcepos(raw: &str, sourcepos: bool) -> RenderedDoc
         toc,
         has_math,
         has_mermaid,
+        remote_image_count,
         word_count,
         reading_minutes,
+        render_time_us,
     }
 }
 
@@ -1237,6 +1707,79 @@ name = "caelmark"
                 doc.html_body
             );
         }
+    }
+
+    #[test]
+    fn test_untrusted_chrome_classes_title_and_unknown_img_schemes_stripped() {
+        let md = r#"
+<div class="popover skip-link custom-spoof">fake overlay</div>
+<svg><title>svg title</title><circle cx="5" cy="5" r="4"></circle></svg>
+<img src="file:///C:/Windows/win.ini" alt="bad">
+<img src="sub/C:/Windows/win.ini" alt="bad2">
+
+> [!NOTE]
+> Allowed alert class stays.
+"#;
+        let doc = render_markdown(md);
+        assert!(!doc.html_body.contains("popover"));
+        assert!(!doc.html_body.contains("skip-link"));
+        assert!(!doc.html_body.contains("custom-spoof"));
+        assert!(!doc.html_body.contains("<title>"));
+        assert!(!doc.html_body.contains("win.ini"));
+        assert!(doc.html_body.contains("markdown-alert-note"));
+    }
+
+    #[test]
+    fn test_toggle_task_checkbox_line_and_task_line_attribute() {
+        let md = "# Tasks\r\n\r\n<input type=\"checkbox\" class=\"task-list-item-checkbox\"> raw html\r\n\r\n- [ ] First task\r\n  * [x] Nested done\r\n1. [ ] Ordered task\r\n> - [ ] Quoted task\r\n\r\n````\r\n- [ ] Fenced fake task\r\n```\r\n- [ ] Still fenced\r\n````\r\n\r\n    - [ ] Indented code fake task\r\n";
+        let doc = render_markdown(md);
+        // Raw HTML checkbox must NOT receive data-task-line or shift GFM task lines.
+        assert!(!doc.html_body.contains("data-task-line=\"3\""));
+        assert!(doc.html_body.contains("data-task-line=\"5\""));
+        assert!(doc.html_body.contains("data-task-line=\"6\""));
+        assert!(doc.html_body.contains("data-task-line=\"7\""));
+        assert!(doc.html_body.contains("data-task-line=\"8\""));
+        assert!(!doc.html_body.contains("data-cm-task"));
+
+        let t1 = toggle_task_checkbox_line(md, 5).unwrap();
+        assert!(t1.contains("- [x] First task\r\n"));
+        let t2 = toggle_task_checkbox_line(&t1, 6).unwrap();
+        assert!(t2.contains("  * [ ] Nested done\r\n"));
+        let t3 = toggle_task_checkbox_line(&t2, 7).unwrap();
+        assert!(t3.contains("1. [x] Ordered task\r\n"));
+        let t4 = toggle_task_checkbox_line(&t3, 8).unwrap();
+        assert!(t4.contains("> - [x] Quoted task\r\n"));
+        assert!(toggle_task_checkbox_line(md, 1).is_none());
+        // Must refuse to toggle fake checkboxes inside code blocks.
+        assert!(toggle_task_checkbox_line(md, 11).is_none());
+        assert!(toggle_task_checkbox_line(md, 13).is_none());
+        assert!(toggle_task_checkbox_line(md, 16).is_none());
+    }
+
+    #[test]
+    fn test_preprocess_wikilinks_and_remote_image_count() {
+        let md = "---\ntitle: [[IgnoredInFrontmatter]]\n---\n\nSee [[Architecture]] and [[Guide|Read Guide]] and [[Notes#Intro]] and [[foo (draft)]] plus `[[Inline\nCode]]`.\n\n````\n```\n[[StillInsideFourBacktickFence]]\n````\n\n    [[IndentedCodeBlock]]\n\n![one](https://example.com/1.png)\n![two](https://example.com/2.png)\n";
+        let doc_off = render_markdown(md);
+        assert_eq!(doc_off.remote_image_count, 2);
+        assert!(!doc_off.html_body.contains("Architecture.md"));
+
+        let doc_on = render_markdown_with_options(
+            md,
+            RenderOptions {
+                sourcepos: false,
+                enable_wikilinks: true,
+            },
+        );
+        assert_eq!(doc_on.remote_image_count, 2);
+        assert!(doc_on.html_body.contains("href=\"Architecture.md\""));
+        assert!(doc_on.html_body.contains(">Read Guide</a>"));
+        assert!(doc_on.html_body.contains("href=\"Notes.md#intro\""));
+        assert!(doc_on.html_body.contains("href=\"foo%20%28draft%29.md\""));
+        assert!(doc_on.html_body.contains("[[Inline"));
+        assert!(doc_on
+            .html_body
+            .contains("[[StillInsideFourBacktickFence]]"));
+        assert!(doc_on.html_body.contains("[[IndentedCodeBlock]]"));
     }
 
     #[test]

@@ -75,7 +75,7 @@ pub fn parse_github_release_json(body: &str, current_version: &str) -> UpdateChe
 
     let release_url = rel
         .html_url
-        .filter(|u| u.starts_with("https://github.com/"));
+        .filter(|u| u.starts_with("https://github.com/cael-apps/caelmark/"));
 
     if is_newer_version(current_version, &tag) {
         UpdateCheckResult {
@@ -356,16 +356,20 @@ mod tests {
 
     #[test]
     fn test_parse_github_release_json_update_available_and_up_to_date() {
-        let newer = r#"{"tag_name": "v0.2.0", "html_url": "https://github.com/user/caelmark/releases/tag/v0.2.0"}"#;
+        let newer = r#"{"tag_name": "v0.2.0", "html_url": "https://github.com/cael-apps/caelmark/releases/tag/v0.2.0"}"#;
         let res = parse_github_release_json(newer, "0.1.0");
         assert_eq!(res.status, "update_available");
         assert_eq!(res.latest_version.as_deref(), Some("v0.2.0"));
         assert_eq!(
             res.release_url.as_deref(),
-            Some("https://github.com/user/caelmark/releases/tag/v0.2.0")
+            Some("https://github.com/cael-apps/caelmark/releases/tag/v0.2.0")
         );
 
-        let same = r#"{"tag_name": "v0.1.0", "html_url": "https://github.com/user/caelmark/releases/tag/v0.1.0"}"#;
+        let foreign = r#"{"tag_name": "v9.9.9", "html_url": "https://github.com/other/repo/releases/tag/v9.9.9"}"#;
+        let res_foreign = parse_github_release_json(foreign, "0.1.0");
+        assert_eq!(res_foreign.release_url, None);
+
+        let same = r#"{"tag_name": "v0.1.0", "html_url": "https://github.com/cael-apps/caelmark/releases/tag/v0.1.0"}"#;
         let res_same = parse_github_release_json(same, "0.1.0");
         assert_eq!(res_same.status, "up_to_date");
 

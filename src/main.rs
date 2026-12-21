@@ -10,16 +10,18 @@ mod server;
 #[cfg(target_os = "windows")]
 use app_state::to_wry_theme;
 use app_state::{
-    apply_window_appearance, confirm_all_dirty_tabs_for_close, read_state, reload_current_file,
-    save_session_state, save_window_geometry, show_unc_blocked_dialog, write_state,
-    PendingExternalAction, PreviewPatchPayload, PreviewWorker, SharedDocState, TabState, UserEvent,
+    apply_window_appearance, confirm_all_dirty_tabs_for_close, finish_open_workspace_folder,
+    read_state, reload_current_file, save_session_state, save_window_geometry,
+    show_unc_blocked_dialog, write_state, BackgroundWorkers, PendingExternalAction,
+    PreviewPatchPayload, PreviewWorker, SharedDocState, TabState, UserEvent,
 };
 use caelmark::config::{self, ViewMode};
-use caelmark::markdown;
+use caelmark::markdown::{self, RenderOptions};
 use caelmark::protocol::{self, HistoryEntry};
 use caelmark::single_instance;
 use caelmark::storage;
 use caelmark::template;
+use caelmark::themes;
 use caelmark::util;
 use caelmark::watcher::FileWatcher;
 use caelmark::windows_assoc;
@@ -43,74 +45,273 @@ fn create_app_icon() -> Option<Icon> {
     Icon::from_rgba(ICON_64_RGBA.to_vec(), 64, 64).ok()
 }
 
-fn handle_cli_flags() -> Option<i32> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    for arg in &args {
-        if arg == "--register" {
-            return Some(match windows_assoc::register() {
+#[derive(Debug, Default, PartialEq, Eq)]
+struct ExportHtmlArgs {
+    input: PathBuf,
+    output: Option<PathBuf>,
+    inline_images: bool,
+    theme: Option<String>,
+    dark: Option<bool>,
+    offline: bool,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct ParsedCli {
+    action: Option<CliAction>,
+    export_html: Option<ExportHtmlArgs>,
+    new_window: bool,
+    fragment: Option<String>,
+    file: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CliAction {
+    Register,
+    Unregister,
+}
+
+fn parse_cli_args<I>(args: I) -> ParsedCli
+where
+    I: IntoIterator<Item = std::ffi::OsString>,
+{
+    let mut parsed = ParsedCli::default();
+    let mut iter = args.into_iter();
+    let mut after_double_dash = false;
+    let mut export_input: Option<PathBuf> = None;
+    let mut export_output: Option<PathBuf> = None;
+    let mut export_inline = false;
+    let mut export_theme: Option<String> = None;
+    let mut export_dark: Option<bool> = None;
+    let mut export_offline = false;
+
+    while let Some(arg) = iter.next() {
+        if after_double_dash {
+            if parsed.file.is_none() {
+                parsed.file = Some(PathBuf::from(arg));
+            }
+            continue;
+        }
+        let s = arg.to_string_lossy();
+        if s == "--" {
+            after_double_dash = true;
+            continue;
+        }
+        if s == "--register" {
+            parsed.action = Some(CliAction::Register);
+            continue;
+        }
+        if s == "--unregister" {
+            parsed.action = Some(CliAction::Unregister);
+            continue;
+        }
+        if s == "--new-window" {
+            parsed.new_window = true;
+            continue;
+        }
+        if let Some(inp) = s.strip_prefix("--export-html=") {
+            if !inp.is_empty() {
+                export_input = Some(PathBuf::from(inp));
+            }
+            continue;
+        }
+        if s == "--export-html" {
+            if let Some(next_val) = iter.next() {
+                export_input = Some(PathBuf::from(next_val));
+            }
+            continue;
+        }
+        if let Some(out) = s.strip_prefix("--output=") {
+            if !out.is_empty() {
+                export_output = Some(PathBuf::from(out));
+            }
+            continue;
+        }
+        if s == "-o" || s == "--output" {
+            if let Some(next_val) = iter.next() {
+                export_output = Some(PathBuf::from(next_val));
+            }
+            continue;
+        }
+        if s == "--inline-images" {
+            export_inline = true;
+            continue;
+        }
+        if let Some(t) = s.strip_prefix("--theme=") {
+            if !t.is_empty() {
+                export_theme = Some(t.to_string());
+            }
+            continue;
+        }
+        if s == "--theme" {
+            if let Some(next_val) = iter.next() {
+                export_theme = Some(next_val.to_string_lossy().into_owned());
+            }
+            continue;
+        }
+        if s == "--dark" {
+            export_dark = Some(true);
+            continue;
+        }
+        if s == "--light" {
+            export_dark = Some(false);
+            continue;
+        }
+        if s == "--offline" {
+            export_offline = true;
+            continue;
+        }
+        if let Some(frag) = s.strip_prefix("--fragment=") {
+            if !frag.is_empty() {
+                parsed.fragment = Some(frag.to_string());
+            }
+            continue;
+        }
+        if s == "--fragment" {
+            if let Some(next_val) = iter.next() {
+                let frag = next_val.to_string_lossy().into_owned();
+                if !frag.is_empty() {
+                    parsed.fragment = Some(frag);
+                }
+            }
+            continue;
+        }
+        if !s.starts_with("--") && parsed.file.is_none() {
+            parsed.file = Some(PathBuf::from(arg));
+        }
+    }
+
+    if let Some(input) = export_input {
+        parsed.export_html = Some(ExportHtmlArgs {
+            input,
+            output: export_output,
+            inline_images: export_inline,
+            theme: export_theme,
+            dark: export_dark,
+            offline: export_offline,
+        });
+    }
+    parsed
+}
+
+fn run_cli_export_html(args: &ExportHtmlArgs, cfg: &config::AppConfig) -> Result<(), String> {
+    use std::io::Write;
+    let clean_in = util::canonical_local_path(&args.input)
+        .map_err(|p| format!("Blocked UNC or device path: {}", p.display()))?;
+    let loaded = storage::read_markdown_file_detailed(&clean_in, markdown::MAX_MARKDOWN_FILE_BYTES)
+        .map_err(|e| format!("Failed to read {}: {e}", clean_in.display()))?;
+    let doc = markdown::render_markdown_with_options(
+        &loaded.text,
+        RenderOptions {
+            sourcepos: false,
+            enable_wikilinks: cfg.enable_wikilinks,
+        },
+    );
+    let title = clean_in
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("Document");
+    let eff_theme = match args.dark {
+        Some(true) => "dark",
+        Some(false) => "light",
+        None => match cfg.theme {
+            config::ThemeMode::Dark => "dark",
+            _ => "light",
+        },
+    };
+    let theme_id = args.theme.as_deref().unwrap_or(&cfg.color_theme);
+    let theme_css = themes::resolve_theme_css(theme_id);
+    let custom_css = themes::load_custom_css();
+    let block_remote = args.offline || cfg.block_remote_images;
+    let doc_dir = clean_in.parent();
+    let git_root = protocol::find_git_root(&clean_in);
+
+    let html = if args.inline_images {
+        themes::export_portable_html(
+            title,
+            eff_theme,
+            &theme_css,
+            &custom_css,
+            &doc,
+            cfg.print.include_frontmatter,
+            block_remote,
+            doc_dir,
+            git_root.as_deref(),
+        )
+    } else {
+        themes::export_standalone_html_with_options(
+            title,
+            eff_theme,
+            &theme_css,
+            &custom_css,
+            &doc,
+            cfg.print.include_frontmatter,
+            block_remote,
+        )
+    };
+
+    match args.output.as_deref() {
+        Some(out_path) if out_path.as_os_str() != "-" => {
+            storage::atomic_write_file(out_path, None, html.as_bytes(), 50 * 1024 * 1024)
+                .map_err(|e| format!("Failed to write {}: {e}", out_path.display()))?;
+        }
+        _ => {
+            let mut stdout = std::io::stdout().lock();
+            stdout
+                .write_all(html.as_bytes())
+                .map_err(|e| format!("Failed to write stdout: {e}"))?;
+        }
+    }
+    Ok(())
+}
+
+fn is_droppable_image_path(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+        matches!(
+            e.to_ascii_lowercase().as_str(),
+            "png" | "jpg" | "jpeg" | "gif" | "webp"
+        )
+    })
+}
+
+fn main() {
+    let cli = parse_cli_args(std::env::args_os().skip(1));
+    if let Some(action) = cli.action {
+        let code = match action {
+            CliAction::Register => match windows_assoc::register() {
                 Ok(()) => 0,
                 Err(e) => {
                     eprintln!("Registration failed: {e}");
                     1
                 }
-            });
-        }
-        if arg == "--unregister" {
-            return Some(match windows_assoc::unregister() {
+            },
+            CliAction::Unregister => match windows_assoc::unregister() {
                 Ok(()) => 0,
                 Err(e) => {
                     eprintln!("Unregistration failed: {e}");
                     1
                 }
-            });
-        }
-    }
-    None
-}
-
-fn has_new_window_flag() -> bool {
-    std::env::args().skip(1).any(|a| a == "--new-window")
-}
-
-fn initial_file_arg() -> Option<PathBuf> {
-    let mut skip_next = false;
-    for a in std::env::args_os().skip(1) {
-        if skip_next {
-            skip_next = false;
-            continue;
-        }
-        let s = a.to_string_lossy();
-        if s == "--fragment" {
-            skip_next = true;
-            continue;
-        }
-        if !s.starts_with("--") {
-            return Some(PathBuf::from(a));
-        }
-    }
-    None
-}
-
-fn initial_fragment_arg() -> Option<String> {
-    let mut args = std::env::args().skip(1);
-    while let Some(arg) = args.next() {
-        if arg == "--fragment" {
-            return args.next().filter(|s| !s.is_empty());
-        }
-    }
-    None
-}
-
-fn main() {
-    if let Some(code) = handle_cli_flags() {
+            },
+        };
         std::process::exit(code);
     }
 
-    let force_new_window = has_new_window_flag();
-    let raw_arg_file = initial_file_arg();
-    let initial_fragment = initial_fragment_arg();
     let config_path = config::default_config_path();
     let mut initial_cfg = config::load_from(&config_path);
+
+    if let Some(ref export_args) = cli.export_html {
+        let code = match run_cli_export_html(export_args, &initial_cfg) {
+            Ok(()) => 0,
+            Err(e) => {
+                eprintln!("{e}");
+                1
+            }
+        };
+        std::process::exit(code);
+    }
+
+    let force_new_window = cli.new_window;
+    let raw_arg_file = cli.file;
+    let initial_fragment = cli.fragment;
 
     let pipe_name = single_instance::default_pipe_name();
     if initial_cfg.open_in_tabs && !force_new_window {
@@ -165,9 +366,12 @@ fn main() {
                                 markdown::MAX_MARKDOWN_FILE_BYTES,
                             ) {
                                 Ok(loaded) => {
-                                    let rendered = markdown::render_markdown_with_sourcepos(
+                                    let rendered = markdown::render_markdown_with_options(
                                         &loaded.text,
-                                        initial_cfg.view_mode != ViewMode::Read,
+                                        RenderOptions {
+                                            sourcepos: initial_cfg.view_mode != ViewMode::Read,
+                                            enable_wikilinks: initial_cfg.enable_wikilinks,
+                                        },
                                     );
                                     let doc_dir = clean_entry.parent().map(Path::to_path_buf);
                                     let git_root =
@@ -232,9 +436,12 @@ fn main() {
                 markdown::MAX_MARKDOWN_FILE_BYTES,
             ) {
                 Ok(loaded) => {
-                    let rendered = markdown::render_markdown_with_sourcepos(
+                    let rendered = markdown::render_markdown_with_options(
                         &loaded.text,
-                        initial_cfg.view_mode != ViewMode::Read,
+                        RenderOptions {
+                            sourcepos: initial_cfg.view_mode != ViewMode::Read,
+                            enable_wikilinks: initial_cfg.enable_wikilinks,
+                        },
                     );
                     let doc_dir = clean.parent().map(Path::to_path_buf);
                     let git_root = protocol::find_git_root(&clean);
@@ -286,28 +493,8 @@ fn main() {
             if !protocol::is_markdown_path(&clean) || !clean.is_file() {
                 continue;
             }
-            let Ok(loaded) =
-                storage::read_markdown_file_detailed(&clean, markdown::MAX_MARKDOWN_FILE_BYTES)
-            else {
-                continue;
-            };
-            let rendered = markdown::render_markdown_with_sourcepos(
-                &loaded.text,
-                initial_cfg.view_mode != ViewMode::Read,
-            );
-            let mut tab = TabState::empty(id_counter);
-            let doc_dir = clean.parent().map(Path::to_path_buf);
-            let git_root = protocol::find_git_root(&clean);
-            tab.apply_loaded_file(
-                clean.clone(),
-                doc_dir,
-                git_root,
-                loaded,
-                rendered,
-                initial_cfg.view_mode,
-            );
-            tab.scroll_y = initial_cfg.get_scroll_position(&clean).unwrap_or(0);
-            tab.history.push(HistoryEntry::new(clean, None));
+            let scroll = initial_cfg.get_scroll_position(&clean).unwrap_or(0);
+            let tab = TabState::deferred_session(id_counter, clean, scroll, initial_cfg.view_mode);
             if src_idx == saved_active || (restored_active_id.is_none() && src_idx > saved_active) {
                 restored_active_id = Some(id_counter);
             }
@@ -322,9 +509,37 @@ fn main() {
             initial_active_tab_id =
                 restored_active_id.unwrap_or_else(|| initial_tabs.last().unwrap().id);
             next_tab_id = id_counter;
-            if let Some(active) = initial_tabs.iter().find(|t| t.id == initial_active_tab_id) {
-                if let Some(ref p) = active.current_file {
-                    if let Some(name) = p.file_name().and_then(|s| s.to_str()) {
+            // Hydrate ONLY the active restored tab eagerly; inactive tabs hydrate lazily on switch.
+            if let Some(active) = initial_tabs
+                .iter_mut()
+                .find(|t| t.id == initial_active_tab_id)
+            {
+                if let Some(clean) = active.current_file.clone() {
+                    if let Ok(loaded) = storage::read_markdown_file_detailed(
+                        &clean,
+                        markdown::MAX_MARKDOWN_FILE_BYTES,
+                    ) {
+                        let rendered = markdown::render_markdown_with_options(
+                            &loaded.text,
+                            RenderOptions {
+                                sourcepos: initial_cfg.view_mode != ViewMode::Read,
+                                enable_wikilinks: initial_cfg.enable_wikilinks,
+                            },
+                        );
+                        let doc_dir = clean.parent().map(Path::to_path_buf);
+                        let git_root = protocol::find_git_root(&clean);
+                        let keep_scroll = active.scroll_y;
+                        active.apply_loaded_file(
+                            clean.clone(),
+                            doc_dir,
+                            git_root,
+                            loaded,
+                            rendered,
+                            initial_cfg.view_mode,
+                        );
+                        active.scroll_y = keep_scroll;
+                    }
+                    if let Some(name) = clean.file_name().and_then(|s| s.to_str()) {
                         initial_title = format!("CaelMark - {name}");
                     }
                 }
@@ -368,6 +583,7 @@ fn main() {
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
     let preview_worker = PreviewWorker::start(proxy.clone(), preview_epoch, latest_preview_seq);
+    let bg_workers = BackgroundWorkers::new(proxy.clone());
 
     let mut pipe_listener_started = false;
     if start_open_in_tabs && !force_new_window {
@@ -459,9 +675,12 @@ fn main() {
     let _ = std::fs::create_dir_all(&webview_data_dir);
     let mut web_context = WebContext::new(Some(webview_data_dir));
 
+    let ephemeral_webview = read_state(&shared).config.ephemeral_webview;
+    let state_for_drop = Arc::clone(&shared);
     let builder = WebViewBuilder::new_with_web_context(&mut web_context)
         .with_background_color((init_bg.0, init_bg.1, init_bg.2, 255))
         .with_devtools(cfg!(debug_assertions))
+        .with_incognito(ephemeral_webview)
         .with_custom_protocol("mdapp".to_string(), move |_id, req| {
             server::handle_mdapp_request(&state_for_mdapp, &req)
         })
@@ -469,15 +688,21 @@ fn main() {
             server::handle_mdfile_request(&state_for_mdfile, &req)
         })
         .with_navigation_handler(move |uri| uri.starts_with(&allowed_origin_prefix))
+        .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
         .with_ipc_handler(move |req| {
             let _ = ipc_proxy.send_event(UserEvent::IpcMessage(req.into_body()));
         })
         .with_drag_drop_handler(move |event| {
             match event {
                 DragDropEvent::Enter { paths, .. } => {
+                    let in_editor =
+                        read_state(&state_for_drop).active_tab().view_mode != ViewMode::Read;
                     let has_valid = paths.iter().any(|p| {
                         protocol::is_markdown_path(p)
-                            || (p.is_dir() && !protocol::is_unc_path_str(&p.to_string_lossy()))
+                            || (in_editor
+                                && !protocol::is_unc_path_str(&p.to_string_lossy())
+                                && is_droppable_image_path(p))
+                            || (!protocol::is_unc_path_str(&p.to_string_lossy()) && p.is_dir())
                     });
                     if has_valid {
                         let _ = drop_proxy.send_event(UserEvent::DragHover(true));
@@ -488,6 +713,8 @@ fn main() {
                 }
                 DragDropEvent::Drop { paths, .. } => {
                     let _ = drop_proxy.send_event(UserEvent::DragHover(false));
+                    let in_editor =
+                        read_state(&state_for_drop).active_tab().view_mode != ViewMode::Read;
                     let md_paths: Vec<PathBuf> = paths
                         .iter()
                         .filter(|p| protocol::is_markdown_path(p))
@@ -495,9 +722,25 @@ fn main() {
                         .collect();
                     if !md_paths.is_empty() {
                         let _ = drop_proxy.send_event(UserEvent::FilesDropped(md_paths));
+                    } else if in_editor
+                        && paths.iter().any(|p| {
+                            !protocol::is_unc_path_str(&p.to_string_lossy())
+                                && is_droppable_image_path(p)
+                        })
+                    {
+                        let imgs: Vec<PathBuf> = paths
+                            .into_iter()
+                            .filter(|p| {
+                                !protocol::is_unc_path_str(&p.to_string_lossy())
+                                    && is_droppable_image_path(p)
+                            })
+                            .collect();
+                        if !imgs.is_empty() {
+                            let _ = drop_proxy.send_event(UserEvent::ImageFilesDropped(imgs));
+                        }
                     } else if let Some(dir) = paths
                         .into_iter()
-                        .find(|p| p.is_dir() && !protocol::is_unc_path_str(&p.to_string_lossy()))
+                        .find(|p| !protocol::is_unc_path_str(&p.to_string_lossy()) && p.is_dir())
                     {
                         let _ = drop_proxy.send_event(UserEvent::FolderDropped(dir));
                     }
@@ -511,6 +754,9 @@ fn main() {
     #[cfg(target_os = "windows")]
     let webview = builder
         .with_theme(initial_wry_theme)
+        .with_additional_browser_args(
+            "--disable-background-networking --disable-component-update --disable-domain-reliability",
+        )
         .with_browser_accelerator_keys(false)
         .with_default_context_menus(false)
         .build(&window)
@@ -668,6 +914,7 @@ fn main() {
                         last_logical_size,
                         last_phys_pos,
                         preview_worker: &preview_worker,
+                        bg_workers: &bg_workers,
                         pending_close_token: &mut pending_close_token,
                         pending_external_action: &mut pending_external_action,
                         control_flow,
@@ -711,6 +958,7 @@ fn main() {
                         last_logical_size,
                         last_phys_pos,
                         preview_worker: &preview_worker,
+                        bg_workers: &bg_workers,
                         pending_close_token: &mut pending_close_token,
                         pending_external_action: &mut pending_external_action,
                         control_flow,
@@ -768,6 +1016,7 @@ fn main() {
                             last_logical_size,
                             last_phys_pos,
                             preview_worker: &preview_worker,
+                            bg_workers: &bg_workers,
                             pending_close_token: &mut pending_close_token,
                             pending_external_action: &mut pending_external_action,
                             control_flow,
@@ -796,6 +1045,7 @@ fn main() {
                         last_logical_size,
                         last_phys_pos,
                         preview_worker: &preview_worker,
+                        bg_workers: &bg_workers,
                         pending_close_token: &mut pending_close_token,
                         pending_external_action: &mut pending_external_action,
                         control_flow,
@@ -839,8 +1089,11 @@ fn main() {
                             frontmatter: &doc.frontmatter,
                             has_math: doc.has_math,
                             has_mermaid: doc.has_mermaid,
+                            remote_image_count: doc.remote_image_count,
                             word_count: doc.word_count,
                             reading_minutes: doc.reading_minutes,
+                            file_bytes: st.active_tab().raw_markdown.len(),
+                            render_time_us: doc.render_time_us,
                         };
                         let json = template::safe_json_for_script_tag(&payload);
                         st.active_tab_mut().rendered = Some(doc);
@@ -853,14 +1106,146 @@ fn main() {
                     ));
                 }
             }
+            Event::UserEvent(UserEvent::MetricsReady(m)) => {
+                let json = template::safe_json_for_script_tag(&m);
+                let _ = webview.evaluate_script(&format!(
+                    "window.__caelmarkMetrics && window.__caelmarkMetrics({json});"
+                ));
+            }
+            Event::UserEvent(UserEvent::WorkspaceSearchDone(seq, result)) => {
+                let json = template::safe_json_for_script_tag(&serde_json::json!({
+                    "seq": seq,
+                    "result": result,
+                }));
+                let _ = webview.evaluate_script(&format!(
+                    "window.__caelmarkWorkspaceSearch && window.__caelmarkWorkspaceSearch({json});"
+                ));
+            }
+            Event::UserEvent(UserEvent::BacklinksReady(ver, hits)) => {
+                if read_state(&shared).doc_version == ver {
+                    let json = template::safe_json_for_script_tag(&hits);
+                    let _ = webview.evaluate_script(&format!(
+                        "window.__caelmarkBacklinks && window.__caelmarkBacklinks({json});"
+                    ));
+                }
+            }
+            Event::UserEvent(UserEvent::DiffReady(ver, payload)) => {
+                if read_state(&shared).doc_version == ver {
+                    let json = template::safe_json_for_script_tag(&payload);
+                    let _ = webview.evaluate_script(&format!(
+                        "window.__caelmarkDiffResult && window.__caelmarkDiffResult({json});"
+                    ));
+                }
+            }
+            Event::UserEvent(UserEvent::HtmlExportDone(result)) => match result {
+                Ok(msg) => {
+                    let json = template::safe_json_for_script_tag(&msg);
+                    let _ = webview.evaluate_script(&format!(
+                        "window.__caelmarkToast && window.__caelmarkToast({json});"
+                    ));
+                }
+                Err(err_desc) => {
+                    rfd::MessageDialog::new()
+                        .set_level(rfd::MessageLevel::Error)
+                        .set_title("CaelMark — Export Failed")
+                        .set_description(err_desc)
+                        .show();
+                }
+            },
+            Event::UserEvent(UserEvent::ImageFilesDropped(img_paths)) => {
+                use std::io::Read;
+                let (doc_path_opt, assets_folder) = {
+                    let st = read_state(&shared);
+                    (
+                        st.active_tab().current_file.clone(),
+                        st.config.image_assets_folder.clone(),
+                    )
+                };
+                if let Some(doc_path) = doc_path_opt {
+                    let mut saved_paths = Vec::new();
+                    let mut skipped = 0usize;
+                    let mut last_err: Option<String> = None;
+                    for img_path in img_paths {
+                        let read_res = (|| -> Option<Vec<u8>> {
+                            if protocol::is_unc_path_str(&img_path.to_string_lossy())
+                                || util::symlink_targets_unc(&img_path)
+                            {
+                                return None;
+                            }
+                            // Check symlink_metadata BEFORE canonicalizing so symlinks are never followed.
+                            let orig_meta = std::fs::symlink_metadata(&img_path).ok()?;
+                            if util::is_symlink_or_reparse(&orig_meta)
+                                || !orig_meta.file_type().is_file()
+                            {
+                                return None;
+                            }
+                            let clean = util::canonical_local_path(&img_path).ok()?;
+                            let file = std::fs::File::open(&clean).ok()?;
+                            let fmeta = file.metadata().ok()?;
+                            if !fmeta.file_type().is_file() || fmeta.len() > 15 * 1024 * 1024 {
+                                return None;
+                            }
+                            let mut bytes = Vec::with_capacity(fmeta.len().min(262_144) as usize);
+                            file.take(15 * 1024 * 1024 + 1).read_to_end(&mut bytes).ok()?;
+                            if bytes.len() > 15 * 1024 * 1024 {
+                                return None;
+                            }
+                            Some(bytes)
+                        })();
+                        match read_res {
+                            Some(bytes) => {
+                                match storage::save_pasted_image(&doc_path, &assets_folder, "", &bytes)
+                                {
+                                    Ok(rel_path) => saved_paths.push(rel_path),
+                                    Err(e) => {
+                                        skipped += 1;
+                                        last_err = Some(e.to_string());
+                                    }
+                                }
+                            }
+                            None => skipped += 1,
+                        }
+                    }
+                    if !saved_paths.is_empty() {
+                        let json = template::safe_json_for_script_tag(&saved_paths);
+                        let _ = webview.evaluate_script(&format!(
+                            "window.__caelmarkInsertImages && window.__caelmarkInsertImages({json}, {skipped});"
+                        ));
+                    } else if let Some(err) = last_err {
+                        let msg = template::safe_json_for_script_tag(&format!("Image drop failed: {err}"));
+                        let _ = webview.evaluate_script(&format!(
+                            "window.__caelmarkToast && window.__caelmarkToast({msg});"
+                        ));
+                    } else {
+                        let _ = webview.evaluate_script(
+                            "window.__caelmarkToast && window.__caelmarkToast(\"Dropped image is blocked, missing, a symlink, or exceeds 15 MB.\");",
+                        );
+                    }
+                } else {
+                    let _ = webview.evaluate_script(
+                        "window.__caelmarkToast && window.__caelmarkToast(\"Save this document first before dropping images.\");",
+                    );
+                }
+            }
+            Event::UserEvent(UserEvent::FolderScanDone(clean_dir, entry_file)) => {
+                finish_open_workspace_folder(
+                    &shared,
+                    &config_path,
+                    &mut watcher,
+                    &window,
+                    &webview,
+                    clean_dir,
+                    entry_file,
+                );
+            }
             Event::UserEvent(UserEvent::FileChanged(changed_path)) => {
                 let clean_changed = util::strip_verbatim(&changed_path);
                 let is_current = {
                     let st = read_state(&shared);
-                    st.active_tab().current_file.as_ref().is_some_and(|cur| {
-                        cur.to_string_lossy()
-                            .eq_ignore_ascii_case(&clean_changed.to_string_lossy())
-                    })
+                    st.active_tab()
+                        .current_file
+                        .as_ref()
+                        .is_some_and(|cur| util::paths_equal(cur, &clean_changed))
                 };
                 if !is_current {
                     return;
@@ -883,6 +1268,7 @@ fn main() {
                     last_logical_size,
                     last_phys_pos,
                     preview_worker: &preview_worker,
+                    bg_workers: &bg_workers,
                     pending_close_token: &mut pending_close_token,
                     pending_external_action: &mut pending_external_action,
                     control_flow,
@@ -892,4 +1278,76 @@ fn main() {
             _ => {}
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::OsString;
+
+    fn os(items: &[&str]) -> Vec<OsString> {
+        items.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn test_cli_fragment_cannot_inject_register_or_unregister() {
+        let p1 = parse_cli_args(os(&[
+            "--new-window",
+            "--fragment",
+            "--register",
+            "README.md",
+        ]));
+        assert_eq!(p1.action, None);
+        assert!(p1.new_window);
+        assert_eq!(p1.fragment.as_deref(), Some("--register"));
+        assert_eq!(p1.file, Some(PathBuf::from("README.md")));
+
+        let p2 = parse_cli_args(os(&[
+            "--new-window",
+            "--fragment=--unregister",
+            "--",
+            "--weird-file.md",
+        ]));
+        assert_eq!(p2.action, None);
+        assert!(p2.new_window);
+        assert_eq!(p2.fragment.as_deref(), Some("--unregister"));
+        assert_eq!(p2.file, Some(PathBuf::from("--weird-file.md")));
+
+        let p3 = parse_cli_args(os(&["--register"]));
+        assert_eq!(p3.action, Some(CliAction::Register));
+    }
+
+    #[test]
+    fn test_cli_export_html_args_and_execution() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let md_path = dir.path().join("sample.md");
+        let img_path = dir.path().join("dot.png");
+        let out_path = dir.path().join("sample.html");
+        std::fs::write(&img_path, b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR").unwrap();
+        std::fs::write(&md_path, "# Export Test\n\n![dot](dot.png)\n").unwrap();
+
+        let parsed = parse_cli_args(os(&[
+            "--export-html",
+            md_path.to_str().unwrap(),
+            "-o",
+            out_path.to_str().unwrap(),
+            "--inline-images",
+            "--dark",
+            "--offline",
+            "--theme",
+            "nord",
+        ]));
+        let exp = parsed.export_html.expect("export_html args parsed");
+        assert!(exp.inline_images);
+        assert_eq!(exp.dark, Some(true));
+        assert!(exp.offline);
+        assert_eq!(exp.theme.as_deref(), Some("nord"));
+
+        let cfg = config::AppConfig::default();
+        run_cli_export_html(&exp, &cfg).expect("headless export should succeed");
+        let html = std::fs::read_to_string(&out_path).unwrap();
+        assert!(html.contains("data-theme=\"dark\""));
+        assert!(html.contains("data:image/png;base64,"));
+        assert!(html.contains("img-src data:;"));
+    }
 }

@@ -1,4 +1,6 @@
-use crate::config::{AppConfig, ThemeMode, ViewMode};
+use crate::config::{
+    AppConfig, PrintConfig, ReadingWidth, SidebarTab, StatusBarPath, ThemeMode, ViewMode,
+};
 use crate::markdown::{FrontmatterEntry, RenderedDocument, TocEntry};
 use crate::storage::LineEnding;
 use crate::themes::ThemeInfo;
@@ -26,6 +28,7 @@ pub struct DocumentPageContext<'a> {
     pub dirty: bool,
     pub view_mode: ViewMode,
     pub external_conflict: bool,
+    pub allow_remote_images_once: bool,
     pub line_ending: LineEnding,
     pub has_bom: bool,
     pub editor_scroll_top: i32,
@@ -55,6 +58,90 @@ pub struct RenderedPage {
     pub nonce: String,
 }
 
+/// Privacy-minimized projection of `AppConfig` serialized into `<script id="app-state">`.
+/// Omits persisted path lists (`session_tabs`, `scroll_positions`) and window geometry
+/// that the WebView frontend never reads.
+#[derive(Serialize)]
+pub struct FrontendConfig<'a> {
+    pub theme: ThemeMode,
+    pub color_theme: &'a str,
+    pub zoom_percent: u32,
+    pub body_font: &'a str,
+    pub code_font: &'a str,
+    pub base_font_size: u32,
+    pub toc_font_size: u32,
+    pub reading_width: ReadingWidth,
+    pub view_mode: ViewMode,
+    pub split_ratio: u32,
+    pub source_wrap: bool,
+    pub typewriter_scroll: bool,
+    pub enable_wikilinks: bool,
+    pub ephemeral_webview: bool,
+    pub image_assets_folder: &'a str,
+    pub status_bar_path: StatusBarPath,
+    pub show_metrics: bool,
+    pub toolbar_visible: bool,
+    pub toc_open: bool,
+    pub toc_width: u32,
+    pub sidebar_tab: SidebarTab,
+    pub open_in_tabs: bool,
+    pub open_middle_click_in_background: bool,
+    pub always_show_tab_bar: bool,
+    pub restore_session: bool,
+    pub remember_scroll_position: bool,
+    pub always_on_top: bool,
+    pub mica_backdrop: bool,
+    pub match_titlebar_color: bool,
+    pub block_remote_images: bool,
+    pub confirm_external_links: bool,
+    pub open_safe_local_files: bool,
+    pub allowed_file_extensions: &'a [String],
+    pub print: &'a PrintConfig,
+    pub recent_files: &'a [String],
+}
+
+impl<'a> From<&'a AppConfig> for FrontendConfig<'a> {
+    fn from(c: &'a AppConfig) -> Self {
+        Self {
+            theme: c.theme,
+            color_theme: &c.color_theme,
+            zoom_percent: c.zoom_percent,
+            body_font: &c.body_font,
+            code_font: &c.code_font,
+            base_font_size: c.base_font_size,
+            toc_font_size: c.toc_font_size,
+            reading_width: c.reading_width,
+            view_mode: c.view_mode,
+            split_ratio: c.split_ratio,
+            source_wrap: c.source_wrap,
+            typewriter_scroll: c.typewriter_scroll,
+            enable_wikilinks: c.enable_wikilinks,
+            ephemeral_webview: c.ephemeral_webview,
+            image_assets_folder: &c.image_assets_folder,
+            status_bar_path: c.status_bar_path,
+            show_metrics: c.show_metrics,
+            toolbar_visible: c.toolbar_visible,
+            toc_open: c.toc_open,
+            toc_width: c.toc_width,
+            sidebar_tab: c.sidebar_tab,
+            open_in_tabs: c.open_in_tabs,
+            open_middle_click_in_background: c.open_middle_click_in_background,
+            always_show_tab_bar: c.always_show_tab_bar,
+            restore_session: c.restore_session,
+            remember_scroll_position: c.remember_scroll_position,
+            always_on_top: c.always_on_top,
+            mica_backdrop: c.mica_backdrop,
+            match_titlebar_color: c.match_titlebar_color,
+            block_remote_images: c.block_remote_images,
+            confirm_external_links: c.confirm_external_links,
+            open_safe_local_files: c.open_safe_local_files,
+            allowed_file_extensions: &c.allowed_file_extensions,
+            print: &c.print,
+            recent_files: &c.recent_files,
+        }
+    }
+}
+
 #[derive(Serialize)]
 pub struct AppStatePayload<'a> {
     pub is_empty: bool,
@@ -62,6 +149,8 @@ pub struct AppStatePayload<'a> {
     pub dirty: bool,
     pub view_mode: ViewMode,
     pub external_conflict: bool,
+    pub allow_remote_images_once: bool,
+    pub remote_image_count: usize,
     pub line_ending: LineEnding,
     pub has_bom: bool,
     pub editor_scroll_top: i32,
@@ -70,17 +159,20 @@ pub struct AppStatePayload<'a> {
     pub file_path: Option<String>,
     pub file_name: String,
     pub raw_markdown: &'a str,
+    pub raw_markdown_loaded: bool,
     pub toc: &'a [TocEntry],
     pub frontmatter: &'a [FrontmatterEntry],
     pub has_math: bool,
     pub has_mermaid: bool,
     pub word_count: usize,
     pub reading_minutes: u32,
+    pub file_bytes: usize,
+    pub render_time_us: u64,
     pub can_back: bool,
     pub can_forward: bool,
     pub is_associated: bool,
     pub system_dark: bool,
-    pub config: &'a AppConfig,
+    pub config: FrontendConfig<'a>,
     pub tabs: &'a [TabSummary],
     pub themes: &'a [ThemeInfo],
     pub default_safe_extensions: &'static [&'static str],
@@ -167,7 +259,8 @@ fn theme_mode_str(mode: ThemeMode) -> &'static str {
 
 pub fn render_document_page(ctx: &DocumentPageContext<'_>) -> RenderedPage {
     let nonce = generate_nonce();
-    let csp = build_csp_with_options(&nonce, ctx.config.block_remote_images);
+    let block_remote = ctx.config.block_remote_images && !ctx.allow_remote_images_once;
+    let csp = build_csp_with_options(&nonce, block_remote);
     let file_name = if ctx.file_name.is_empty() {
         ctx.file_path
             .and_then(|p| p.file_name())
@@ -181,12 +274,15 @@ pub fn render_document_page(ctx: &DocumentPageContext<'_>) -> RenderedPage {
     let title_prefix = if ctx.dirty { "● " } else { "" };
     let view_mode_str = ctx.view_mode.as_str();
 
+    let embed_raw = ctx.view_mode != ViewMode::Read || ctx.is_untitled;
     let payload = AppStatePayload {
         is_empty: false,
         is_untitled: ctx.is_untitled,
         dirty: ctx.dirty,
         view_mode: ctx.view_mode,
         external_conflict: ctx.external_conflict,
+        allow_remote_images_once: ctx.allow_remote_images_once,
+        remote_image_count: ctx.doc.remote_image_count,
         line_ending: ctx.line_ending,
         has_bom: ctx.has_bom,
         editor_scroll_top: ctx.editor_scroll_top,
@@ -194,18 +290,21 @@ pub fn render_document_page(ctx: &DocumentPageContext<'_>) -> RenderedPage {
         editor_sel_end: ctx.editor_sel_end,
         file_path: file_path_str,
         file_name: file_name.clone(),
-        raw_markdown: ctx.raw_markdown,
+        raw_markdown: if embed_raw { ctx.raw_markdown } else { "" },
+        raw_markdown_loaded: embed_raw,
         toc: &ctx.doc.toc,
         frontmatter: &ctx.doc.frontmatter,
         has_math: ctx.doc.has_math,
         has_mermaid: ctx.doc.has_mermaid,
         word_count: ctx.doc.word_count,
         reading_minutes: ctx.doc.reading_minutes,
+        file_bytes: ctx.raw_markdown.len(),
+        render_time_us: ctx.doc.render_time_us,
         can_back: ctx.can_back,
         can_forward: ctx.can_forward,
         is_associated: ctx.is_associated,
         system_dark: ctx.system_dark,
-        config: ctx.config,
+        config: FrontendConfig::from(ctx.config),
         tabs: ctx.tabs,
         themes: ctx.themes,
         default_safe_extensions: crate::protocol::SAFE_OPEN_EXTENSIONS,
@@ -243,16 +342,24 @@ pub fn render_document_page(ctx: &DocumentPageContext<'_>) -> RenderedPage {
         String::new()
     };
 
+    let syntax_css_tag =
+        if ctx.view_mode != ViewMode::Read || ctx.doc.html_body.contains("class=\"sy-") {
+            format!("<link rel=\"stylesheet\" href=\"{mdapp}/syntax.css\">")
+        } else {
+            String::new()
+        };
+
     let html = format!(
         r##"<!DOCTYPE html>
 <html lang="en" data-theme="{eff_theme}" data-theme-mode="{mode_str}" data-view-mode="{view_mode_str}" data-print-force-light="{force_light}" data-print-wrap-code="{wrap_code}" data-print-frontmatter="{inc_fm}" data-empty="false">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
 <title>CaelMark - {title_prefix}{title}</title>
 <link rel="stylesheet" href="{mdapp}/viewer.css">
 <link rel="stylesheet" id="theme-css" href="{mdapp}/theme.css">
-<link rel="stylesheet" href="{mdapp}/syntax.css">
+{syntax_css_tag}
 <link rel="stylesheet" id="custom-css" href="{mdapp}/custom.css">
 {katex_css_tag}
 <style id="print-page-style">@page {{ margin: {print_margins}; }}</style>
@@ -269,19 +376,21 @@ pub fn render_document_page(ctx: &DocumentPageContext<'_>) -> RenderedPage {
     <div id="sidebar-resizer" class="{toc_class}" role="separator" aria-orientation="vertical" aria-label="Resize sidebar" aria-controls="toc-sidebar" aria-valuemin="180" aria-valuemax="520" aria-valuenow="{toc_width}" tabindex="0"></div>
     <main id="reader-pane" tabindex="-1">
       <div id="doc-wrapper">
-        <div id="doc-stats" class="hidden" aria-label="Document info"></div>
         <div id="frontmatter-bar" class="hidden"></div>
         <article id="doc-content" class="markdown-body">{doc_html}</article>
       </div>
       <section id="source-view" class="hidden" aria-label="Markdown source"></section>
     </main>
   </div>
+  <footer id="status-bar" class="hidden" aria-label="Status bar"></footer>
   <div id="popover-root"></div>
   <div id="context-menu" class="popover hidden" role="menu" aria-label="Context menu"></div>
   <div id="lightbox" class="hidden" aria-modal="true" role="dialog" aria-label="Image and diagram viewer"></div>
   <div id="about-modal" class="hidden" aria-modal="true" role="dialog" aria-label="About CaelMark"></div>
   <div id="prefs-modal" class="hidden" aria-modal="true" role="dialog" aria-label="Preferences"></div>
   <div id="palette-modal" class="hidden" aria-modal="true" role="dialog" aria-label="Command Palette"></div>
+  <div id="diff-modal" class="hidden" aria-modal="true" role="dialog" aria-labelledby="diff-modal-title"></div>
+  <div id="copy-notice-modal" class="hidden" aria-modal="true" role="dialog" aria-labelledby="copy-notice-title"></div>
   <div id="drop-overlay" class="hidden" aria-hidden="true">
     <div class="drop-card">Drop Markdown file or folder to open</div>
   </div>
@@ -319,6 +428,8 @@ pub fn render_empty_state_page(ctx: &EmptyPageContext<'_>) -> RenderedPage {
         dirty: false,
         view_mode: ViewMode::Read,
         external_conflict: false,
+        allow_remote_images_once: false,
+        remote_image_count: 0,
         line_ending: LineEnding::Lf,
         has_bom: false,
         editor_scroll_top: 0,
@@ -327,17 +438,20 @@ pub fn render_empty_state_page(ctx: &EmptyPageContext<'_>) -> RenderedPage {
         file_path: None,
         file_name: "CaelMark".to_string(),
         raw_markdown: "",
+        raw_markdown_loaded: true,
         toc: &[],
         frontmatter: &[],
         has_math: false,
         has_mermaid: false,
         word_count: 0,
         reading_minutes: 0,
+        file_bytes: 0,
+        render_time_us: 0,
         can_back: false,
         can_forward: false,
         is_associated: ctx.is_associated,
         system_dark: ctx.system_dark,
-        config: ctx.config,
+        config: FrontendConfig::from(ctx.config),
         tabs: ctx.tabs,
         themes: ctx.themes,
         default_safe_extensions: crate::protocol::SAFE_OPEN_EXTENSIONS,
@@ -360,6 +474,7 @@ pub fn render_empty_state_page(ctx: &EmptyPageContext<'_>) -> RenderedPage {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
 <title>CaelMark</title>
 <link rel="stylesheet" href="{mdapp}/viewer.css">
 <link rel="stylesheet" id="theme-css" href="{mdapp}/theme.css">
@@ -371,11 +486,14 @@ pub fn render_empty_state_page(ctx: &EmptyPageContext<'_>) -> RenderedPage {
   <header id="toolbar" aria-label="Toolbar"></header>
   <div id="tab-bar" class="hidden" role="tablist" aria-label="Open documents"></div>
   <main id="empty-state" tabindex="-1"></main>
+  <footer id="status-bar" class="hidden" aria-label="Status bar"></footer>
   <div id="popover-root"></div>
   <div id="context-menu" class="popover hidden" role="menu" aria-label="Context menu"></div>
   <div id="about-modal" class="hidden" aria-modal="true" role="dialog" aria-label="About CaelMark"></div>
   <div id="prefs-modal" class="hidden" aria-modal="true" role="dialog" aria-label="Preferences"></div>
   <div id="palette-modal" class="hidden" aria-modal="true" role="dialog" aria-label="Command Palette"></div>
+  <div id="diff-modal" class="hidden" aria-modal="true" role="dialog" aria-labelledby="diff-modal-title"></div>
+  <div id="copy-notice-modal" class="hidden" aria-modal="true" role="dialog" aria-labelledby="copy-notice-title"></div>
   <div id="drop-overlay" class="hidden" aria-hidden="true">
     <div class="drop-card">Drop Markdown file or folder to open</div>
   </div>
@@ -433,6 +551,7 @@ mod tests {
             dirty: false,
             view_mode: ViewMode::Read,
             external_conflict: false,
+            allow_remote_images_once: false,
             line_ending: LineEnding::Lf,
             has_bom: false,
             editor_scroll_top: 0,
@@ -464,6 +583,7 @@ mod tests {
             dirty: false,
             view_mode: ViewMode::Read,
             external_conflict: false,
+            allow_remote_images_once: false,
             line_ending: LineEnding::Lf,
             has_bom: false,
             editor_scroll_top: 0,
@@ -501,6 +621,7 @@ mod tests {
             dirty: false,
             view_mode: ViewMode::Read,
             external_conflict: false,
+            allow_remote_images_once: false,
             line_ending: LineEnding::Lf,
             has_bom: false,
             editor_scroll_top: 0,
@@ -532,6 +653,7 @@ mod tests {
             dirty: false,
             view_mode: ViewMode::Read,
             external_conflict: false,
+            allow_remote_images_once: false,
             line_ending: LineEnding::Lf,
             has_bom: false,
             editor_scroll_top: 0,
@@ -555,11 +677,15 @@ mod tests {
 
     #[test]
     fn test_script_closing_tag_escaped_in_raw_source_json() {
-        let cfg = AppConfig::default();
+        let mut cfg = AppConfig::default();
+        cfg.set_session(vec![r"C:\secret\session_tab.md".to_string()], 0);
+        cfg.set_scroll_position(Path::new(r"C:\secret\scroll_file.md"), 250);
         let path = PathBuf::from(r"C:\docs\evil.md");
         let raw = "Hello </script><script>alert(1)</script> <!-- comment -->";
         let doc = render_markdown(raw);
-        let page = render_document_page(&DocumentPageContext {
+
+        // Read mode omits raw_markdown (fetched lazily on demand) and omits session/scroll paths.
+        let read_page = render_document_page(&DocumentPageContext {
             doc: &doc,
             raw_markdown: raw,
             file_path: Some(&path),
@@ -568,6 +694,36 @@ mod tests {
             dirty: false,
             view_mode: ViewMode::Read,
             external_conflict: false,
+            allow_remote_images_once: false,
+            line_ending: LineEnding::Lf,
+            has_bom: false,
+            editor_scroll_top: 0,
+            editor_sel_start: 0,
+            editor_sel_end: 0,
+            config: &cfg,
+            system_dark: false,
+            can_back: false,
+            can_forward: false,
+            is_associated: false,
+            tabs: &[],
+            themes: &[],
+        });
+        assert!(read_page.html.contains("\"raw_markdown\":\"\""));
+        assert!(read_page.html.contains("\"raw_markdown_loaded\":false"));
+        assert!(!read_page.html.contains("session_tab.md"));
+        assert!(!read_page.html.contains("scroll_file.md"));
+
+        // Split mode embeds raw_markdown safely escaped for `<script>`.
+        let page = render_document_page(&DocumentPageContext {
+            doc: &doc,
+            raw_markdown: raw,
+            file_path: Some(&path),
+            file_name: "evil.md",
+            is_untitled: false,
+            dirty: false,
+            view_mode: ViewMode::Split,
+            external_conflict: false,
+            allow_remote_images_once: false,
             line_ending: LineEnding::Lf,
             has_bom: false,
             editor_scroll_top: 0,
@@ -589,6 +745,9 @@ mod tests {
         assert!(!json_block.contains("<script"));
         assert!(!json_block.contains("</script"));
         assert!(json_block.contains(r"\u003c/script\u003e"));
+        assert!(json_block.contains("\"raw_markdown_loaded\":true"));
+        assert!(!json_block.contains("session_tab.md"));
+        assert!(!json_block.contains("scroll_file.md"));
     }
 
     #[test]
@@ -630,6 +789,7 @@ mod tests {
             dirty: false,
             view_mode: ViewMode::Read,
             external_conflict: false,
+            allow_remote_images_once: false,
             line_ending: LineEnding::Lf,
             has_bom: false,
             editor_scroll_top: 0,
@@ -669,6 +829,7 @@ mod tests {
             dirty: false,
             view_mode: ViewMode::Read,
             external_conflict: false,
+            allow_remote_images_once: false,
             line_ending: LineEnding::Lf,
             has_bom: false,
             editor_scroll_top: 0,
@@ -734,6 +895,7 @@ mod tests {
             dirty: false,
             view_mode: ViewMode::Read,
             external_conflict: false,
+            allow_remote_images_once: false,
             line_ending: LineEnding::Lf,
             has_bom: false,
             editor_scroll_top: 0,
@@ -750,6 +912,36 @@ mod tests {
         assert!(!read_page.html.contains("id=\"editor-pane\""));
         assert!(!read_page.html.contains("id=\"editor-resizer\""));
         assert!(read_page.html.contains("data-view-mode=\"read\""));
+        assert!(read_page
+            .html
+            .contains(r#"<meta name="referrer" content="no-referrer">"#));
+        assert!(!read_page.html.contains("/syntax.css"));
+
+        let code_doc = render_markdown("```rust\nfn main() {}\n```");
+        let code_read_page = render_document_page(&DocumentPageContext {
+            doc: &code_doc,
+            raw_markdown: "```rust\nfn main() {}\n```",
+            file_path: Some(Path::new(r"C:\docs\code.md")),
+            file_name: "code.md",
+            is_untitled: false,
+            dirty: false,
+            view_mode: ViewMode::Read,
+            external_conflict: false,
+            allow_remote_images_once: false,
+            line_ending: LineEnding::Lf,
+            has_bom: false,
+            editor_scroll_top: 0,
+            editor_sel_start: 0,
+            editor_sel_end: 0,
+            config: &cfg,
+            system_dark: false,
+            can_back: false,
+            can_forward: false,
+            is_associated: false,
+            tabs: &[],
+            themes: &[],
+        });
+        assert!(code_read_page.html.contains("/syntax.css"));
 
         let untitled_page = render_document_page(&DocumentPageContext {
             doc: &doc,
@@ -760,6 +952,7 @@ mod tests {
             dirty: true,
             view_mode: ViewMode::Split,
             external_conflict: false,
+            allow_remote_images_once: false,
             line_ending: LineEnding::Lf,
             has_bom: false,
             editor_scroll_top: 0,

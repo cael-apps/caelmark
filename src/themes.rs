@@ -1,8 +1,11 @@
 use crate::assets;
 use crate::markdown::{self, RenderedDocument};
 use serde::Serialize;
+use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 include!(concat!(env!("OUT_DIR"), "/builtin_themes.rs"));
 
@@ -111,8 +114,8 @@ pub fn list_themes_with_dir(user_dir: &Path) -> Vec<ThemeInfo> {
             if id.is_empty() {
                 continue;
             }
-            let css = read_capped_text(&path);
-            let name = parse_theme_display_name(&id, &css);
+            let css_header = read_header_text(&path, 1024);
+            let name = parse_theme_display_name(&id, &css_header);
             if let Some(existing) = themes.iter_mut().find(|t| t.id == id) {
                 existing.name = name;
                 existing.is_user = true;
@@ -131,23 +134,47 @@ pub fn list_themes_with_dir(user_dir: &Path) -> Vec<ThemeInfo> {
     themes
 }
 
-pub fn list_themes() -> Vec<ThemeInfo> {
-    list_themes_with_dir(&user_themes_dir())
+type ThemeCacheEntry = Option<(Instant, Vec<ThemeInfo>)>;
+static THEMES_CACHE: OnceLock<Mutex<ThemeCacheEntry>> = OnceLock::new();
+const THEMES_CACHE_TTL: Duration = Duration::from_secs(5);
+
+pub fn invalidate_themes_cache() {
+    if let Some(lock) = THEMES_CACHE.get() {
+        if let Ok(mut guard) = lock.lock() {
+            *guard = None;
+        }
+    }
 }
 
-fn read_capped_text(path: &Path) -> String {
+pub fn list_themes() -> Vec<ThemeInfo> {
+    let lock = THEMES_CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(guard) = lock.lock() {
+        if let Some((ts, ref cached)) = *guard {
+            if ts.elapsed() < THEMES_CACHE_TTL {
+                return cached.clone();
+            }
+        }
+    }
+    let fresh = list_themes_with_dir(&user_themes_dir());
+    if let Ok(mut guard) = lock.lock() {
+        *guard = Some((Instant::now(), fresh.clone()));
+    }
+    fresh
+}
+
+fn read_header_text(path: &Path, max_bytes: u64) -> String {
     let Ok(file) = std::fs::File::open(path) else {
         return String::new();
     };
     let mut bytes = Vec::new();
-    if file
-        .take(MAX_USER_CSS_BYTES as u64)
-        .read_to_end(&mut bytes)
-        .is_err()
-    {
+    if file.take(max_bytes).read_to_end(&mut bytes).is_err() {
         return String::new();
     }
     String::from_utf8_lossy(&bytes).into_owned()
+}
+
+fn read_capped_text(path: &Path) -> String {
+    read_header_text(path, MAX_USER_CSS_BYTES as u64)
 }
 
 pub fn resolve_theme_css_with_dir(id: &str, user_dir: &Path) -> String {
@@ -218,6 +245,357 @@ pub fn export_standalone_html(
     doc: &RenderedDocument,
     include_frontmatter: bool,
 ) -> String {
+    export_standalone_html_with_options(
+        title,
+        effective_theme,
+        theme_css,
+        custom_css,
+        doc,
+        include_frontmatter,
+        false,
+    )
+}
+
+pub fn export_standalone_html_with_options(
+    title: &str,
+    effective_theme: &str,
+    theme_css: &str,
+    custom_css: &str,
+    doc: &RenderedDocument,
+    include_frontmatter: bool,
+    block_remote_images: bool,
+) -> String {
+    export_html_internal(
+        title,
+        effective_theme,
+        theme_css,
+        custom_css,
+        doc,
+        include_frontmatter,
+        block_remote_images,
+        None,
+    )
+}
+
+fn strip_svg_tag_blocks(svg: &str, tag_lower: &str) -> String {
+    let open_needle = format!("<{tag_lower}");
+    let close_needle = format!("</{tag_lower}>");
+    let mut cur = svg.to_string();
+    loop {
+        let lower = cur.to_ascii_lowercase();
+        let Some(start) = lower.find(&open_needle) else {
+            break;
+        };
+        let after_open = start + open_needle.len();
+        if let Some(next_ch) = lower[after_open..].chars().next() {
+            if next_ch.is_ascii_alphanumeric() || next_ch == '-' || next_ch == '_' {
+                break;
+            }
+        }
+        let end = if let Some(close_rel) = lower[after_open..].find(&close_needle) {
+            after_open + close_rel + close_needle.len()
+        } else if let Some(gt_rel) = lower[after_open..].find('>') {
+            after_open + gt_rel + 1
+        } else {
+            cur.len()
+        };
+        cur.replace_range(start..end, "");
+    }
+    cur
+}
+
+/// Strips active script/event/foreignObject constructs from local SVG bytes before
+/// embedding them as `data:image/svg+xml;base64,...` inside a portable HTML export.
+fn sanitize_svg_for_data_uri(bytes: &[u8]) -> Vec<u8> {
+    let raw = String::from_utf8_lossy(bytes);
+    let mut cleaned = strip_svg_tag_blocks(&raw, "script");
+    cleaned = strip_svg_tag_blocks(&cleaned, "foreignobject");
+    // Neutralize inline event handler attributes (`onload=`, `onclick=`, etc.) and dangerous URI schemes.
+    let bytes_in = cleaned.as_bytes();
+    let mut out = String::with_capacity(cleaned.len());
+    let mut i = 0usize;
+    while i < bytes_in.len() {
+        // Strip `on[a-z]+\s*=\s*("..."|'...'|[^\s>]+)` inside tags.
+        if bytes_in[i].is_ascii_whitespace()
+            && i + 3 < bytes_in.len()
+            && bytes_in[i + 1].eq_ignore_ascii_case(&b'o')
+            && bytes_in[i + 2].eq_ignore_ascii_case(&b'n')
+            && bytes_in[i + 3].is_ascii_alphabetic()
+        {
+            let mut j = i + 3;
+            while j < bytes_in.len() && bytes_in[j].is_ascii_alphabetic() {
+                j += 1;
+            }
+            while j < bytes_in.len() && bytes_in[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if j < bytes_in.len() && bytes_in[j] == b'=' {
+                j += 1;
+                while j < bytes_in.len() && bytes_in[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if j < bytes_in.len() && (bytes_in[j] == b'"' || bytes_in[j] == b'\'') {
+                    let quote = bytes_in[j];
+                    j += 1;
+                    while j < bytes_in.len() && bytes_in[j] != quote {
+                        j += 1;
+                    }
+                    if j < bytes_in.len() {
+                        j += 1;
+                    }
+                } else {
+                    while j < bytes_in.len()
+                        && !bytes_in[j].is_ascii_whitespace()
+                        && bytes_in[j] != b'>'
+                    {
+                        j += 1;
+                    }
+                }
+                i = j;
+                continue;
+            }
+        }
+        let ch = cleaned[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    let lower = out.to_ascii_lowercase();
+    if lower.contains("javascript:")
+        || lower.contains("vbscript:")
+        || lower.contains("data:text/html")
+    {
+        let mut safe = out;
+        for bad in ["javascript:", "vbscript:", "data:text/html"] {
+            loop {
+                let l = safe.to_ascii_lowercase();
+                let Some(pos) = l.find(bad) else {
+                    break;
+                };
+                safe.replace_range(pos..pos + bad.len(), "blocked:");
+            }
+        }
+        return safe.into_bytes();
+    }
+    out.into_bytes()
+}
+
+fn resolve_cached_data_uri(
+    uri_path: &str,
+    doc_dir: &Path,
+    git_root: Option<&Path>,
+    max_encoded_bytes: usize,
+    encoded_bytes: &mut usize,
+    cache: &mut HashMap<String, Option<String>>,
+) -> Option<String> {
+    use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+    use base64::Engine;
+
+    if let Some(cached) = cache.get(uri_path) {
+        return cached.clone();
+    }
+    if uri_path.is_empty() || *encoded_bytes >= max_encoded_bytes {
+        cache.insert(uri_path.to_string(), None);
+        return None;
+    }
+    // Base64 expands 3 bytes into 4; cap raw read to 3/4 of remaining encoded budget.
+    let remaining_encoded = max_encoded_bytes - *encoded_bytes;
+    let max_raw = ((remaining_encoded / 4) * 3) as u64;
+    let limit = max_raw.min(crate::protocol::MAX_MDFILE_BYTES);
+    if limit == 0 {
+        cache.insert(uri_path.to_string(), None);
+        return None;
+    }
+    let resolved = match crate::protocol::resolve_mdfile_request_with_limit(
+        uri_path, doc_dir, git_root, limit,
+    ) {
+        Ok(media) => {
+            let payload_bytes = if media.mime == "image/svg+xml" {
+                sanitize_svg_for_data_uri(&media.bytes)
+            } else {
+                media.bytes
+            };
+            let b64 = BASE64_STANDARD.encode(&payload_bytes);
+            let data_uri = format!("data:{};base64,{b64}", media.mime);
+            if *encoded_bytes + data_uri.len() <= max_encoded_bytes {
+                *encoded_bytes += data_uri.len();
+                Some(data_uri)
+            } else {
+                None
+            }
+        }
+        Err(_) => None,
+    };
+    cache.insert(uri_path.to_string(), resolved.clone());
+    resolved
+}
+
+fn rewrite_html_attr_values<F>(html: &str, attr_name: &str, mut transform: F) -> String
+where
+    F: FnMut(&str) -> Option<String>,
+{
+    let needle = format!("{attr_name}=\"");
+    if !html.contains(&needle) {
+        return html.to_string();
+    }
+    let mut out = String::with_capacity(html.len());
+    let mut cursor = 0usize;
+    while let Some(rel_idx) = html[cursor..].find(&needle) {
+        let abs_idx = cursor + rel_idx;
+        let boundary_ok = abs_idx == 0
+            || html.as_bytes()[abs_idx - 1].is_ascii_whitespace()
+            || html.as_bytes()[abs_idx - 1] == b'<';
+        let val_start = abs_idx + needle.len();
+        let Some(end_quote_rel) = html[val_start..].find('"') else {
+            break;
+        };
+        let val_end = val_start + end_quote_rel;
+        if boundary_ok {
+            let val = &html[val_start..val_end];
+            if let Some(new_val) = transform(val) {
+                out.push_str(&html[cursor..val_start]);
+                out.push_str(&new_val);
+                cursor = val_end;
+                continue;
+            }
+        }
+        out.push_str(&html[cursor..val_end]);
+        cursor = val_end;
+    }
+    out.push_str(&html[cursor..]);
+    out
+}
+
+pub fn inline_mdfile_images(
+    html: &str,
+    doc_dir: &Path,
+    git_root: Option<&Path>,
+    max_encoded_bytes: usize,
+) -> String {
+    let origin = crate::protocol::MDFILE_ORIGIN;
+    if !html.contains(origin) {
+        return html.to_string();
+    }
+
+    let mut encoded_bytes = 0usize;
+    let mut cache: HashMap<String, Option<String>> = HashMap::new();
+
+    // Rewrite `src="http://mdfile.localhost/..."`
+    let after_src = rewrite_html_attr_values(html, "src", |val| {
+        let uri_path = val.strip_prefix(origin)?;
+        let data_uri = resolve_cached_data_uri(
+            uri_path,
+            doc_dir,
+            git_root,
+            max_encoded_bytes,
+            &mut encoded_bytes,
+            &mut cache,
+        );
+        // Never leak internal `mdfile.localhost/up/N/...` paths if inlining fails.
+        Some(data_uri.unwrap_or_default())
+    });
+
+    // Rewrite `<source srcset="http://mdfile.localhost/... 2x, ...">`
+    rewrite_html_attr_values(&after_src, "srcset", |val| {
+        if !val.contains(origin) {
+            return None;
+        }
+        let mut kept_parts = Vec::new();
+        for part in val.split(',') {
+            let trimmed = part.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let mut ws = trimmed.splitn(2, char::is_whitespace);
+            let url = ws.next().unwrap_or("");
+            let descriptor = ws.next().map(str::trim).unwrap_or("");
+            if let Some(uri_path) = url.strip_prefix(origin) {
+                if let Some(data_uri) = resolve_cached_data_uri(
+                    uri_path,
+                    doc_dir,
+                    git_root,
+                    max_encoded_bytes,
+                    &mut encoded_bytes,
+                    &mut cache,
+                ) {
+                    if descriptor.is_empty() {
+                        kept_parts.push(data_uri);
+                    } else {
+                        kept_parts.push(format!("{data_uri} {descriptor}"));
+                    }
+                }
+            } else {
+                kept_parts.push(trimmed.to_string());
+            }
+        }
+        Some(kept_parts.join(", "))
+    })
+}
+
+fn strip_disallowed_export_urls(html: &str, strip_remote: bool) -> String {
+    let origin = crate::protocol::MDFILE_ORIGIN;
+    let is_disallowed = |url: &str| -> bool {
+        let lower = url.trim().to_ascii_lowercase();
+        url.starts_with(origin)
+            || (strip_remote && (lower.starts_with("https://") || lower.starts_with("http://")))
+    };
+
+    let after_src =
+        rewrite_html_attr_values(html, "src", |val| is_disallowed(val).then(String::new));
+
+    rewrite_html_attr_values(&after_src, "srcset", |val| {
+        let mut changed = false;
+        let mut kept = Vec::new();
+        for part in val.split(',') {
+            let trimmed = part.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let url = trimmed.split_whitespace().next().unwrap_or("");
+            if is_disallowed(url) {
+                changed = true;
+            } else {
+                kept.push(trimmed.to_string());
+            }
+        }
+        changed.then(|| kept.join(", "))
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn export_portable_html(
+    title: &str,
+    effective_theme: &str,
+    theme_css: &str,
+    custom_css: &str,
+    doc: &RenderedDocument,
+    include_frontmatter: bool,
+    block_remote_images: bool,
+    doc_dir: Option<&Path>,
+    git_root: Option<&Path>,
+) -> String {
+    export_html_internal(
+        title,
+        effective_theme,
+        theme_css,
+        custom_css,
+        doc,
+        include_frontmatter,
+        block_remote_images,
+        doc_dir.map(|d| (d, git_root)),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn export_html_internal(
+    title: &str,
+    effective_theme: &str,
+    theme_css: &str,
+    custom_css: &str,
+    doc: &RenderedDocument,
+    include_frontmatter: bool,
+    block_remote_images: bool,
+    inline_images_ctx: Option<(&Path, Option<&Path>)>,
+) -> String {
     let viewer_css = neutralize_style_close(
         &assets::get_asset("/viewer.css")
             .map(|a| String::from_utf8_lossy(&a.bytes).into_owned())
@@ -230,6 +608,11 @@ pub fn export_standalone_html(
         "dark"
     } else {
         "light"
+    };
+    let img_src = if block_remote_images {
+        "img-src data:;"
+    } else {
+        "img-src https: data:;"
     };
 
     let fm_html = if include_frontmatter && !doc.frontmatter.is_empty() {
@@ -250,13 +633,23 @@ pub fn export_standalone_html(
     };
 
     let safe_title = escape_html_text(title);
+    let inlined_html = match inline_images_ctx {
+        Some((dir, git_root)) => {
+            inline_mdfile_images(&doc.html_body, dir, git_root, 24 * 1024 * 1024)
+        }
+        None => doc.html_body.clone(),
+    };
+    // Always strip un-inlined internal `mdfile` URLs; also strip remote `https://` URLs when
+    // Strict Offline Mode is enabled so viewers that ignore `<meta>` CSP cannot phone home.
+    let body_html = strip_disallowed_export_urls(&inlined_html, block_remote_images);
     format!(
         r#"<!DOCTYPE html>
 <html lang="en" data-theme="{safe_theme}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src https: data:;">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; {img_src}">
 <title>{safe_title}</title>
 <style>
 {viewer_css}
@@ -277,11 +670,10 @@ html, body {{
 <body>
 <main id="doc-wrapper">
   {fm_html}
-  <article id="doc-content" class="markdown-body">{body}</article>
+  <article id="doc-content" class="markdown-body">{body_html}</article>
 </main>
 </body>
-</html>"#,
-        body = doc.html_body
+</html>"#
     )
 }
 
@@ -504,6 +896,7 @@ mod tests {
             &doc,
             false,
         );
+        assert!(html.contains(r#"<meta name="referrer" content="no-referrer">"#));
         assert!(html.contains(
             r#"<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src https: data:;">"#
         ));
@@ -511,6 +904,58 @@ mod tests {
         assert!(!html.contains("</StYlE><script>"));
         assert!(!html.contains("</style><img"));
         assert!(html.contains(r"<\/style><script>"));
+
+        let offline_html =
+            export_standalone_html_with_options("Offline Doc", "light", "", "", &doc, false, true);
+        assert!(offline_html.contains(r#"<meta name="referrer" content="no-referrer">"#));
+        assert!(offline_html.contains(
+            r#"<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:;">"#
+        ));
+
+        let dir = TempDir::new().unwrap();
+        let png_bytes = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR";
+        std::fs::write(dir.path().join("pic.png"), png_bytes).unwrap();
+        std::fs::write(
+            dir.path().join("icon.svg"),
+            b"<svg xmlns=\"http://www.w3.org/2000/svg\" onload=\"alert(1)\"><script>evil()</script><foreignObject>bad</foreignObject><circle r=\"4\"/></svg>",
+        )
+        .unwrap();
+        let img_doc = render_markdown(
+            "![local](pic.png)\n![dup](pic.png)\n![remote](https://tracker.example/p.png)\n<picture><source srcset=\"icon.svg 2x\"><img src=\"pic.png\" alt=\"p\"></picture>",
+        );
+        let portable = export_portable_html(
+            "Portable",
+            "light",
+            "",
+            "",
+            &img_doc,
+            false,
+            true,
+            Some(dir.path()),
+            None,
+        );
+        assert!(portable.contains("src=\"data:image/png;base64,"));
+        assert!(portable.contains("srcset=\"data:image/svg+xml;base64,"));
+        assert!(portable.contains(" 2x\""));
+        assert!(portable.contains("img-src data:;"));
+        // Strict offline export must strip remote tracking URLs from HTML source too.
+        assert!(!portable.contains("https://tracker.example/p.png"));
+        assert!(!portable.contains(crate::protocol::MDFILE_ORIGIN));
+        // Decode inlined SVG and confirm script/onload/foreignObject were stripped.
+        use base64::Engine;
+        let svg_marker = "data:image/svg+xml;base64,";
+        let s_idx = portable.find(svg_marker).unwrap() + svg_marker.len();
+        let s_end = portable[s_idx..].find([' ', '"']).unwrap() + s_idx;
+        let svg_decoded = String::from_utf8(
+            base64::engine::general_purpose::STANDARD
+                .decode(&portable[s_idx..s_end])
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(!svg_decoded.contains("<script"));
+        assert!(!svg_decoded.contains("onload"));
+        assert!(!svg_decoded.contains("foreignObject"));
+        assert!(svg_decoded.contains("<circle"));
     }
 
     #[test]
@@ -605,14 +1050,21 @@ mod tests {
                 let muted = hex("--text-muted");
                 let accent = hex("--accent");
                 let accent_fg = hex("--accent-fg");
+                let alert_tip = hex("--alert-tip");
+                let alert_warn = hex("--alert-warning");
+                let alert_caution = hex("--alert-caution");
 
                 for (label, fg_c, bg_c) in [
                     ("text/bg", text, bg),
                     ("text/bg-toolbar", text, bg_tb),
                     ("text-muted/bg", muted, bg),
                     ("text-muted/bg-elevated", muted, bg_elev),
+                    ("text-muted/bg-toolbar", muted, bg_tb),
                     ("accent/bg", accent, bg),
                     ("accent-fg/accent", accent_fg, accent),
+                    ("alert-warning/bg-toolbar", alert_warn, bg_tb),
+                    ("alert-tip/bg-elevated", alert_tip, bg_elev),
+                    ("alert-caution/bg-elevated", alert_caution, bg_elev),
                 ] {
                     let ratio = wcag_contrast_ratio(fg_c, bg_c);
                     assert!(

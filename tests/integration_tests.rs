@@ -76,6 +76,7 @@ Inline math $E = mc^2$\n\n\
         dirty: false,
         view_mode: caelmark::config::ViewMode::Read,
         external_conflict: false,
+        allow_remote_images_once: false,
         line_ending: caelmark::storage::LineEnding::Lf,
         has_bom: false,
         editor_scroll_top: 0,
@@ -105,7 +106,8 @@ Inline math $E = mc^2$\n\n\
     assert!(page.html.contains("id=\"drop-overlay\""));
     assert!(page.html.contains("id=\"lightbox\""));
     assert!(page.html.contains("id=\"context-menu\""));
-    assert!(page.html.contains("id=\"doc-stats\""));
+    assert!(page.html.contains("id=\"status-bar\""));
+    assert!(!page.html.contains("id=\"doc-stats\""));
     assert!(rendered.word_count > 0);
     assert!(rendered.reading_minutes >= 1);
 

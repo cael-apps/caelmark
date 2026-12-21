@@ -1,32 +1,32 @@
 #[cfg(target_os = "windows")]
 use crate::app_state::to_wry_theme;
 use crate::app_state::{
-    apply_window_appearance, confirm_all_dirty_tabs_for_close, confirm_replace_active_tab_if_dirty,
-    effective_theme_str, load_document_into_state, open_external_with_policy,
-    open_path_in_background_tab, open_path_in_new_or_existing_tab, open_path_in_new_tab,
-    open_workspace_folder, prompt_confirm_discard_reload, prompt_unsaved_changes,
-    push_tabs_and_title, read_state, reload_current_file, save_scroll_for_active_tab,
-    save_session_state, save_tab_to_disk, save_window_geometry, show_unc_blocked_dialog,
-    step_history, sync_window_for_active_tab, validate_external_open_path, write_state,
-    HistoryStatePayload, LinkPreviewPayload, LoadDocOptions, PendingExternalAction, PreviewJob,
-    PreviewWorker, SavePromptResult, SharedDocState, UserEvent,
+    apply_window_appearance, clear_webview_profile_best_effort, confirm_all_dirty_tabs_for_close,
+    confirm_replace_active_tab_if_dirty, effective_theme_str, hydrate_active_tab_if_needed,
+    load_document_into_state, open_external_with_policy, open_path_in_background_tab,
+    open_path_in_new_or_existing_tab, open_path_in_new_tab, prompt_confirm_discard_reload,
+    prompt_unsaved_changes, push_tabs_and_title, read_state, reload_current_file,
+    save_scroll_for_active_tab, save_session_state, save_tab_to_disk, save_window_geometry,
+    show_unc_blocked_dialog, spawn_workspace_folder_scan, step_history, sync_window_for_active_tab,
+    validate_external_open_path, write_state, BackgroundWorkers, BacklinksJob, DiffJob,
+    HistoryStatePayload, HtmlExportJob, LinkPreviewPayload, LoadDocOptions, PendingExternalAction,
+    PreviewJob, PreviewWorker, SavePromptResult, SearchJob, SharedDocState, UserEvent,
+    WorkspaceScanJob,
 };
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
 use caelmark::config::{self, ViewMode};
 use caelmark::fonts;
-use caelmark::markdown;
+use caelmark::markdown::{self, RenderOptions};
 use caelmark::protocol::{self, HistoryEntry, LinkAction};
 use caelmark::single_instance;
 use caelmark::storage;
 use caelmark::template;
 use caelmark::themes;
-use caelmark::updater;
 use caelmark::util;
 use caelmark::watcher::FileWatcher;
 use caelmark::windows_assoc;
-use caelmark::workspace;
-use percent_encoding::percent_decode_str;
+use percent_encoding::{percent_decode_str, utf8_percent_encode, NON_ALPHANUMERIC};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, RwLock};
@@ -50,6 +50,7 @@ pub struct IpcContext<'a> {
     pub last_logical_size: Option<(u32, u32)>,
     pub last_phys_pos: Option<(i32, i32)>,
     pub preview_worker: &'a PreviewWorker,
+    pub bg_workers: &'a BackgroundWorkers,
     pub pending_close_token: &'a mut Option<u64>,
     pub pending_external_action: &'a mut Option<(u64, PendingExternalAction)>,
     pub control_flow: &'a mut ControlFlow,
@@ -96,14 +97,7 @@ pub fn execute_external_action(action: PendingExternalAction, ctx: &mut IpcConte
             }
         }
         PendingExternalAction::FolderDropped(dir_path) => {
-            open_workspace_folder(
-                ctx.shared,
-                ctx.config_path,
-                ctx.watcher,
-                ctx.window,
-                ctx.webview,
-                &dir_path,
-            );
+            spawn_workspace_folder_scan(ctx.proxy, &dir_path);
         }
         PendingExternalAction::ExternalOpen(path_opt) => {
             if let Some(path) = path_opt {
@@ -241,6 +235,32 @@ pub fn handle_ipc_message(msg: &str, ctx: &mut IpcContext<'_>) {
                 if protocol::is_unc_path_str(p) || !protocol::is_markdown_path(&path) {
                     return;
                 }
+                let target_line = val
+                    .get("line")
+                    .and_then(|v| v.as_u64())
+                    .map(|n| n.min(5_000_000) as usize);
+                let find_query = val
+                    .get("find_query")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.chars().take(200).collect::<String>());
+                // Fast-path: jumping to a line inside the already-active file avoids a reload.
+                let is_same_active = {
+                    let st = read_state(ctx.shared);
+                    st.active_tab()
+                        .current_file
+                        .as_ref()
+                        .is_some_and(|cur| util::paths_equal(cur, &path))
+                };
+                if is_same_active {
+                    if let Some(line) = target_line {
+                        let q_json =
+                            template::safe_json_for_script_tag(&find_query.unwrap_or_default());
+                        let _ = ctx.webview.evaluate_script(&format!(
+                            "window.__caelmarkJumpToLine && window.__caelmarkJumpToLine({line}, {q_json});"
+                        ));
+                    }
+                    return;
+                }
                 if !apply_optional_active_draft(ctx.shared, &val) {
                     return;
                 }
@@ -253,7 +273,7 @@ pub fn handle_ipc_message(msg: &str, ctx: &mut IpcContext<'_>) {
                 ) {
                     return;
                 }
-                if let Some(url) = load_document_into_state(
+                if let Some(mut url) = load_document_into_state(
                     ctx.shared,
                     ctx.config_path,
                     ctx.watcher,
@@ -265,6 +285,14 @@ pub fn handle_ipc_message(msg: &str, ctx: &mut IpcContext<'_>) {
                         push_history: true,
                     },
                 ) {
+                    if let Some(line) = target_line {
+                        let sep = if url.contains('?') { '&' } else { '?' };
+                        url.push_str(&format!("{sep}line={line}"));
+                        if let Some(q) = find_query.filter(|s| !s.is_empty()) {
+                            let enc = utf8_percent_encode(&q, NON_ALPHANUMERIC).to_string();
+                            url.push_str(&format!("&q={enc}"));
+                        }
+                    }
                     let _ = ctx.webview.load_url(&url);
                 }
             }
@@ -347,6 +375,7 @@ pub fn handle_ipc_message(msg: &str, ctx: &mut IpcContext<'_>) {
                     }
                 };
                 if let Some((version, frag, scroll, departing)) = nav_opt {
+                    let _ = hydrate_active_tab_if_needed(ctx.shared);
                     if let Some((dep_file, dep_y)) = departing {
                         if let Ok(updated) = config::update_at(ctx.config_path, |cfg| {
                             cfg.set_scroll_position(&dep_file, dep_y);
@@ -410,6 +439,7 @@ pub fn handle_ipc_message(msg: &str, ctx: &mut IpcContext<'_>) {
                     let tab = st.active_tab_mut();
                     (version, tab.pending_fragment.take(), tab.scroll_y)
                 };
+                let _ = hydrate_active_tab_if_needed(ctx.shared);
                 save_session_state(ctx.config_path, ctx.shared);
                 sync_window_for_active_tab(ctx.shared, ctx.watcher, ctx.window);
                 let mdapp = protocol::MDAPP_ORIGIN;
@@ -503,6 +533,8 @@ pub fn handle_ipc_message(msg: &str, ctx: &mut IpcContext<'_>) {
                 tab.view_mode = mode;
                 if mode != ViewMode::Read {
                     tab.ensure_saved_baseline();
+                } else if !tab.dirty {
+                    tab.saved_markdown_lf = None;
                 }
             }
             if dirty_changed {
@@ -547,7 +579,7 @@ pub fn handle_ipc_message(msg: &str, ctx: &mut IpcContext<'_>) {
                 );
                 return;
             }
-            let (tab_id, epoch, dirty_changed) = {
+            let (tab_id, epoch, dirty_changed, enable_wikilinks) = {
                 let mut st = write_state(ctx.shared);
                 let active_id = st.active_tab_id;
                 let req_tab_id = val
@@ -566,6 +598,7 @@ pub fn handle_ipc_message(msg: &str, ctx: &mut IpcContext<'_>) {
                     active_id,
                     st.preview_epoch.load(Ordering::Relaxed),
                     dirty_changed,
+                    st.config.enable_wikilinks,
                 )
             };
             if dirty_changed {
@@ -576,7 +609,267 @@ pub fn handle_ipc_message(msg: &str, ctx: &mut IpcContext<'_>) {
                 seq,
                 tab_id,
                 markdown: raw_md.to_string(),
+                enable_wikilinks,
             });
+        }
+        "get_raw_markdown" => {
+            let seq = val.get("seq").and_then(|v| v.as_u64()).unwrap_or(0);
+            let payload_json = {
+                let mut st = write_state(ctx.shared);
+                let active_id = st.active_tab_id;
+                let req_tab_id = val
+                    .get("tab_id")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(active_id);
+                if req_tab_id != active_id {
+                    None
+                } else {
+                    let tab = st.active_tab_mut();
+                    let baseline = tab.ensure_saved_baseline().to_string();
+                    Some(template::safe_json_for_script_tag(&serde_json::json!({
+                        "tab_id": active_id,
+                        "seq": seq,
+                        "raw_markdown": tab.raw_markdown,
+                        "saved_baseline_lf": baseline,
+                        "dirty": tab.dirty,
+                    })))
+                }
+            };
+            if let Some(json) = payload_json {
+                let _ = ctx.webview.evaluate_script(&format!(
+                    "window.__caelmarkRawMarkdown && window.__caelmarkRawMarkdown({json});"
+                ));
+            }
+        }
+        "toggle_task_item" => {
+            if !apply_optional_active_draft(ctx.shared, &val) {
+                return;
+            }
+            let Some(line) = val.get("line").and_then(|v| v.as_u64()).map(|n| n as usize) else {
+                return;
+            };
+            let result = {
+                let mut st = write_state(ctx.shared);
+                let active_id = st.active_tab_id;
+                let enable_wikilinks = st.config.enable_wikilinks;
+                let (current_raw, in_editor) = {
+                    let tab = st.active_tab();
+                    (tab.raw_markdown.clone(), tab.view_mode != ViewMode::Read)
+                };
+                if let Some(updated_md) = markdown::toggle_task_checkbox_line(&current_raw, line) {
+                    let _ = st.apply_tab_draft(active_id, &updated_md);
+                    let doc = markdown::render_markdown_with_options(
+                        &updated_md,
+                        RenderOptions {
+                            sourcepos: in_editor,
+                            enable_wikilinks,
+                        },
+                    );
+                    let (dirty, saved_baseline_lf) = {
+                        let tab = st.active_tab_mut();
+                        let baseline = tab.ensure_saved_baseline().to_string();
+                        (tab.dirty, baseline)
+                    };
+                    let json = template::safe_json_for_script_tag(&serde_json::json!({
+                        "raw_markdown": updated_md,
+                        "saved_baseline_lf": saved_baseline_lf,
+                        "dirty": dirty,
+                        "html_body": doc.html_body,
+                        "toc": doc.toc,
+                        "frontmatter": doc.frontmatter,
+                        "has_math": doc.has_math,
+                        "has_mermaid": doc.has_mermaid,
+                        "remote_image_count": doc.remote_image_count,
+                        "word_count": doc.word_count,
+                        "reading_minutes": doc.reading_minutes,
+                        "file_bytes": updated_md.len(),
+                        "render_time_us": doc.render_time_us,
+                    }));
+                    st.active_tab_mut().rendered = Some(doc);
+                    Some(json)
+                } else {
+                    None
+                }
+            };
+            if let Some(json) = result {
+                push_tabs_and_title(ctx.shared, ctx.window, ctx.webview);
+                let _ = ctx.webview.evaluate_script(&format!(
+                    "window.__caelmarkTaskToggled && window.__caelmarkTaskToggled({json});"
+                ));
+            }
+        }
+        "save_pasted_image" => {
+            let mime = val.get("mime").and_then(|v| v.as_str()).unwrap_or("");
+            let Some(b64) = val.get("base64").and_then(|v| v.as_str()) else {
+                return;
+            };
+            if b64.is_empty() || b64.len() > 21 * 1024 * 1024 {
+                let _ = ctx.webview.evaluate_script(
+                    "window.__caelmarkToast && window.__caelmarkToast(\"Image exceeds maximum paste size (15 MB).\");",
+                );
+                return;
+            }
+            let (doc_path_opt, assets_folder) = {
+                let st = read_state(ctx.shared);
+                (
+                    st.active_tab().current_file.clone(),
+                    st.config.image_assets_folder.clone(),
+                )
+            };
+            let Some(doc_path) = doc_path_opt else {
+                let _ = ctx.webview.evaluate_script(
+                    "window.__caelmarkToast && window.__caelmarkToast(\"Save this document first before pasting images.\");",
+                );
+                return;
+            };
+            let Ok(bytes) = BASE64_STANDARD.decode(b64) else {
+                let _ = ctx.webview.evaluate_script(
+                    "window.__caelmarkToast && window.__caelmarkToast(\"Invalid clipboard image data.\");",
+                );
+                return;
+            };
+            match storage::save_pasted_image(&doc_path, &assets_folder, mime, &bytes) {
+                Ok(rel_path) => {
+                    let json = template::safe_json_for_script_tag(&rel_path);
+                    let _ = ctx.webview.evaluate_script(&format!(
+                        "window.__caelmarkInsertImage && window.__caelmarkInsertImage({json});"
+                    ));
+                }
+                Err(e) => {
+                    let msg =
+                        template::safe_json_for_script_tag(&format!("Image paste failed: {e}"));
+                    let _ = ctx.webview.evaluate_script(&format!(
+                        "window.__caelmarkToast && window.__caelmarkToast({msg});"
+                    ));
+                }
+            }
+        }
+        "compute_diff" => {
+            if !apply_optional_active_draft(ctx.shared, &val) {
+                return;
+            }
+            let mode = val
+                .get("mode")
+                .and_then(|v| v.as_str())
+                .unwrap_or("unsaved")
+                .to_string();
+            let job = {
+                let mut st = write_state(ctx.shared);
+                let doc_version = st.doc_version;
+                let tab = st.active_tab_mut();
+                DiffJob {
+                    doc_version,
+                    mode,
+                    title: tab.display_title(),
+                    current_draft: tab.raw_markdown.clone(),
+                    saved_baseline: tab.ensure_saved_baseline().to_string(),
+                    file_path: tab.current_file.clone(),
+                }
+            };
+            ctx.bg_workers.submit_diff(job);
+        }
+        "allow_remote_images_tab" => {
+            if !apply_optional_active_draft(ctx.shared, &val) {
+                return;
+            }
+            let scroll = val
+                .get("from_scroll_y")
+                .and_then(|v| v.as_i64())
+                .map(|n| n.clamp(0, 5_000_000) as i32);
+            let ver = {
+                let mut st = write_state(ctx.shared);
+                let tab = st.active_tab_mut();
+                tab.allow_remote_images_once = true;
+                if let Some(y) = scroll {
+                    tab.scroll_y = y;
+                }
+                st.doc_version += 1;
+                st.bump_preview_epoch();
+                st.doc_version
+            };
+            let _ = ctx.webview.load_url(&format!(
+                "{}/doc?v={ver}&preserve=1",
+                protocol::MDAPP_ORIGIN
+            ));
+        }
+        "search_workspace" => {
+            let seq = val.get("seq").and_then(|v| v.as_u64()).unwrap_or(0);
+            let query = val
+                .get("query")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let case_sensitive = val
+                .get("case_sensitive")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let scan_params = {
+                let st = read_state(ctx.shared);
+                let tab = st.active_tab();
+                tab.doc_dir.clone().map(|d| (d, tab.git_root.clone()))
+            };
+            if let Some((doc_dir, git_root)) = scan_params {
+                ctx.bg_workers.submit_search(SearchJob {
+                    seq,
+                    doc_dir,
+                    git_root,
+                    query,
+                    case_sensitive,
+                });
+            }
+        }
+        "find_backlinks" => {
+            let params = {
+                let st = read_state(ctx.shared);
+                let tab = st.active_tab();
+                match (&tab.current_file, &tab.doc_dir) {
+                    (Some(cur), Some(dir)) => Some(BacklinksJob {
+                        doc_version: st.doc_version,
+                        current_file: cur.clone(),
+                        doc_dir: dir.clone(),
+                        git_root: tab.git_root.clone(),
+                    }),
+                    _ => None,
+                }
+            };
+            if let Some(job) = params {
+                ctx.bg_workers.submit_backlinks(job);
+            }
+        }
+        "get_metrics" => {
+            ctx.bg_workers.submit_metrics();
+        }
+        "clear_reading_history" => {
+            let disable_persistence = val
+                .get("disable_persistence")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            if let Ok(updated) = config::update_at(ctx.config_path, |cfg| {
+                cfg.clear_reading_history();
+                if disable_persistence {
+                    cfg.restore_session = false;
+                    cfg.remember_scroll_position = false;
+                }
+            }) {
+                let (restore_on, scroll_on) = {
+                    let mut st = write_state(ctx.shared);
+                    st.config = updated;
+                    st.clear_all_tab_histories();
+                    (
+                        st.config.restore_session,
+                        st.config.remember_scroll_position,
+                    )
+                };
+                let msg = if disable_persistence {
+                    "Cleared all reading history and disabled session/scroll persistence."
+                } else {
+                    "Cleared recent files, saved scroll positions, and navigation history."
+                };
+                let msg_json = template::safe_json_for_script_tag(&msg);
+                let _ = ctx.webview.evaluate_script(&format!(
+                    "try {{ sessionStorage.removeItem('caelmark_reload_state'); }} catch (_) {{}} window.__caelmarkHistoryCleared && window.__caelmarkHistoryCleared({{ restore_session: {restore_on}, remember_scroll_position: {scroll_on}, message: {msg_json} }});"
+                ));
+            }
         }
         "save_file" | "save_file_as" => {
             let tab_id = read_state(ctx.shared).active_tab_id;
@@ -858,9 +1151,9 @@ pub fn handle_ipc_message(msg: &str, ctx: &mut IpcContext<'_>) {
                             let mut cmd = std::process::Command::new(exe);
                             cmd.arg("--new-window");
                             if let Some(f) = fragment.filter(|f| !f.is_empty()) {
-                                cmd.arg("--fragment").arg(f);
+                                cmd.arg(format!("--fragment={f}"));
                             }
-                            let _ = cmd.arg(clean).spawn();
+                            let _ = cmd.arg("--").arg(clean).spawn();
                         }
                     }
                     LinkAction::Anchor(fragment) => {
@@ -868,9 +1161,9 @@ pub fn handle_ipc_message(msg: &str, ctx: &mut IpcContext<'_>) {
                             let mut cmd = std::process::Command::new(exe);
                             cmd.arg("--new-window");
                             if !fragment.is_empty() {
-                                cmd.arg("--fragment").arg(fragment);
+                                cmd.arg(format!("--fragment={fragment}"));
                             }
-                            let _ = cmd.arg(util::strip_verbatim(&cur)).spawn();
+                            let _ = cmd.arg("--").arg(util::strip_verbatim(&cur)).spawn();
                         }
                     }
                     other => {
@@ -983,19 +1276,18 @@ pub fn handle_ipc_message(msg: &str, ctx: &mut IpcContext<'_>) {
                 reload_current_file(ctx.shared, ctx.window, ctx.webview, &p, true);
             }
         }
-        "export_html" => {
+        "export_html" | "export_portable_html" => {
             if !apply_optional_active_draft(ctx.shared, &val) {
                 return;
             }
-            let export_data = {
+            let inline_images = action == "export_portable_html";
+            let export_meta = {
                 let st = read_state(ctx.shared);
                 let tab = st.active_tab();
-                let rendered_opt = if tab.dirty {
-                    Some(markdown::render_markdown(&tab.raw_markdown))
+                let has_doc = tab.current_file.is_some() || tab.is_untitled;
+                if !has_doc {
+                    None
                 } else {
-                    tab.rendered.clone()
-                };
-                rendered_opt.map(|doc| {
                     let title = tab.display_title();
                     let default_name = tab
                         .current_file
@@ -1004,33 +1296,63 @@ pub fn handle_ipc_message(msg: &str, ctx: &mut IpcContext<'_>) {
                         .and_then(|s| s.to_str())
                         .map(|s| format!("{s}.html"))
                         .unwrap_or_else(|| "document.html".to_string());
-                    let eff_theme = effective_theme_str(st.config.theme, st.system_dark);
-                    let theme_css = themes::resolve_theme_css(&st.config.color_theme);
-                    let custom_css = themes::load_custom_css();
-                    let html = themes::export_standalone_html(
-                        &title,
-                        eff_theme,
-                        &theme_css,
-                        &custom_css,
-                        &doc,
+                    let needs_rerender = tab.dirty || tab.view_mode != ViewMode::Read;
+                    Some((
+                        default_name,
+                        title,
+                        effective_theme_str(st.config.theme, st.system_dark),
+                        st.config.color_theme.clone(),
+                        if needs_rerender {
+                            Some(tab.raw_markdown.clone())
+                        } else {
+                            None
+                        },
+                        if needs_rerender {
+                            None
+                        } else {
+                            tab.rendered.clone()
+                        },
+                        st.config.enable_wikilinks,
                         st.config.print.include_frontmatter,
-                    );
-                    (default_name, html)
-                })
+                        st.config.block_remote_images,
+                        tab.doc_dir.clone(),
+                        tab.git_root.clone(),
+                    ))
+                }
             };
-            if let Some((default_name, html)) = export_data {
+            if let Some((
+                default_name,
+                title,
+                eff_theme,
+                color_theme,
+                raw_markdown,
+                cached_doc,
+                enable_wikilinks,
+                include_frontmatter,
+                block_remote_images,
+                doc_dir,
+                git_root,
+            )) = export_meta
+            {
                 if let Some(save_path) = rfd::FileDialog::new()
                     .add_filter("HTML Document", &["html", "htm"])
                     .set_file_name(&default_name)
                     .save_file()
                 {
-                    if let Err(e) = std::fs::write(&save_path, html) {
-                        rfd::MessageDialog::new()
-                            .set_level(rfd::MessageLevel::Error)
-                            .set_title("CaelMark — Export Failed")
-                            .set_description(format!("{}\n\n{e}", save_path.display()))
-                            .show();
-                    }
+                    ctx.bg_workers.submit_html_export(HtmlExportJob {
+                        save_path,
+                        inline_images,
+                        title,
+                        eff_theme,
+                        color_theme,
+                        raw_markdown,
+                        cached_doc,
+                        enable_wikilinks,
+                        include_frontmatter,
+                        block_remote_images,
+                        doc_dir,
+                        git_root,
+                    });
                 }
             }
         }
@@ -1077,7 +1399,9 @@ pub fn handle_ipc_message(msg: &str, ctx: &mut IpcContext<'_>) {
                     .set_file_name(&file_name)
                     .save_file()
                 {
-                    if let Err(e) = std::fs::write(&save_path, bytes) {
+                    if let Err(e) =
+                        storage::atomic_write_file(&save_path, None, &bytes, 25 * 1024 * 1024)
+                    {
                         rfd::MessageDialog::new()
                             .set_level(rfd::MessageLevel::Error)
                             .set_title("CaelMark — Export Failed")
@@ -1116,7 +1440,12 @@ pub fn handle_ipc_message(msg: &str, ctx: &mut IpcContext<'_>) {
                             .set_file_name(&default_name)
                             .save_file()
                         {
-                            if let Err(e) = std::fs::write(&save_path, media.bytes) {
+                            if let Err(e) = storage::atomic_write_file(
+                                &save_path,
+                                None,
+                                &media.bytes,
+                                protocol::MAX_MDFILE_BYTES,
+                            ) {
                                 rfd::MessageDialog::new()
                                     .set_level(rfd::MessageLevel::Error)
                                     .set_title("CaelMark — Save Image Failed")
@@ -1129,18 +1458,13 @@ pub fn handle_ipc_message(msg: &str, ctx: &mut IpcContext<'_>) {
             }
         }
         "open_themes_folder" => {
+            themes::invalidate_themes_cache();
             let dir = themes::user_themes_dir();
             let _ = std::fs::create_dir_all(&dir);
             let _ = windows_assoc::open_folder(&dir);
         }
         "check_updates" => {
-            let tx = ctx.proxy.clone();
-            let _ = std::thread::Builder::new()
-                .name("caelmark-update-check".to_string())
-                .spawn(move || {
-                    let res = updater::check_for_updates();
-                    let _ = tx.send_event(UserEvent::UpdateCheckDone(res));
-                });
+            ctx.bg_workers.submit_update_check();
         }
         "open_external" => {
             if let Some(url) = val.get("url").and_then(|v| v.as_str()) {
@@ -1187,15 +1511,41 @@ pub fn handle_ipc_message(msg: &str, ctx: &mut IpcContext<'_>) {
                         let mut st = write_state(ctx.shared);
                         let csp_changed =
                             st.config.block_remote_images != updated.block_remote_images;
+                        let turned_strict_offline =
+                            !st.config.block_remote_images && updated.block_remote_images;
+                        let turned_ephemeral =
+                            !st.config.ephemeral_webview && updated.ephemeral_webview;
+                        let wikilinks_changed =
+                            st.config.enable_wikilinks != updated.enable_wikilinks;
                         let link_changed = st.config.open_safe_local_files
                             != updated.open_safe_local_files
                             || st.config.allowed_file_extensions != updated.allowed_file_extensions;
                         let session_turned_on =
                             !st.config.restore_session && updated.restore_session;
                         st.config = updated;
+                        if turned_strict_offline {
+                            for t in &mut st.tabs {
+                                t.allow_remote_images_once = false;
+                            }
+                        }
+                        if turned_ephemeral {
+                            clear_webview_profile_best_effort();
+                        }
                         let has_doc =
                             st.active_tab().current_file.is_some() || st.active_tab().is_untitled;
-                        let reload_ver = if csp_changed && has_doc {
+                        if wikilinks_changed && has_doc {
+                            let enable_wl = st.config.enable_wikilinks;
+                            let tab = st.active_tab_mut();
+                            let in_ed = tab.view_mode != ViewMode::Read;
+                            tab.rendered = Some(markdown::render_markdown_with_options(
+                                &tab.raw_markdown,
+                                RenderOptions {
+                                    sourcepos: in_ed,
+                                    enable_wikilinks: enable_wl,
+                                },
+                            ));
+                        }
+                        let reload_ver = if (csp_changed || wikilinks_changed) && has_doc {
                             st.doc_version += 1;
                             st.bump_preview_epoch();
                             Some(st.doc_version)
@@ -1308,18 +1658,14 @@ pub fn handle_ipc_message(msg: &str, ctx: &mut IpcContext<'_>) {
             let scan_params = {
                 let st = read_state(ctx.shared);
                 let tab = st.active_tab();
-                tab.doc_dir
-                    .clone()
-                    .map(|dir| (dir, tab.git_root.clone(), st.doc_version))
+                tab.doc_dir.clone().map(|doc_dir| WorkspaceScanJob {
+                    doc_version: st.doc_version,
+                    doc_dir,
+                    git_root: tab.git_root.clone(),
+                })
             };
-            if let Some((dir, git_root, ver)) = scan_params {
-                let tx = ctx.proxy.clone();
-                let _ = std::thread::Builder::new()
-                    .name("caelmark-workspace-scan".to_string())
-                    .spawn(move || {
-                        let tree = workspace::scan_workspace(&dir, git_root.as_deref());
-                        let _ = tx.send_event(UserEvent::WorkspaceTreeReady(ver, tree));
-                    });
+            if let Some(job) = scan_params {
+                ctx.bg_workers.submit_workspace_scan(job);
             }
         }
         "toggle_fullscreen" => {
