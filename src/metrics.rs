@@ -5,6 +5,7 @@ pub struct MemoryMetrics {
     pub app_bytes: u64,
     pub webview_bytes: u64,
     pub total_bytes: u64,
+    pub webview_processes: u32,
 }
 
 #[cfg(target_os = "windows")]
@@ -18,6 +19,7 @@ mod platform {
     };
     use windows::Win32::System::ProcessStatus::{
         K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
+        PROCESS_MEMORY_COUNTERS_EX2,
     };
     use windows::Win32::System::Threading::{
         GetCurrentProcess, GetCurrentProcessId, GetProcessTimes, OpenProcess,
@@ -50,7 +52,26 @@ mod platform {
             .map(|()| filetime_to_u64(create))
     }
 
-    fn process_private_memory(handle: HANDLE) -> u64 {
+    /// Queries Private Working Set (`PROCESS_MEMORY_COUNTERS_EX2::PrivateWorkingSetSize`),
+    /// matching Windows Task Manager's Memory column (physical private RAM, excluding shared
+    /// DLLs and uncommitted virtual pools). Falls back to `PrivateUsage` on older Windows builds.
+    fn process_private_working_set(handle: HANDLE) -> u64 {
+        let cb2 = std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX2>() as u32;
+        let mut pmc2 = PROCESS_MEMORY_COUNTERS_EX2 {
+            cb: cb2,
+            ..Default::default()
+        };
+        let ok2 = unsafe {
+            K32GetProcessMemoryInfo(
+                handle,
+                (&mut pmc2 as *mut PROCESS_MEMORY_COUNTERS_EX2).cast::<PROCESS_MEMORY_COUNTERS>(),
+                cb2,
+            )
+        };
+        if ok2.as_bool() && pmc2.PrivateWorkingSetSize > 0 {
+            return pmc2.PrivateWorkingSetSize as u64;
+        }
+
         let cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
         let mut pmc = PROCESS_MEMORY_COUNTERS_EX {
             cb,
@@ -124,10 +145,11 @@ mod platform {
 
     pub fn sample_memory_metrics() -> MemoryMetrics {
         let self_handle = unsafe { GetCurrentProcess() };
-        let app_bytes = process_private_memory(self_handle);
+        let app_bytes = process_private_working_set(self_handle);
         let self_created = process_creation_time(self_handle);
         let my_pid = unsafe { GetCurrentProcessId() };
         let mut webview_bytes = 0u64;
+        let mut webview_processes = 0u32;
         for pid in collect_descendant_pids(my_pid) {
             if let Ok(proc_handle) =
                 unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }
@@ -142,7 +164,11 @@ mod platform {
                             continue;
                         }
                     }
-                    webview_bytes = webview_bytes.saturating_add(process_private_memory(guard.0));
+                    let bytes = process_private_working_set(guard.0);
+                    if bytes > 0 {
+                        webview_bytes = webview_bytes.saturating_add(bytes);
+                        webview_processes = webview_processes.saturating_add(1);
+                    }
                 }
             }
         }
@@ -150,6 +176,7 @@ mod platform {
             app_bytes,
             webview_bytes,
             total_bytes: app_bytes.saturating_add(webview_bytes),
+            webview_processes,
         }
     }
 }
@@ -176,6 +203,32 @@ mod platform {
         (ppid, rss_bytes)
     }
 
+    pub(crate) fn parse_smaps_rollup_pss(raw: &str) -> Option<u64> {
+        for line in raw.lines() {
+            if let Some(rest) = line.strip_prefix("Pss:") {
+                if let Some(kb_str) = rest.split_whitespace().next() {
+                    if let Ok(kb) = kb_str.parse::<u64>() {
+                        return Some(kb.saturating_mul(1024));
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn read_pid_memory(pid: u32) -> u64 {
+        if let Ok(rollup) = std::fs::read_to_string(format!("/proc/{pid}/smaps_rollup")) {
+            if let Some(pss) = parse_smaps_rollup_pss(&rollup) {
+                if pss > 0 {
+                    return pss;
+                }
+            }
+        }
+        std::fs::read_to_string(format!("/proc/{pid}/status"))
+            .map(|s| parse_proc_status(&s).1)
+            .unwrap_or(0)
+    }
+
     fn read_direct_children(pid: u32) -> Option<Vec<u32>> {
         let task_dir = format!("/proc/{pid}/task");
         let entries = std::fs::read_dir(task_dir).ok()?;
@@ -199,13 +252,12 @@ mod platform {
 
     pub fn sample_memory_metrics() -> MemoryMetrics {
         let my_pid = std::process::id();
-        let app_bytes = std::fs::read_to_string("/proc/self/status")
-            .map(|s| parse_proc_status(&s).1)
-            .unwrap_or(0);
+        let app_bytes = read_pid_memory(my_pid);
 
         let mut visited = HashSet::new();
         let mut queue = VecDeque::new();
         let mut webview_bytes = 0u64;
+        let mut webview_processes = 0u32;
         visited.insert(my_pid);
         queue.push_back(my_pid);
 
@@ -214,8 +266,10 @@ mod platform {
             if let Some(kids) = read_direct_children(pid) {
                 for kid in kids {
                     if visited.insert(kid) {
-                        if let Ok(raw) = std::fs::read_to_string(format!("/proc/{kid}/status")) {
-                            webview_bytes = webview_bytes.saturating_add(parse_proc_status(&raw).1);
+                        let bytes = read_pid_memory(kid);
+                        if bytes > 0 {
+                            webview_bytes = webview_bytes.saturating_add(bytes);
+                            webview_processes = webview_processes.saturating_add(1);
                         }
                         queue.push_back(kid);
                     }
@@ -227,6 +281,7 @@ mod platform {
             app_bytes,
             webview_bytes,
             total_bytes: app_bytes.saturating_add(webview_bytes),
+            webview_processes,
         }
     }
 }
@@ -257,10 +312,13 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn test_parse_proc_status() {
+    fn test_parse_proc_status_and_pss() {
         let sample = "Name:\tcaelmark\nPPid:\t1234\nVmSize:\t200000 kB\nVmRSS:\t16384 kB\n";
         let (ppid, rss) = platform::parse_proc_status(sample);
         assert_eq!(ppid, Some(1234));
         assert_eq!(rss, 16384 * 1024);
+
+        let rollup = "Rss:               24000 kB\nPss:               12500 kB\n";
+        assert_eq!(platform::parse_smaps_rollup_pss(rollup), Some(12500 * 1024));
     }
 }

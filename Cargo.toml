@@ -1,6 +1,6 @@
 [package]
 name = "caelmark"
-version = "0.4.0"
+version = "0.8.0"
 edition = "2021"
 description = "Fast, single-binary offline Markdown viewer and editor for Windows and Linux"
 license = "MIT"
@@ -26,6 +26,7 @@ getrandom = "0.4"
 base64 = "0.22"
 
 [target.'cfg(target_os = "windows")'.dependencies]
+webview2-com = "0.39"
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",

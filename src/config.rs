@@ -83,7 +83,7 @@ pub enum SidebarTab {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
-pub enum StatusBarPath {
+pub enum TitleBarPath {
     Hidden,
     #[default]
     Filename,
@@ -132,8 +132,10 @@ pub struct AppConfig {
     pub typewriter_scroll: bool,
     pub enable_wikilinks: bool,
     pub ephemeral_webview: bool,
+    pub webview_gpu_acceleration: bool,
     pub image_assets_folder: String,
-    pub status_bar_path: StatusBarPath,
+    #[serde(alias = "status_bar_path")]
+    pub title_bar_path: TitleBarPath,
     pub show_metrics: bool,
     pub toolbar_visible: bool,
     pub toc_open: bool,
@@ -180,8 +182,9 @@ impl Default for AppConfig {
             typewriter_scroll: false,
             enable_wikilinks: false,
             ephemeral_webview: true,
+            webview_gpu_acceleration: false,
             image_assets_folder: "assets".to_string(),
-            status_bar_path: StatusBarPath::Filename,
+            title_bar_path: TitleBarPath::Filename,
             show_metrics: false,
             toolbar_visible: true,
             toc_open: false,
@@ -420,14 +423,24 @@ impl AppConfig {
         if let Some(v) = obj.get("ephemeral_webview").and_then(|v| v.as_bool()) {
             self.ephemeral_webview = v;
         }
+        if let Some(v) = obj
+            .get("webview_gpu_acceleration")
+            .and_then(|v| v.as_bool())
+        {
+            self.webview_gpu_acceleration = v;
+        }
         if let Some(v) = obj.get("image_assets_folder").and_then(|v| v.as_str()) {
             self.image_assets_folder = sanitize_assets_folder(v);
         }
-        if let Some(v) = obj.get("status_bar_path").and_then(|v| v.as_str()) {
+        if let Some(v) = obj
+            .get("title_bar_path")
+            .or_else(|| obj.get("status_bar_path"))
+            .and_then(|v| v.as_str())
+        {
             match v {
-                "hidden" => self.status_bar_path = StatusBarPath::Hidden,
-                "filename" => self.status_bar_path = StatusBarPath::Filename,
-                "full_path" => self.status_bar_path = StatusBarPath::FullPath,
+                "hidden" => self.title_bar_path = TitleBarPath::Hidden,
+                "filename" => self.title_bar_path = TitleBarPath::Filename,
+                "full_path" => self.title_bar_path = TitleBarPath::FullPath,
                 _ => {}
             }
         }
@@ -1108,45 +1121,48 @@ mod tests {
     }
 
     #[test]
-    fn test_status_bar_path_and_metrics_config_persistence() {
+    fn test_title_bar_path_and_metrics_config_persistence() {
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("config.toml");
 
         let def = AppConfig::default();
-        assert_eq!(def.status_bar_path, StatusBarPath::Filename);
+        assert_eq!(def.title_bar_path, TitleBarPath::Filename);
         assert!(!def.show_metrics);
+        assert!(!def.webview_gpu_acceleration);
 
         let mut cfg = AppConfig::default();
         cfg.apply_json_patch(&serde_json::json!({
-            "status_bar_path": "full_path",
+            "title_bar_path": "full_path",
             "show_metrics": true,
+            "webview_gpu_acceleration": true,
         }));
-        assert_eq!(cfg.status_bar_path, StatusBarPath::FullPath);
+        assert_eq!(cfg.title_bar_path, TitleBarPath::FullPath);
         assert!(cfg.show_metrics);
+        assert!(cfg.webview_gpu_acceleration);
 
         cfg.apply_json_patch(&serde_json::json!({
-            "status_bar_path": "hidden",
+            "title_bar_path": "hidden",
             "show_metrics": false,
         }));
-        assert_eq!(cfg.status_bar_path, StatusBarPath::Hidden);
+        assert_eq!(cfg.title_bar_path, TitleBarPath::Hidden);
         assert!(!cfg.show_metrics);
 
-        // Invalid enum string must leave existing status_bar_path unchanged.
+        // Invalid enum string must leave existing title_bar_path unchanged.
         cfg.apply_json_patch(&serde_json::json!({
-            "status_bar_path": "bogus",
+            "title_bar_path": "bogus",
         }));
-        assert_eq!(cfg.status_bar_path, StatusBarPath::Hidden);
+        assert_eq!(cfg.title_bar_path, TitleBarPath::Hidden);
 
         let saved = update_at(&path, |c| {
-            c.status_bar_path = StatusBarPath::FullPath;
+            c.title_bar_path = TitleBarPath::FullPath;
             c.show_metrics = true;
         })
         .unwrap();
-        assert_eq!(saved.status_bar_path, StatusBarPath::FullPath);
+        assert_eq!(saved.title_bar_path, TitleBarPath::FullPath);
         assert!(saved.show_metrics);
 
         let loaded = load_from(&path);
-        assert_eq!(loaded.status_bar_path, StatusBarPath::FullPath);
+        assert_eq!(loaded.title_bar_path, TitleBarPath::FullPath);
         assert!(loaded.show_metrics);
     }
 }

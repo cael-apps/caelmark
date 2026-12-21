@@ -10,10 +10,11 @@ mod server;
 #[cfg(target_os = "windows")]
 use app_state::to_wry_theme;
 use app_state::{
-    apply_window_appearance, confirm_all_dirty_tabs_for_close, finish_open_workspace_folder,
-    read_state, reload_current_file, save_session_state, save_window_geometry,
-    show_unc_blocked_dialog, write_state, BackgroundWorkers, PendingExternalAction,
-    PreviewPatchPayload, PreviewWorker, SharedDocState, TabState, UserEvent,
+    apply_window_appearance, confirm_all_dirty_tabs_for_close_fallback,
+    finish_open_workspace_folder, format_window_title, make_unc_blocked_notice, read_state,
+    reload_current_file, save_session_state, save_window_geometry, show_app_notice, write_state,
+    AppDialogSpec, BackgroundWorkers, PendingDialog, PendingExternalAction, PreviewPatchPayload,
+    PreviewWorker, SharedDocState, TabState, UserEvent,
 };
 use caelmark::config::{self, ViewMode};
 use caelmark::markdown::{self, RenderOptions};
@@ -339,22 +340,20 @@ fn main() {
     let mut initial_tabs: Vec<TabState> = Vec::new();
     let mut initial_active_tab_id: u64 = 1;
     let mut next_tab_id: u64 = 2;
-    let mut initial_title = "CaelMark".to_string();
+    let mut startup_notice: Option<AppDialogSpec> = None;
 
     if let Some(arg_path) = raw_arg_file {
         let mut initial_tab = TabState::empty(1);
         match util::canonical_local_path(&arg_path) {
-            Err(blocked) => show_unc_blocked_dialog(&blocked),
+            Err(blocked) => startup_notice = Some(make_unc_blocked_notice(&blocked)),
             Ok(clean) if clean.is_dir() => {
                 if clean.parent().is_none() {
-                    rfd::MessageDialog::new()
-                        .set_level(rfd::MessageLevel::Warning)
-                        .set_title("CaelMark — Unable to Open Folder")
-                        .set_description(format!(
-                            "Cannot open filesystem root:\n\n{}",
-                            clean.display()
-                        ))
-                        .show();
+                    startup_notice = Some(AppDialogSpec::notice(
+                        "warning",
+                        "Unable to Open Folder",
+                        "Cannot open filesystem root.",
+                        Some(clean.display().to_string()),
+                    ));
                 } else {
                     let tree = workspace::scan_workspace(&clean, None);
                     match workspace::find_default_markdown_file(&tree) {
@@ -400,33 +399,24 @@ fn main() {
                                             .get_scroll_position(&clean_entry)
                                             .unwrap_or(0);
                                     }
-                                    if let Some(name) =
-                                        clean_entry.file_name().and_then(|s| s.to_str())
-                                    {
-                                        initial_title = format!("CaelMark - {name}");
-                                    }
                                 }
                                 Err(e) => {
-                                    rfd::MessageDialog::new()
-                                        .set_level(rfd::MessageLevel::Error)
-                                        .set_title("CaelMark — Unable to Open File")
-                                        .set_description(format!(
-                                            "{}\n\n{e}",
-                                            clean_entry.display()
-                                        ))
-                                        .show();
+                                    startup_notice = Some(AppDialogSpec::notice(
+                                        "error",
+                                        "Unable to Open File",
+                                        e.to_string(),
+                                        Some(clean_entry.display().to_string()),
+                                    ));
                                 }
                             }
                         }
                         None => {
-                            rfd::MessageDialog::new()
-                                .set_level(rfd::MessageLevel::Info)
-                                .set_title("CaelMark — No Markdown Files")
-                                .set_description(format!(
-                                    "No Markdown files were found in:\n\n{}",
-                                    clean.display()
-                                ))
-                                .show();
+                            startup_notice = Some(AppDialogSpec::notice(
+                                "info",
+                                "No Markdown Files",
+                                "No Markdown files were found in this folder.",
+                                Some(clean.display().to_string()),
+                            ));
                         }
                     }
                 }
@@ -464,16 +454,14 @@ fn main() {
                     if initial_fragment.is_none() {
                         initial_tab.scroll_y = initial_cfg.get_scroll_position(&clean).unwrap_or(0);
                     }
-                    if let Some(name) = clean.file_name().and_then(|s| s.to_str()) {
-                        initial_title = format!("CaelMark - {name}");
-                    }
                 }
                 Err(e) => {
-                    rfd::MessageDialog::new()
-                        .set_level(rfd::MessageLevel::Error)
-                        .set_title("CaelMark — Unable to Open File")
-                        .set_description(format!("{}\n\n{e}", clean.display()))
-                        .show();
+                    startup_notice = Some(AppDialogSpec::notice(
+                        "error",
+                        "Unable to Open File",
+                        e.to_string(),
+                        Some(clean.display().to_string()),
+                    ));
                 }
             },
         }
@@ -539,15 +527,18 @@ fn main() {
                         );
                         active.scroll_y = keep_scroll;
                     }
-                    if let Some(name) = clean.file_name().and_then(|s| s.to_str()) {
-                        initial_title = format!("CaelMark - {name}");
-                    }
                 }
             }
         }
     } else {
         initial_tabs.push(TabState::empty(1));
     }
+
+    let initial_title = initial_tabs
+        .iter()
+        .find(|t| t.id == initial_active_tab_id)
+        .map(|t| format_window_title(t, initial_cfg.title_bar_path))
+        .unwrap_or_else(|| "CaelMark".to_string());
 
     let start_always_on_top = initial_cfg.always_on_top;
     let start_open_in_tabs = initial_cfg.open_in_tabs;
@@ -675,7 +666,13 @@ fn main() {
     let _ = std::fs::create_dir_all(&webview_data_dir);
     let mut web_context = WebContext::new(Some(webview_data_dir));
 
-    let ephemeral_webview = read_state(&shared).config.ephemeral_webview;
+    let (ephemeral_webview, webview_gpu_acceleration) = {
+        let st = read_state(&shared);
+        (
+            st.config.ephemeral_webview,
+            st.config.webview_gpu_acceleration,
+        )
+    };
     let state_for_drop = Arc::clone(&shared);
     let builder = WebViewBuilder::new_with_web_context(&mut web_context)
         .with_background_color((init_bg.0, init_bg.1, init_bg.2, 255))
@@ -752,18 +749,26 @@ fn main() {
         .with_url(&initial_url);
 
     #[cfg(target_os = "windows")]
-    let webview = builder
-        .with_theme(initial_wry_theme)
-        .with_additional_browser_args(
-            "--disable-background-networking --disable-component-update --disable-domain-reliability",
-        )
-        .with_browser_accelerator_keys(false)
-        .with_default_context_menus(false)
-        .build(&window)
-        .expect("create WebView2");
+    let webview = {
+        let browser_args = build_webview2_browser_args(webview_gpu_acceleration);
+        let wv = builder
+            .with_theme(initial_wry_theme)
+            .with_additional_browser_args(&browser_args)
+            .with_browser_accelerator_keys(false)
+            .with_default_context_menus(false)
+            .build(&window)
+            .expect("create WebView2");
+        tune_webview2_runtime(&wv);
+        wv
+    };
 
     #[cfg(not(target_os = "windows"))]
     let webview = {
+        if !webview_gpu_acceleration
+            && std::env::var_os("WEBKIT_DISABLE_COMPOSITING_MODE").is_none()
+        {
+            std::env::set_var("WEBKIT_DISABLE_COMPOSITING_MODE", "1");
+        }
         use tao::platform::unix::WindowExtUnix;
         use wry::WebViewBuilderExtUnix;
         let vbox = window.default_vbox().expect("get GTK vbox");
@@ -776,6 +781,8 @@ fn main() {
     let mut next_flush_token: u64 = 1;
     let mut pending_close_token: Option<u64> = None;
     let mut pending_external_action: Option<(u64, PendingExternalAction)> = None;
+    let mut pending_dialog: Option<(u64, PendingDialog)> = None;
+    let mut next_dialog_id: u64 = 1;
 
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
@@ -838,12 +845,11 @@ fn main() {
             Event::UserEvent(UserEvent::CloseFallback(token)) => {
                 if pending_close_token == Some(token) {
                     pending_close_token = None;
-                    if confirm_all_dirty_tabs_for_close(
+                    if confirm_all_dirty_tabs_for_close_fallback(
                         &shared,
                         &config_path,
                         &mut watcher,
                         &window,
-                        &webview,
                     ) {
                         window.set_visible(false);
                         save_session_state(&config_path, &shared);
@@ -917,6 +923,9 @@ fn main() {
                         bg_workers: &bg_workers,
                         pending_close_token: &mut pending_close_token,
                         pending_external_action: &mut pending_external_action,
+                        pending_dialog: &mut pending_dialog,
+                        next_dialog_id: &mut next_dialog_id,
+                        startup_notice: &mut startup_notice,
                         control_flow,
                     };
                     execute_external_action(act, &mut ctx);
@@ -961,6 +970,9 @@ fn main() {
                         bg_workers: &bg_workers,
                         pending_close_token: &mut pending_close_token,
                         pending_external_action: &mut pending_external_action,
+                        pending_dialog: &mut pending_dialog,
+                        next_dialog_id: &mut next_dialog_id,
+                        startup_notice: &mut startup_notice,
                         control_flow,
                     };
                     execute_external_action(act, &mut ctx);
@@ -1019,6 +1031,9 @@ fn main() {
                             bg_workers: &bg_workers,
                             pending_close_token: &mut pending_close_token,
                             pending_external_action: &mut pending_external_action,
+                            pending_dialog: &mut pending_dialog,
+                            next_dialog_id: &mut next_dialog_id,
+                            startup_notice: &mut startup_notice,
                             control_flow,
                         };
                         execute_external_action(act, &mut ctx);
@@ -1048,6 +1063,9 @@ fn main() {
                         bg_workers: &bg_workers,
                         pending_close_token: &mut pending_close_token,
                         pending_external_action: &mut pending_external_action,
+                        pending_dialog: &mut pending_dialog,
+                        next_dialog_id: &mut next_dialog_id,
+                        startup_notice: &mut startup_notice,
                         control_flow,
                     };
                     execute_external_action(act, &mut ctx);
@@ -1145,11 +1163,7 @@ fn main() {
                     ));
                 }
                 Err(err_desc) => {
-                    rfd::MessageDialog::new()
-                        .set_level(rfd::MessageLevel::Error)
-                        .set_title("CaelMark — Export Failed")
-                        .set_description(err_desc)
-                        .show();
+                    show_app_notice(&webview, "error", "Export Failed", err_desc, None);
                 }
             },
             Event::UserEvent(UserEvent::ImageFilesDropped(img_paths)) => {
@@ -1271,6 +1285,9 @@ fn main() {
                     bg_workers: &bg_workers,
                     pending_close_token: &mut pending_close_token,
                     pending_external_action: &mut pending_external_action,
+                    pending_dialog: &mut pending_dialog,
+                    next_dialog_id: &mut next_dialog_id,
+                    startup_notice: &mut startup_notice,
                     control_flow,
                 };
                 handle_ipc_message(&msg, &mut ctx);
@@ -1278,6 +1295,72 @@ fn main() {
             _ => {}
         }
     });
+}
+
+fn build_webview2_browser_args(gpu_acceleration: bool) -> String {
+    let mut args = String::from(
+        "--disable-background-networking \
+         --disable-component-update \
+         --disable-domain-reliability \
+         --disable-extensions \
+         --disable-sync \
+         --disable-speech-api \
+         --disable-speech-synthesis-api \
+         --disable-breakpad \
+         --disable-crash-reporter \
+         --disable-gpu-shader-disk-cache \
+         --disk-cache-size=1 \
+         --media-cache-size=1 \
+         --renderer-process-limit=1 \
+         --js-flags=--max-old-space-size=64 \
+         --disable-features=SpareRendererForSitePerProcess,Translate,OptimizationHints,AutofillServerCommunication,MediaRouter,DialMediaRouteProvider,msEdgeLLM,msEdgeShoppingAssistant,msEdgeCollections,msEdgeSidebarV2,msSmartScreenProtection",
+    );
+    if !gpu_acceleration {
+        args.push_str(" --disable-gpu --disable-gpu-compositing");
+    }
+    args
+}
+
+#[cfg(target_os = "windows")]
+fn tune_webview2_runtime(webview: &wry::WebView) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2Settings4, ICoreWebView2Settings5, ICoreWebView2Settings6, ICoreWebView2_19,
+        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+    };
+    use windows::core::Interface;
+    use wry::WebViewExtWindows;
+
+    let controller = webview.controller();
+    let Ok(core) = (unsafe { controller.CoreWebView2() }) else {
+        return;
+    };
+    if let Ok(wv19) = core.cast::<ICoreWebView2_19>() {
+        unsafe {
+            let _ = wv19.SetMemoryUsageTargetLevel(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW);
+        }
+    }
+    if let Ok(settings) = unsafe { core.Settings() } {
+        unsafe {
+            let _ = settings.SetIsBuiltInErrorPageEnabled(false);
+            let _ = settings.SetIsStatusBarEnabled(false);
+        }
+        if let Ok(s4) = settings.cast::<ICoreWebView2Settings4>() {
+            unsafe {
+                let _ = s4.SetIsGeneralAutofillEnabled(false);
+                let _ = s4.SetIsPasswordAutosaveEnabled(false);
+            }
+        }
+        if let Ok(s5) = settings.cast::<ICoreWebView2Settings5>() {
+            unsafe {
+                let _ = s5.SetIsPinchZoomEnabled(false);
+            }
+        }
+        if let Ok(s6) = settings.cast::<ICoreWebView2Settings6>() {
+            unsafe {
+                let _ = s6.SetIsSwipeNavigationEnabled(false);
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1315,6 +1398,20 @@ mod tests {
 
         let p3 = parse_cli_args(os(&["--register"]));
         assert_eq!(p3.action, Some(CliAction::Register));
+    }
+
+    #[test]
+    fn test_webview2_browser_args_respect_gpu_toggle() {
+        let low_mem = build_webview2_browser_args(false);
+        assert!(low_mem.contains("SpareRendererForSitePerProcess"));
+        assert!(low_mem.contains("--js-flags=--max-old-space-size=64"));
+        assert!(low_mem.contains("--disable-gpu"));
+        assert!(low_mem.contains("--disable-gpu-compositing"));
+
+        let gpu_on = build_webview2_browser_args(true);
+        assert!(gpu_on.contains("SpareRendererForSitePerProcess"));
+        assert!(!gpu_on.contains("--disable-gpu "));
+        assert!(!gpu_on.contains("--disable-gpu-compositing"));
     }
 
     #[test]

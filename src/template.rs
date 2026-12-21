@@ -1,5 +1,5 @@
 use crate::config::{
-    AppConfig, PrintConfig, ReadingWidth, SidebarTab, StatusBarPath, ThemeMode, ViewMode,
+    AppConfig, PrintConfig, ReadingWidth, SidebarTab, ThemeMode, TitleBarPath, ViewMode,
 };
 use crate::markdown::{FrontmatterEntry, RenderedDocument, TocEntry};
 use crate::storage::LineEnding;
@@ -77,8 +77,9 @@ pub struct FrontendConfig<'a> {
     pub typewriter_scroll: bool,
     pub enable_wikilinks: bool,
     pub ephemeral_webview: bool,
+    pub webview_gpu_acceleration: bool,
     pub image_assets_folder: &'a str,
-    pub status_bar_path: StatusBarPath,
+    pub title_bar_path: TitleBarPath,
     pub show_metrics: bool,
     pub toolbar_visible: bool,
     pub toc_open: bool,
@@ -117,8 +118,9 @@ impl<'a> From<&'a AppConfig> for FrontendConfig<'a> {
             typewriter_scroll: c.typewriter_scroll,
             enable_wikilinks: c.enable_wikilinks,
             ephemeral_webview: c.ephemeral_webview,
+            webview_gpu_acceleration: c.webview_gpu_acceleration,
             image_assets_folder: &c.image_assets_folder,
-            status_bar_path: c.status_bar_path,
+            title_bar_path: c.title_bar_path,
             show_metrics: c.show_metrics,
             toolbar_visible: c.toolbar_visible,
             toc_open: c.toc_open,
@@ -272,6 +274,14 @@ pub fn render_document_page(ctx: &DocumentPageContext<'_>) -> RenderedPage {
     };
     let file_path_str = ctx.file_path.map(|p| p.to_string_lossy().to_string());
     let title_prefix = if ctx.dirty { "● " } else { "" };
+    let page_title = match ctx.config.title_bar_path {
+        TitleBarPath::Hidden => format!("{title_prefix}CaelMark"),
+        TitleBarPath::FullPath => {
+            let label = file_path_str.as_deref().unwrap_or(&file_name);
+            format!("CaelMark - {title_prefix}{label}")
+        }
+        TitleBarPath::Filename => format!("CaelMark - {title_prefix}{file_name}"),
+    };
     let view_mode_str = ctx.view_mode.as_str();
 
     let embed_raw = ctx.view_mode != ViewMode::Read || ctx.is_untitled;
@@ -356,7 +366,7 @@ pub fn render_document_page(ctx: &DocumentPageContext<'_>) -> RenderedPage {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
-<title>CaelMark - {title_prefix}{title}</title>
+<title>{page_title}</title>
 <link rel="stylesheet" href="{mdapp}/viewer.css">
 <link rel="stylesheet" id="theme-css" href="{mdapp}/theme.css">
 {syntax_css_tag}
@@ -391,6 +401,7 @@ pub fn render_document_page(ctx: &DocumentPageContext<'_>) -> RenderedPage {
   <div id="palette-modal" class="hidden" aria-modal="true" role="dialog" aria-label="Command Palette"></div>
   <div id="diff-modal" class="hidden" aria-modal="true" role="dialog" aria-labelledby="diff-modal-title"></div>
   <div id="copy-notice-modal" class="hidden" aria-modal="true" role="dialog" aria-labelledby="copy-notice-title"></div>
+  <div id="app-dialog-modal" class="hidden" aria-modal="true" role="dialog" aria-labelledby="app-dialog-title"></div>
   <div id="drop-overlay" class="hidden" aria-hidden="true">
     <div class="drop-card">Drop Markdown file or folder to open</div>
   </div>
@@ -402,7 +413,7 @@ pub fn render_document_page(ctx: &DocumentPageContext<'_>) -> RenderedPage {
 <script defer nonce="{nonce}" src="{mdapp}/viewer.js"></script>
 </body>
 </html>"##,
-        title = escape_html_text(&file_name),
+        page_title = escape_html_text(&page_title),
         force_light = ctx.config.print.force_light,
         wrap_code = ctx.config.print.wrap_code,
         inc_fm = ctx.config.print.include_frontmatter,
@@ -494,6 +505,7 @@ pub fn render_empty_state_page(ctx: &EmptyPageContext<'_>) -> RenderedPage {
   <div id="palette-modal" class="hidden" aria-modal="true" role="dialog" aria-label="Command Palette"></div>
   <div id="diff-modal" class="hidden" aria-modal="true" role="dialog" aria-labelledby="diff-modal-title"></div>
   <div id="copy-notice-modal" class="hidden" aria-modal="true" role="dialog" aria-labelledby="copy-notice-title"></div>
+  <div id="app-dialog-modal" class="hidden" aria-modal="true" role="dialog" aria-labelledby="app-dialog-title"></div>
   <div id="drop-overlay" class="hidden" aria-hidden="true">
     <div class="drop-card">Drop Markdown file or folder to open</div>
   </div>

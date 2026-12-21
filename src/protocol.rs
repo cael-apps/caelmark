@@ -83,6 +83,19 @@ impl History {
         self.entries.get(idx + 1)
     }
 
+    pub fn peek_back(&self) -> Option<&HistoryEntry> {
+        let idx = self.index?;
+        if idx == 0 {
+            return None;
+        }
+        self.entries.get(idx - 1)
+    }
+
+    pub fn peek_forward(&self) -> Option<&HistoryEntry> {
+        let idx = self.index?;
+        self.entries.get(idx + 1)
+    }
+
     pub fn can_back(&self) -> bool {
         matches!(self.index, Some(idx) if idx > 0)
     }

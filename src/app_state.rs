@@ -1,4 +1,4 @@
-use caelmark::config::{self, AppConfig, ThemeMode, ViewMode};
+use caelmark::config::{self, AppConfig, ThemeMode, TitleBarPath, ViewMode};
 use caelmark::diff;
 use caelmark::markdown::{self, RenderOptions, RenderedDocument};
 use caelmark::metrics;
@@ -623,13 +623,26 @@ impl TabState {
     }
 }
 
-pub fn format_window_title(tab: &TabState) -> String {
+pub fn format_window_title(tab: &TabState, path_mode: TitleBarPath) -> String {
     if tab.is_blank_start_tab() {
         return "CaelMark".to_string();
     }
     let prefix = if tab.dirty { "● " } else { "" };
-    let title = tab.display_title();
-    format!("CaelMark - {prefix}{title}")
+    match path_mode {
+        TitleBarPath::Hidden => format!("{prefix}CaelMark"),
+        TitleBarPath::FullPath => {
+            let label = tab
+                .current_file
+                .as_ref()
+                .map(|p| util::strip_verbatim_str(p))
+                .unwrap_or_else(|| tab.display_title());
+            format!("CaelMark - {prefix}{label}")
+        }
+        TitleBarPath::Filename => {
+            let title = tab.display_title();
+            format!("CaelMark - {prefix}{title}")
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -644,6 +657,240 @@ pub enum SavePromptResult {
     Save,
     Discard,
     Cancel,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AppDialogButton {
+    pub id: String,
+    pub label: String,
+    pub variant: &'static str,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AppDialogSpec {
+    pub id: u64,
+    pub level: &'static str,
+    pub title: String,
+    pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    pub buttons: Vec<AppDialogButton>,
+    pub cancel_id: String,
+    pub default_focus_id: String,
+}
+
+impl AppDialogSpec {
+    pub fn notice(
+        level: &'static str,
+        title: impl Into<String>,
+        message: impl Into<String>,
+        detail: Option<String>,
+    ) -> Self {
+        Self {
+            id: 0,
+            level,
+            title: title.into(),
+            message: message.into(),
+            detail,
+            buttons: vec![AppDialogButton {
+                id: "ok".to_string(),
+                label: "OK".to_string(),
+                variant: "primary",
+            }],
+            cancel_id: "ok".to_string(),
+            default_focus_id: "ok".to_string(),
+        }
+    }
+
+    pub fn unsaved_changes(id: u64, title: &str, closing: bool) -> Self {
+        let action_verb = if closing { "closing" } else { "continuing" };
+        Self {
+            id,
+            level: "warning",
+            title: "Unsaved Changes".to_string(),
+            message: format!("Save changes to \"{title}\" before {action_verb}?"),
+            detail: None,
+            buttons: vec![
+                AppDialogButton {
+                    id: "save".to_string(),
+                    label: "Save".to_string(),
+                    variant: "primary",
+                },
+                AppDialogButton {
+                    id: "discard".to_string(),
+                    label: "Don't Save".to_string(),
+                    variant: "danger",
+                },
+                AppDialogButton {
+                    id: "cancel".to_string(),
+                    label: "Cancel".to_string(),
+                    variant: "default",
+                },
+            ],
+            cancel_id: "cancel".to_string(),
+            default_focus_id: "save".to_string(),
+        }
+    }
+
+    pub fn confirm_discard_reload(id: u64, title: &str) -> Self {
+        Self {
+            id,
+            level: "warning",
+            title: "Unsaved Changes".to_string(),
+            message: format!(
+                "\"{title}\" has unsaved edits.\n\nDiscard your edits and reload from disk?"
+            ),
+            detail: None,
+            buttons: vec![
+                AppDialogButton {
+                    id: "discard".to_string(),
+                    label: "Discard & Reload".to_string(),
+                    variant: "danger",
+                },
+                AppDialogButton {
+                    id: "cancel".to_string(),
+                    label: "Cancel".to_string(),
+                    variant: "default",
+                },
+            ],
+            cancel_id: "cancel".to_string(),
+            default_focus_id: "cancel".to_string(),
+        }
+    }
+
+    pub fn confirm_overwrite_conflict(id: u64, title: &str) -> Self {
+        Self {
+            id,
+            level: "warning",
+            title: "File Changed on Disk".to_string(),
+            message: format!(
+                "\"{title}\" was modified externally on disk.\n\nOverwrite the file on disk with your edits?"
+            ),
+            detail: None,
+            buttons: vec![
+                AppDialogButton {
+                    id: "overwrite".to_string(),
+                    label: "Overwrite File".to_string(),
+                    variant: "danger",
+                },
+                AppDialogButton {
+                    id: "cancel".to_string(),
+                    label: "Cancel".to_string(),
+                    variant: "default",
+                },
+            ],
+            cancel_id: "cancel".to_string(),
+            default_focus_id: "cancel".to_string(),
+        }
+    }
+
+    pub fn confirm_lossy_utf8(id: u64, title: &str) -> Self {
+        Self {
+            id,
+            level: "warning",
+            title: "Encoding Warning".to_string(),
+            message: format!(
+                "\"{title}\" contained invalid UTF-8 bytes when opened.\n\nSaving will replace invalid sequences with replacement characters (U+FFFD). Save anyway?"
+            ),
+            detail: None,
+            buttons: vec![
+                AppDialogButton {
+                    id: "save".to_string(),
+                    label: "Save Anyway".to_string(),
+                    variant: "danger",
+                },
+                AppDialogButton {
+                    id: "cancel".to_string(),
+                    label: "Cancel".to_string(),
+                    variant: "default",
+                },
+            ],
+            cancel_id: "cancel".to_string(),
+            default_focus_id: "cancel".to_string(),
+        }
+    }
+
+    pub fn confirm_external_link(id: u64, url: &str) -> Self {
+        Self {
+            id,
+            level: "info",
+            title: "Open External Link".to_string(),
+            message: "Open this external link in your default application?".to_string(),
+            detail: Some(url.to_string()),
+            buttons: vec![
+                AppDialogButton {
+                    id: "open".to_string(),
+                    label: "Open Link".to_string(),
+                    variant: "primary",
+                },
+                AppDialogButton {
+                    id: "cancel".to_string(),
+                    label: "Cancel".to_string(),
+                    variant: "default",
+                },
+            ],
+            cancel_id: "cancel".to_string(),
+            default_focus_id: "open".to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum AfterDirtyPrompt {
+    CloseTab(u64),
+    CloseWindow {
+        remaining: Vec<(u64, String)>,
+        scroll_y: Option<i32>,
+    },
+    OpenFileDialog,
+    OpenPath {
+        path: PathBuf,
+        line: Option<usize>,
+        find_query: Option<String>,
+    },
+    NavigateMarkdown {
+        path: PathBuf,
+        fragment: Option<String>,
+        from_scroll: Option<i32>,
+    },
+    StepHistory {
+        from_scroll_y: Option<i32>,
+        back: bool,
+    },
+    FilesDropped(Vec<PathBuf>),
+}
+
+#[derive(Debug, Clone)]
+pub struct PendingSaveContinuation {
+    pub tab_id: u64,
+    pub target_path: PathBuf,
+    pub expected_parent: Option<PathBuf>,
+    pub draft_seq: Option<u64>,
+    pub skip_lossy_confirm: bool,
+    pub skip_conflict_confirm: bool,
+    pub after_save: Option<Box<AfterDirtyPrompt>>,
+}
+
+#[derive(Debug, Clone)]
+pub enum PendingDialog {
+    UnsavedChanges {
+        tab_id: u64,
+        after: AfterDirtyPrompt,
+    },
+    ConfirmDiscardReload {
+        path: PathBuf,
+    },
+    ConfirmLossyUtf8(PendingSaveContinuation),
+    ConfirmOverwriteConflict(PendingSaveContinuation),
+    ConfirmExternalLink {
+        url: String,
+    },
+}
+
+pub enum SaveTabOutcome {
+    Saved,
+    CanceledOrFailed,
+    NeedsDialog(Box<(AppDialogSpec, PendingDialog)>),
 }
 
 pub struct SharedDocState {
@@ -1042,15 +1289,35 @@ pub fn to_wry_theme(theme: ThemeMode) -> WryTheme {
     }
 }
 
-pub fn show_unc_blocked_dialog(path: &Path) {
-    rfd::MessageDialog::new()
-        .set_level(rfd::MessageLevel::Warning)
-        .set_title("CaelMark — Network Path Blocked")
-        .set_description(format!(
-            "For security, CaelMark blocks loading files over UNC or raw device paths:\n\n{}",
-            path.display()
-        ))
-        .show();
+pub fn make_unc_blocked_notice(path: &Path) -> AppDialogSpec {
+    AppDialogSpec::notice(
+        "warning",
+        "Network Path Blocked",
+        "For security, CaelMark blocks loading files over UNC or raw device paths.",
+        Some(path.display().to_string()),
+    )
+}
+
+pub fn show_app_dialog(webview: &wry::WebView, spec: &AppDialogSpec) {
+    let json = template::safe_json_for_script_tag(spec);
+    let _ = webview.evaluate_script(&format!(
+        "window.__caelmarkShowDialog && window.__caelmarkShowDialog({json});"
+    ));
+}
+
+pub fn show_app_notice(
+    webview: &wry::WebView,
+    level: &'static str,
+    title: impl Into<String>,
+    message: impl Into<String>,
+    detail: Option<String>,
+) {
+    let spec = AppDialogSpec::notice(level, title, message, detail);
+    show_app_dialog(webview, &spec);
+}
+
+pub fn show_unc_blocked_dialog(webview: &wry::WebView, path: &Path) {
+    show_app_dialog(webview, &make_unc_blocked_notice(path));
 }
 
 /// Validates a path received from an external source (single-instance pipe or UI IPC).
@@ -1099,23 +1366,6 @@ pub fn save_window_geometry(
     });
 }
 
-pub fn open_external_with_policy(url: &str, confirm: bool) {
-    if confirm {
-        let res = rfd::MessageDialog::new()
-            .set_level(rfd::MessageLevel::Info)
-            .set_title("CaelMark — Open External Link")
-            .set_description(format!(
-                "Open this external link in your default application?\n\n{url}"
-            ))
-            .set_buttons(rfd::MessageButtons::YesNo)
-            .show();
-        if res != rfd::MessageDialogResult::Yes {
-            return;
-        }
-    }
-    let _ = windows_assoc::open_external_url(url);
-}
-
 pub fn sync_window_for_active_tab(
     shared: &Arc<RwLock<SharedDocState>>,
     watcher: &mut Option<FileWatcher>,
@@ -1124,7 +1374,10 @@ pub fn sync_window_for_active_tab(
     let (current_file, title) = {
         let st = read_state(shared);
         let tab = st.active_tab();
-        (tab.current_file.clone(), format_window_title(tab))
+        (
+            tab.current_file.clone(),
+            format_window_title(tab, st.config.title_bar_path),
+        )
     };
 
     match current_file {
@@ -1142,12 +1395,12 @@ pub fn sync_window_for_active_tab(
     window.set_title(&title);
 }
 
-pub fn prompt_unsaved_changes(title: &str) -> SavePromptResult {
+fn prompt_unsaved_changes_native_fallback(title: &str) -> SavePromptResult {
     let res = rfd::MessageDialog::new()
         .set_level(rfd::MessageLevel::Warning)
         .set_title("CaelMark — Unsaved Changes")
         .set_description(format!(
-            "Save changes to \"{title}\" before continuing?\n\nYes: Save changes\nNo: Discard unsaved changes\nCancel: Stay in document"
+            "Save changes to \"{title}\" before closing?\n\nYes: Save changes\nNo: Discard unsaved changes\nCancel: Stay in document"
         ))
         .set_buttons(rfd::MessageButtons::YesNoCancel)
         .show();
@@ -1158,19 +1411,7 @@ pub fn prompt_unsaved_changes(title: &str) -> SavePromptResult {
     }
 }
 
-pub fn prompt_confirm_discard_reload(title: &str) -> bool {
-    let res = rfd::MessageDialog::new()
-        .set_level(rfd::MessageLevel::Warning)
-        .set_title("CaelMark — Unsaved Changes")
-        .set_description(format!(
-            "\"{title}\" has unsaved edits.\n\nDiscard your edits and reload from disk?"
-        ))
-        .set_buttons(rfd::MessageButtons::YesNo)
-        .show();
-    res == rfd::MessageDialogResult::Yes
-}
-
-pub fn prompt_confirm_overwrite_conflict(title: &str) -> bool {
+fn prompt_confirm_overwrite_native_fallback(title: &str) -> bool {
     let res = rfd::MessageDialog::new()
         .set_level(rfd::MessageLevel::Warning)
         .set_title("CaelMark — File Changed on Disk")
@@ -1182,7 +1423,7 @@ pub fn prompt_confirm_overwrite_conflict(title: &str) -> bool {
     res == rfd::MessageDialogResult::Yes
 }
 
-pub fn prompt_confirm_lossy_utf8(title: &str) -> bool {
+fn prompt_confirm_lossy_utf8_native_fallback(title: &str) -> bool {
     let res = rfd::MessageDialog::new()
         .set_level(rfd::MessageLevel::Warning)
         .set_title("CaelMark — Encoding Warning")
@@ -1206,7 +1447,7 @@ pub fn push_tabs_and_title(
             st.tab_summaries(),
             tab.dirty,
             tab.display_title(),
-            format_window_title(tab),
+            format_window_title(tab, st.config.title_bar_path),
         )
     };
     window.set_title(&win_title);
@@ -1222,7 +1463,7 @@ pub fn push_tabs_and_title(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn save_tab_to_disk(
+pub fn begin_save_tab_to_disk(
     shared: &Arc<RwLock<SharedDocState>>,
     config_path: &Path,
     watcher: &mut Option<FileWatcher>,
@@ -1232,19 +1473,242 @@ pub fn save_tab_to_disk(
     force_save_as: bool,
     draft_override: Option<&str>,
     draft_seq: Option<u64>,
-) -> bool {
+    after_save: Option<Box<AfterDirtyPrompt>>,
+    next_dialog_id: &mut u64,
+) -> SaveTabOutcome {
     if let Some(md) = draft_override {
         let res = write_state(shared).apply_tab_draft(tab_id, md);
         if let Err(msg) = res {
-            rfd::MessageDialog::new()
-                .set_level(rfd::MessageLevel::Error)
-                .set_title("CaelMark — Save Failed")
-                .set_description(msg)
-                .show();
-            return false;
+            show_app_notice(webview, "error", "Save Failed", msg, None);
+            return SaveTabOutcome::CanceledOrFailed;
         }
     }
 
+    let target_info = {
+        let st = read_state(shared);
+        st.tabs
+            .iter()
+            .find(|t| t.id == tab_id)
+            .map(|t| (t.current_file.clone(), t.doc_dir.clone(), t.display_title()))
+    };
+    let Some((current_file, doc_dir, display_title)) = target_info else {
+        return SaveTabOutcome::CanceledOrFailed;
+    };
+
+    let (target_path, expected_parent) = match (&current_file, force_save_as) {
+        (Some(existing), false) => (existing.clone(), doc_dir),
+        _ => {
+            let default_name = if display_title.is_empty() {
+                "Untitled.md".to_string()
+            } else {
+                display_title.clone()
+            };
+            let mut dlg = rfd::FileDialog::new()
+                .set_title(format!("Save \"{default_name}\""))
+                .add_filter("Markdown Files", &["md", "markdown", "mdown", "mkd"])
+                .set_file_name(&default_name);
+            if let Some(dir) = doc_dir.as_deref() {
+                dlg = dlg.set_directory(dir);
+            }
+            let Some(picked) = dlg.save_file() else {
+                return SaveTabOutcome::CanceledOrFailed;
+            };
+            match storage::normalize_save_as_path(&picked) {
+                Ok(p) => (p, None),
+                Err(e) => {
+                    show_app_notice(
+                        webview,
+                        "warning",
+                        "Invalid Save Location",
+                        e.to_string(),
+                        None,
+                    );
+                    return SaveTabOutcome::CanceledOrFailed;
+                }
+            }
+        }
+    };
+
+    let cont = PendingSaveContinuation {
+        tab_id,
+        target_path,
+        expected_parent,
+        draft_seq,
+        skip_lossy_confirm: false,
+        skip_conflict_confirm: false,
+        after_save,
+    };
+    continue_save_tab_to_disk(
+        shared,
+        config_path,
+        watcher,
+        window,
+        webview,
+        cont,
+        next_dialog_id,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn continue_save_tab_to_disk(
+    shared: &Arc<RwLock<SharedDocState>>,
+    config_path: &Path,
+    watcher: &mut Option<FileWatcher>,
+    window: &tao::window::Window,
+    webview: &wry::WebView,
+    cont: PendingSaveContinuation,
+    next_dialog_id: &mut u64,
+) -> SaveTabOutcome {
+    let snapshot = {
+        let st = read_state(shared);
+        st.tabs.iter().find(|t| t.id == cont.tab_id).map(|t| {
+            (
+                t.current_file.clone(),
+                t.display_title(),
+                t.raw_markdown.clone(),
+                t.line_ending,
+                t.has_bom,
+                t.had_invalid_utf8,
+                t.external_conflict,
+                t.last_disk_fingerprint,
+            )
+        })
+    };
+    let Some((
+        current_file,
+        display_title,
+        raw_markdown,
+        line_ending,
+        has_bom,
+        had_invalid_utf8,
+        external_conflict,
+        last_disk_fingerprint,
+    )) = snapshot
+    else {
+        return SaveTabOutcome::CanceledOrFailed;
+    };
+
+    let same_as_current = current_file.as_ref().is_some_and(|cur| {
+        if cfg!(target_os = "windows") {
+            util::strip_verbatim_str(&cont.target_path)
+                .eq_ignore_ascii_case(&util::strip_verbatim_str(cur))
+        } else {
+            util::strip_verbatim(&cont.target_path) == util::strip_verbatim(cur)
+        }
+    });
+
+    if had_invalid_utf8 && same_as_current && !cont.skip_lossy_confirm {
+        let id = *next_dialog_id;
+        *next_dialog_id += 1;
+        return SaveTabOutcome::NeedsDialog(Box::new((
+            AppDialogSpec::confirm_lossy_utf8(id, &display_title),
+            PendingDialog::ConfirmLossyUtf8(cont),
+        )));
+    }
+
+    if same_as_current && !cont.skip_conflict_confirm {
+        let disk_changed = external_conflict
+            || last_disk_fingerprint.is_some_and(|last_fp| {
+                storage::fingerprint_file(&cont.target_path, markdown::MAX_MARKDOWN_FILE_BYTES)
+                    .ok()
+                    .is_some_and(|disk_fp| disk_fp != last_fp)
+            });
+        if disk_changed {
+            let id = *next_dialog_id;
+            *next_dialog_id += 1;
+            return SaveTabOutcome::NeedsDialog(Box::new((
+                AppDialogSpec::confirm_overwrite_conflict(id, &display_title),
+                PendingDialog::ConfirmOverwriteConflict(cont),
+            )));
+        }
+    }
+
+    let content_lf = storage::normalize_line_endings_lf(&raw_markdown);
+    let (written_path, fp) = match storage::atomic_write_markdown(
+        &cont.target_path,
+        cont.expected_parent.as_deref(),
+        &content_lf,
+        line_ending,
+        has_bom,
+    ) {
+        Ok(res) => res,
+        Err(e) => {
+            show_app_notice(
+                webview,
+                "error",
+                "Save Failed",
+                e.to_string(),
+                Some(cont.target_path.display().to_string()),
+            );
+            return SaveTabOutcome::CanceledOrFailed;
+        }
+    };
+
+    let updated_cfg = config::update_at(config_path, |cfg| {
+        cfg.push_recent_file(&written_path);
+    })
+    .ok();
+
+    let (is_active, still_dirty, tabs_summary, file_name, win_title) = {
+        let mut st = write_state(shared);
+        if let Some(cfg) = updated_cfg {
+            st.config = cfg;
+        }
+        st.mark_tab_saved(
+            cont.tab_id,
+            written_path.clone(),
+            content_lf,
+            fp,
+            line_ending,
+            has_bom,
+        );
+        let active = st.active_tab();
+        let tab_ref = st.tabs.iter().find(|t| t.id == cont.tab_id);
+        (
+            st.active_tab_id == cont.tab_id,
+            tab_ref.is_some_and(|t| t.dirty),
+            st.tab_summaries(),
+            tab_ref
+                .map(TabState::display_title)
+                .unwrap_or_else(|| "Document".to_string()),
+            format_window_title(active, st.config.title_bar_path),
+        )
+    };
+
+    save_session_state(config_path, shared);
+    if is_active {
+        sync_window_for_active_tab(shared, watcher, window);
+    } else {
+        window.set_title(&win_title);
+    }
+
+    let path_str = written_path.to_string_lossy();
+    let payload = SaveCompletePayload {
+        tab_id: cont.tab_id,
+        saved_draft_seq: cont.draft_seq,
+        file_path: &path_str,
+        file_name: &file_name,
+        dirty: still_dirty,
+        is_untitled: false,
+        external_conflict: false,
+        line_ending,
+        has_bom,
+        tabs: &tabs_summary,
+    };
+    let json = template::safe_json_for_script_tag(&payload);
+    let _ = webview.evaluate_script(&format!(
+        "window.__caelmarkSaveComplete && window.__caelmarkSaveComplete({json});"
+    ));
+    SaveTabOutcome::Saved
+}
+
+fn save_tab_to_disk_native_fallback(
+    shared: &Arc<RwLock<SharedDocState>>,
+    config_path: &Path,
+    watcher: &mut Option<FileWatcher>,
+    window: &tao::window::Window,
+    tab_id: u64,
+) -> bool {
     let snapshot = {
         let st = read_state(shared);
         st.tabs.iter().find(|t| t.id == tab_id).map(|t| {
@@ -1276,9 +1740,9 @@ pub fn save_tab_to_disk(
         return false;
     };
 
-    let (target_path, expected_parent) = match (&current_file, force_save_as) {
-        (Some(existing), false) => (existing.clone(), doc_dir),
-        _ => {
+    let (target_path, expected_parent) = match &current_file {
+        Some(existing) => (existing.clone(), doc_dir),
+        None => {
             let default_name = if display_title.is_empty() {
                 "Untitled.md".to_string()
             } else {
@@ -1317,7 +1781,10 @@ pub fn save_tab_to_disk(
         }
     });
 
-    if had_invalid_utf8 && same_as_current && !prompt_confirm_lossy_utf8(&display_title) {
+    if had_invalid_utf8
+        && same_as_current
+        && !prompt_confirm_lossy_utf8_native_fallback(&display_title)
+    {
         return false;
     }
 
@@ -1328,7 +1795,7 @@ pub fn save_tab_to_disk(
                     .ok()
                     .is_some_and(|disk_fp| disk_fp != last_fp)
             });
-        if disk_changed && !prompt_confirm_overwrite_conflict(&display_title) {
+        if disk_changed && !prompt_confirm_overwrite_native_fallback(&display_title) {
             return false;
         }
     }
@@ -1357,113 +1824,30 @@ pub fn save_tab_to_disk(
     })
     .ok();
 
-    let (is_active, still_dirty, tabs_summary, file_name, win_title) = {
+    {
         let mut st = write_state(shared);
         if let Some(cfg) = updated_cfg {
             st.config = cfg;
         }
-        st.mark_tab_saved(
-            tab_id,
-            written_path.clone(),
-            content_lf,
-            fp,
-            line_ending,
-            has_bom,
-        );
-        let active = st.active_tab();
-        let tab_ref = st.tabs.iter().find(|t| t.id == tab_id);
-        (
-            st.active_tab_id == tab_id,
-            tab_ref.is_some_and(|t| t.dirty),
-            st.tab_summaries(),
-            tab_ref
-                .map(TabState::display_title)
-                .unwrap_or_else(|| "Document".to_string()),
-            format_window_title(active),
-        )
-    };
-
-    save_session_state(config_path, shared);
-    if is_active {
-        sync_window_for_active_tab(shared, watcher, window);
-    } else {
-        window.set_title(&win_title);
+        st.mark_tab_saved(tab_id, written_path, content_lf, fp, line_ending, has_bom);
     }
-
-    let path_str = written_path.to_string_lossy();
-    let payload = SaveCompletePayload {
-        tab_id,
-        saved_draft_seq: draft_seq,
-        file_path: &path_str,
-        file_name: &file_name,
-        dirty: still_dirty,
-        is_untitled: false,
-        external_conflict: false,
-        line_ending,
-        has_bom,
-        tabs: &tabs_summary,
-    };
-    let json = template::safe_json_for_script_tag(&payload);
-    let _ = webview.evaluate_script(&format!(
-        "window.__caelmarkSaveComplete && window.__caelmarkSaveComplete({json});"
-    ));
+    save_session_state(config_path, shared);
+    sync_window_for_active_tab(shared, watcher, window);
     true
 }
 
-pub fn confirm_replace_active_tab_if_dirty(
+/// Emergency fallback only invoked if the WebView does not reply to a close-flush within 600 ms.
+pub fn confirm_all_dirty_tabs_for_close_fallback(
     shared: &Arc<RwLock<SharedDocState>>,
     config_path: &Path,
     watcher: &mut Option<FileWatcher>,
     window: &tao::window::Window,
-    webview: &wry::WebView,
-) -> bool {
-    let dirty_info = {
-        let st = read_state(shared);
-        let tab = st.active_tab();
-        tab.dirty.then(|| (tab.id, tab.display_title()))
-    };
-    let Some((tab_id, title)) = dirty_info else {
-        return true;
-    };
-    match prompt_unsaved_changes(&title) {
-        SavePromptResult::Save => save_tab_to_disk(
-            shared,
-            config_path,
-            watcher,
-            window,
-            webview,
-            tab_id,
-            false,
-            None,
-            None,
-        ),
-        SavePromptResult::Discard => true,
-        SavePromptResult::Cancel => false,
-    }
-}
-
-pub fn confirm_all_dirty_tabs_for_close(
-    shared: &Arc<RwLock<SharedDocState>>,
-    config_path: &Path,
-    watcher: &mut Option<FileWatcher>,
-    window: &tao::window::Window,
-    webview: &wry::WebView,
 ) -> bool {
     let dirty_tabs = read_state(shared).dirty_tab_ids();
     for (tab_id, title) in dirty_tabs {
-        match prompt_unsaved_changes(&title) {
+        match prompt_unsaved_changes_native_fallback(&title) {
             SavePromptResult::Save => {
-                if !save_tab_to_disk(
-                    shared,
-                    config_path,
-                    watcher,
-                    window,
-                    webview,
-                    tab_id,
-                    false,
-                    None,
-                    None,
-                ) {
+                if !save_tab_to_disk_native_fallback(shared, config_path, watcher, window, tab_id) {
                     return false;
                 }
             }
@@ -1479,13 +1863,14 @@ pub fn load_document_into_state(
     config_path: &Path,
     watcher: &mut Option<FileWatcher>,
     window: &tao::window::Window,
+    webview: &wry::WebView,
     path: &Path,
     opts: LoadDocOptions,
 ) -> Option<String> {
     let clean_path = match util::canonical_local_path(path) {
         Ok(p) => p,
         Err(blocked) => {
-            show_unc_blocked_dialog(&blocked);
+            show_unc_blocked_dialog(webview, &blocked);
             return None;
         }
     };
@@ -1496,11 +1881,13 @@ pub fn load_document_into_state(
     ) {
         Ok(s) => s,
         Err(e) => {
-            rfd::MessageDialog::new()
-                .set_level(rfd::MessageLevel::Error)
-                .set_title("CaelMark — Unable to Open File")
-                .set_description(format!("{}\n\n{e}", clean_path.display()))
-                .show();
+            show_app_notice(
+                webview,
+                "error",
+                "Unable to Open File",
+                e.to_string(),
+                Some(clean_path.display().to_string()),
+            );
             return None;
         }
     };
@@ -1681,7 +2068,28 @@ pub fn save_scroll_for_active_tab(
     }
 }
 
-pub fn step_history(
+/// Returns `Some(true)` if stepping history crosses to a different file while the active tab
+/// has unsaved edits, `Some(false)` if stepping can proceed immediately, or `None` if there is
+/// no history entry in that direction.
+pub fn history_step_needs_dirty_confirm(
+    shared: &Arc<RwLock<SharedDocState>>,
+    back: bool,
+) -> Option<bool> {
+    let st = read_state(shared);
+    let tab = st.active_tab();
+    let target = if back {
+        tab.history.peek_back()
+    } else {
+        tab.history.peek_forward()
+    }?;
+    let same_file = tab
+        .current_file
+        .as_ref()
+        .is_some_and(|cur| util::paths_equal(cur, &target.path));
+    Some(!same_file && tab.dirty)
+}
+
+pub fn commit_history_step(
     shared: &Arc<RwLock<SharedDocState>>,
     config_path: &Path,
     watcher: &mut Option<FileWatcher>,
@@ -1722,24 +2130,20 @@ pub fn step_history(
             let _ = webview.evaluate_script(&format!(
                 "window.__caelmarkHistoryJump && window.__caelmarkHistoryJump({json});"
             ));
-        } else {
-            if !confirm_replace_active_tab_if_dirty(shared, config_path, watcher, window, webview) {
-                return;
-            }
-            if let Some(url) = load_document_into_state(
-                shared,
-                config_path,
-                watcher,
-                window,
-                &e.path,
-                LoadDocOptions {
-                    fragment: e.fragment,
-                    scroll_y: e.scroll_y,
-                    push_history: false,
-                },
-            ) {
-                let _ = webview.load_url(&url);
-            }
+        } else if let Some(url) = load_document_into_state(
+            shared,
+            config_path,
+            watcher,
+            window,
+            webview,
+            &e.path,
+            LoadDocOptions {
+                fragment: e.fragment,
+                scroll_y: e.scroll_y,
+                push_history: false,
+            },
+        ) {
+            let _ = webview.load_url(&url);
         }
     }
 }
@@ -1756,7 +2160,7 @@ pub fn open_path_in_new_or_existing_tab(
     let clean_path = match util::canonical_local_path(path) {
         Ok(p) => p,
         Err(blocked) => {
-            show_unc_blocked_dialog(&blocked);
+            show_unc_blocked_dialog(webview, &blocked);
             return;
         }
     };
@@ -1803,6 +2207,7 @@ pub fn open_path_in_new_or_existing_tab(
         config_path,
         watcher,
         window,
+        webview,
         &clean_path,
         LoadDocOptions {
             fragment,
@@ -1820,6 +2225,7 @@ pub fn open_path_in_new_or_existing_tab(
 
 pub fn prepare_tab_document(
     config_path: &Path,
+    webview: &wry::WebView,
     path: &Path,
     default_view_mode: ViewMode,
     enable_wikilinks: bool,
@@ -1827,16 +2233,18 @@ pub fn prepare_tab_document(
     let clean_path = match util::canonical_local_path(path) {
         Ok(p) => p,
         Err(blocked) => {
-            show_unc_blocked_dialog(&blocked);
+            show_unc_blocked_dialog(webview, &blocked);
             return None;
         }
     };
     if !clean_path.is_file() {
-        rfd::MessageDialog::new()
-            .set_level(rfd::MessageLevel::Error)
-            .set_title("CaelMark — Unable to Open File")
-            .set_description(format!("{}\n\nFile not found.", clean_path.display()))
-            .show();
+        show_app_notice(
+            webview,
+            "error",
+            "Unable to Open File",
+            "File not found.",
+            Some(clean_path.display().to_string()),
+        );
         return None;
     }
 
@@ -1846,11 +2254,13 @@ pub fn prepare_tab_document(
     ) {
         Ok(s) => s,
         Err(e) => {
-            rfd::MessageDialog::new()
-                .set_level(rfd::MessageLevel::Error)
-                .set_title("CaelMark — Unable to Open File")
-                .set_description(format!("{}\n\n{e}", clean_path.display()))
-                .show();
+            show_app_notice(
+                webview,
+                "error",
+                "Unable to Open File",
+                e.to_string(),
+                Some(clean_path.display().to_string()),
+            );
             return None;
         }
     };
@@ -1892,7 +2302,9 @@ pub fn open_path_in_new_tab(
         let st = read_state(shared);
         (st.config.view_mode, st.config.enable_wikilinks)
     };
-    let Some(doc) = prepare_tab_document(config_path, path, default_mode, enable_wikilinks) else {
+    let Some(doc) =
+        prepare_tab_document(config_path, webview, path, default_mode, enable_wikilinks)
+    else {
         return;
     };
 
@@ -1947,24 +2359,24 @@ pub fn open_path_in_new_tab(
 
 pub fn spawn_workspace_folder_scan(
     proxy: &tao::event_loop::EventLoopProxy<UserEvent>,
+    webview: &wry::WebView,
     dir_path: &Path,
 ) {
     let clean_dir = match util::canonical_local_path(dir_path) {
         Ok(p) => p,
         Err(blocked) => {
-            show_unc_blocked_dialog(&blocked);
+            show_unc_blocked_dialog(webview, &blocked);
             return;
         }
     };
     if clean_dir.parent().is_none() || !clean_dir.is_dir() {
-        rfd::MessageDialog::new()
-            .set_level(rfd::MessageLevel::Warning)
-            .set_title("CaelMark — Unable to Open Folder")
-            .set_description(format!(
-                "Cannot open filesystem root or non-directory:\n\n{}",
-                clean_dir.display()
-            ))
-            .show();
+        show_app_notice(
+            webview,
+            "warning",
+            "Unable to Open Folder",
+            "Cannot open filesystem root or non-directory.",
+            Some(clean_dir.display().to_string()),
+        );
         return;
     }
     let tx = proxy.clone();
@@ -1987,14 +2399,13 @@ pub fn finish_open_workspace_folder(
     entry_file: Option<PathBuf>,
 ) {
     let Some(entry_file) = entry_file else {
-        rfd::MessageDialog::new()
-            .set_level(rfd::MessageLevel::Info)
-            .set_title("CaelMark — No Markdown Files")
-            .set_description(format!(
-                "No Markdown files were found in:\n\n{}",
-                clean_dir.display()
-            ))
-            .show();
+        show_app_notice(
+            webview,
+            "info",
+            "No Markdown Files",
+            "No Markdown files were found in this folder.",
+            Some(clean_dir.display().to_string()),
+        );
         return;
     };
 
@@ -2041,7 +2452,9 @@ pub fn open_path_in_background_tab(
         let st = read_state(shared);
         (st.config.view_mode, st.config.enable_wikilinks)
     };
-    let Some(doc) = prepare_tab_document(config_path, path, default_mode, enable_wikilinks) else {
+    let Some(doc) =
+        prepare_tab_document(config_path, webview, path, default_mode, enable_wikilinks)
+    else {
         return;
     };
 
@@ -2090,11 +2503,13 @@ pub fn reload_current_file(
         Ok(l) => l,
         Err(e) => {
             if force_full {
-                rfd::MessageDialog::new()
-                    .set_level(rfd::MessageLevel::Error)
-                    .set_title("CaelMark — Unable to Reload File")
-                    .set_description(format!("{}\n\n{e}", path.display()))
-                    .show();
+                show_app_notice(
+                    webview,
+                    "error",
+                    "Unable to Reload File",
+                    e.to_string(),
+                    Some(path.display().to_string()),
+                );
             }
             return;
         }
@@ -2117,7 +2532,7 @@ pub fn reload_current_file(
     let (outcome, version, win_title) = {
         let mut st = write_state(shared);
         let outcome = st.apply_disk_change_to_active(loaded, new_doc, force_full);
-        let win_title = format_window_title(st.active_tab());
+        let win_title = format_window_title(st.active_tab(), st.config.title_bar_path);
         (outcome, st.doc_version, win_title)
     };
 
@@ -2266,7 +2681,7 @@ mod tests {
         assert_eq!(st.active_tab().display_title(), "Untitled-1.md");
         assert!(!st.active_tab().dirty);
         assert_eq!(
-            format_window_title(st.active_tab()),
+            format_window_title(st.active_tab(), TitleBarPath::Filename),
             "CaelMark - Untitled-1.md"
         );
 
@@ -2274,7 +2689,7 @@ mod tests {
         assert!(changed);
         assert!(st.active_tab().dirty);
         assert_eq!(
-            format_window_title(st.active_tab()),
+            format_window_title(st.active_tab(), TitleBarPath::Filename),
             "CaelMark - ● Untitled-1.md"
         );
         assert_eq!(st.dirty_tab_ids().len(), 1);
@@ -2527,5 +2942,112 @@ mod tests {
         assert_eq!(hydrated.raw_markdown, "# Lazy Heading\n\nBody text.");
         assert_eq!(hydrated.scroll_y, 345);
         assert!(hydrated.saved_markdown_lf.is_none());
+    }
+
+    #[test]
+    fn test_format_window_title_modes() {
+        let mut tab = TabState::empty(1);
+        assert_eq!(
+            format_window_title(&tab, TitleBarPath::Filename),
+            "CaelMark"
+        );
+        assert_eq!(
+            format_window_title(&tab, TitleBarPath::FullPath),
+            "CaelMark"
+        );
+        assert_eq!(format_window_title(&tab, TitleBarPath::Hidden), "CaelMark");
+
+        tab.current_file = Some(PathBuf::from(r"C:\docs\guide.md"));
+        assert_eq!(
+            format_window_title(&tab, TitleBarPath::Filename),
+            "CaelMark - guide.md"
+        );
+        assert_eq!(
+            format_window_title(&tab, TitleBarPath::FullPath),
+            r"CaelMark - C:\docs\guide.md"
+        );
+        assert_eq!(format_window_title(&tab, TitleBarPath::Hidden), "CaelMark");
+
+        tab.dirty = true;
+        assert_eq!(
+            format_window_title(&tab, TitleBarPath::Filename),
+            "CaelMark - ● guide.md"
+        );
+        assert_eq!(
+            format_window_title(&tab, TitleBarPath::FullPath),
+            r"CaelMark - ● C:\docs\guide.md"
+        );
+        assert_eq!(
+            format_window_title(&tab, TitleBarPath::Hidden),
+            "● CaelMark"
+        );
+    }
+
+    #[test]
+    fn test_app_dialog_specs_and_history_peek_without_mutation() {
+        let unsaved = AppDialogSpec::unsaved_changes(7, "notes.md", true);
+        assert_eq!(unsaved.id, 7);
+        assert_eq!(unsaved.level, "warning");
+        assert_eq!(unsaved.cancel_id, "cancel");
+        assert_eq!(unsaved.default_focus_id, "save");
+        assert_eq!(unsaved.buttons.len(), 3);
+        assert_eq!(unsaved.buttons[0].id, "save");
+        assert_eq!(unsaved.buttons[1].id, "discard");
+        assert_eq!(unsaved.buttons[1].variant, "danger");
+        assert_eq!(unsaved.buttons[2].id, "cancel");
+
+        let reload = AppDialogSpec::confirm_discard_reload(8, "notes.md");
+        assert_eq!(reload.default_focus_id, "cancel");
+        assert_eq!(reload.buttons[0].id, "discard");
+
+        let conflict = AppDialogSpec::confirm_overwrite_conflict(9, "notes.md");
+        assert_eq!(conflict.default_focus_id, "cancel");
+        assert_eq!(conflict.buttons[0].id, "overwrite");
+
+        let lossy = AppDialogSpec::confirm_lossy_utf8(10, "notes.md");
+        assert_eq!(lossy.default_focus_id, "cancel");
+        assert_eq!(lossy.buttons[0].id, "save");
+
+        let ext = AppDialogSpec::confirm_external_link(11, "https://example.com");
+        assert_eq!(ext.level, "info");
+        assert_eq!(ext.detail.as_deref(), Some("https://example.com"));
+        assert_eq!(ext.buttons[0].id, "open");
+
+        let unc = make_unc_blocked_notice(Path::new(r"\\server\share\a.md"));
+        assert_eq!(unc.id, 0);
+        assert_eq!(unc.level, "warning");
+        assert_eq!(unc.detail.as_deref(), Some(r"\\server\share\a.md"));
+
+        // Verify history_step_needs_dirty_confirm checks without mutating History index.
+        let mut tab = TabState::empty(1);
+        tab.current_file = Some(PathBuf::from(r"C:\docs\b.md"));
+        tab.dirty = true;
+        tab.history
+            .push(HistoryEntry::new(PathBuf::from(r"C:\docs\a.md"), None));
+        tab.history
+            .push(HistoryEntry::new(PathBuf::from(r"C:\docs\b.md"), None));
+        let shared = Arc::new(RwLock::new(SharedDocState {
+            config: AppConfig::default(),
+            system_dark: false,
+            is_associated: false,
+            tabs: vec![tab],
+            active_tab_id: 1,
+            next_tab_id: 2,
+            next_untitled_num: 1,
+            doc_version: 1,
+            preview_epoch: Arc::new(AtomicU64::new(0)),
+            latest_preview_seq: Arc::new(AtomicU64::new(0)),
+        }));
+        assert_eq!(history_step_needs_dirty_confirm(&shared, true), Some(true));
+        assert_eq!(history_step_needs_dirty_confirm(&shared, false), None);
+        // History pointer must remain on b.md until confirmed.
+        assert_eq!(
+            read_state(&shared)
+                .active_tab()
+                .history
+                .current()
+                .map(|e| e.path.clone()),
+            Some(PathBuf::from(r"C:\docs\b.md"))
+        );
     }
 }

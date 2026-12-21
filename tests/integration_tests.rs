@@ -102,6 +102,7 @@ Inline math $E = mc^2$\n\n\
     assert!(page.html.contains("id=\"tab-bar\""));
     assert!(page.html.contains("id=\"about-modal\""));
     assert!(page.html.contains("id=\"prefs-modal\""));
+    assert!(page.html.contains("id=\"app-dialog-modal\""));
     assert!(page.html.contains("id=\"link-preview\""));
     assert!(page.html.contains("id=\"drop-overlay\""));
     assert!(page.html.contains("id=\"lightbox\""));
