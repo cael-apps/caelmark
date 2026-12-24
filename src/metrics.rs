@@ -95,7 +95,12 @@ mod platform {
         }
     }
 
-    fn collect_descendant_pids(root_pid: u32) -> Vec<u32> {
+    fn is_webview2_exe_name(wide: &[u16]) -> bool {
+        let len = wide.iter().position(|&c| c == 0).unwrap_or(wide.len());
+        String::from_utf16_lossy(&wide[..len]).eq_ignore_ascii_case("msedgewebview2.exe")
+    }
+
+    fn collect_webview_descendant_pids(root_pid: u32) -> Vec<u32> {
         let Ok(snap) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else {
             return Vec::new();
         };
@@ -104,7 +109,7 @@ mod platform {
         }
         let _snap_guard = HandleGuard(snap);
 
-        let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
+        let mut children: HashMap<u32, Vec<(u32, bool)>> = HashMap::new();
         let mut entry = PROCESSENTRY32W {
             dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
             ..Default::default()
@@ -113,10 +118,11 @@ mod platform {
         if unsafe { Process32FirstW(snap, &mut entry) }.is_ok() {
             loop {
                 if entry.th32ProcessID != entry.th32ParentProcessID {
+                    let is_wv = is_webview2_exe_name(&entry.szExeFile);
                     children
                         .entry(entry.th32ParentProcessID)
                         .or_default()
-                        .push(entry.th32ProcessID);
+                        .push((entry.th32ProcessID, is_wv));
                 }
                 if unsafe { Process32NextW(snap, &mut entry) }.is_err() {
                     break;
@@ -130,10 +136,12 @@ mod platform {
         visited.insert(root_pid);
         queue.push_back(root_pid);
 
+        // Only traverse and sum WebView2 child subtrees (`msedgewebview2.exe`) so unrelated
+        // spawned apps (e.g. a second CaelMark window or external browser/PDF viewer) are excluded.
         while let Some(pid) = queue.pop_front() {
             if let Some(kids) = children.get(&pid) {
-                for &kid in kids {
-                    if visited.insert(kid) {
+                for &(kid, is_wv) in kids {
+                    if is_wv && visited.insert(kid) {
                         result.push(kid);
                         queue.push_back(kid);
                     }
@@ -150,7 +158,7 @@ mod platform {
         let my_pid = unsafe { GetCurrentProcessId() };
         let mut webview_bytes = 0u64;
         let mut webview_processes = 0u32;
-        for pid in collect_descendant_pids(my_pid) {
+        for pid in collect_webview_descendant_pids(my_pid) {
             if let Ok(proc_handle) =
                 unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }
             {
@@ -250,6 +258,16 @@ mod platform {
         saw_children_file.then_some(kids)
     }
 
+    fn is_webkit_or_sandbox_comm(pid: u32) -> (bool, bool) {
+        let Ok(raw) = std::fs::read_to_string(format!("/proc/{pid}/comm")) else {
+            return (false, false);
+        };
+        let name = raw.trim();
+        let is_webkit = name.starts_with("WebKit");
+        let traverse = is_webkit || name == "bwrap" || name == "xdg-dbus-proxy";
+        (is_webkit, traverse)
+    }
+
     pub fn sample_memory_metrics() -> MemoryMetrics {
         let my_pid = std::process::id();
         let app_bytes = read_pid_memory(my_pid);
@@ -261,17 +279,23 @@ mod platform {
         visited.insert(my_pid);
         queue.push_back(my_pid);
 
-        // Prefer targeted `/proc/<pid>/task/*/children` traversal so we never scan unrelated PIDs.
+        // Prefer targeted `/proc/<pid>/task/*/children` traversal and filter to WebKit child
+        // processes so external apps (xdg-open / second CaelMark windows) are never miscounted.
         while let Some(pid) = queue.pop_front() {
             if let Some(kids) = read_direct_children(pid) {
                 for kid in kids {
                     if visited.insert(kid) {
-                        let bytes = read_pid_memory(kid);
-                        if bytes > 0 {
-                            webview_bytes = webview_bytes.saturating_add(bytes);
-                            webview_processes = webview_processes.saturating_add(1);
+                        let (is_webkit, traverse) = is_webkit_or_sandbox_comm(kid);
+                        if is_webkit {
+                            let bytes = read_pid_memory(kid);
+                            if bytes > 0 {
+                                webview_bytes = webview_bytes.saturating_add(bytes);
+                                webview_processes = webview_processes.saturating_add(1);
+                            }
                         }
-                        queue.push_back(kid);
+                        if traverse {
+                            queue.push_back(kid);
+                        }
                     }
                 }
             }

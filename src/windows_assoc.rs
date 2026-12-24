@@ -576,8 +576,9 @@ mod platform {
         .add(b'\\');
 
     fn spawn_xdg_open(target: &str) -> Result<(), String> {
-        Command::new("xdg-open")
-            .arg(target)
+        let mut cmd = Command::new("xdg-open");
+        crate::util::scrub_child_env(&mut cmd);
+        cmd.arg(target)
             .spawn()
             .map(|_| ())
             .map_err(|e| e.to_string())
@@ -594,27 +595,34 @@ mod platform {
         } else {
             format!("file:///{encoded}")
         };
-        if let Ok(output) = Command::new("gdbus")
-            .args([
-                "call",
-                "--session",
-                "--dest",
-                "org.freedesktop.FileManager1",
-                "--object-path",
-                "/org/freedesktop/FileManager1",
-                "--method",
-                "org.freedesktop.FileManager1.ShowItems",
-                &format!("['{file_uri}']"),
-                "",
-            ])
-            .output()
-        {
-            if output.status.success() {
-                return Ok(());
-            }
-        }
-        let parent = path.parent().unwrap_or(path);
-        spawn_xdg_open(&parent.to_string_lossy())
+        let fallback_dir = path.parent().unwrap_or(path).to_string_lossy().into_owned();
+        // Run `gdbus` on a detached background thread so a slow D-Bus file manager never stalls
+        // the UI thread for up to 25 seconds.
+        let _ = std::thread::Builder::new()
+            .name("caelmark-reveal-file".to_string())
+            .spawn(move || {
+                let mut gdbus = Command::new("gdbus");
+                crate::util::scrub_child_env(&mut gdbus);
+                let ok = gdbus
+                    .args([
+                        "call",
+                        "--session",
+                        "--dest",
+                        "org.freedesktop.FileManager1",
+                        "--object-path",
+                        "/org/freedesktop/FileManager1",
+                        "--method",
+                        "org.freedesktop.FileManager1.ShowItems",
+                        &format!("['{file_uri}']"),
+                        "",
+                    ])
+                    .output()
+                    .is_ok_and(|o| o.status.success());
+                if !ok {
+                    let _ = spawn_xdg_open(&fallback_dir);
+                }
+            });
+        Ok(())
     }
 
     pub fn register() -> Result<(), String> {
@@ -708,8 +716,8 @@ pub use platform::{
 
 pub fn open_external_url(url: &str) -> Result<(), String> {
     let trimmed = url.trim();
-    if trimmed.chars().any(|c| c.is_control()) {
-        return Err("Refused external URL with control characters".to_string());
+    if trimmed.chars().any(|c| c.is_control()) || crate::util::contains_bidi_control(trimmed) {
+        return Err("Refused external URL with control or BiDi characters".to_string());
     }
     let lower = trimmed.to_ascii_lowercase();
     if !(lower.starts_with("http://")
@@ -723,7 +731,7 @@ pub fn open_external_url(url: &str) -> Result<(), String> {
 
 pub fn reveal_in_explorer(path: &Path) -> Result<(), String> {
     let clean = strip_verbatim_str(path);
-    if is_unc_path_str(&clean) || !path.exists() {
+    if is_unc_path_str(&clean) || crate::util::symlink_targets_unc(path) || !path.exists() {
         return Err("Invalid path for file reveal".to_string());
     }
     platform::reveal_in_explorer_os(&clean, path)
@@ -731,10 +739,49 @@ pub fn reveal_in_explorer(path: &Path) -> Result<(), String> {
 
 pub fn open_folder(path: &Path) -> Result<(), String> {
     let clean = strip_verbatim_str(path);
-    if is_unc_path_str(&clean) || !path.is_dir() {
+    if is_unc_path_str(&clean) || crate::util::symlink_targets_unc(path) || !path.is_dir() {
         return Err("Invalid directory path".to_string());
     }
     platform::shell_execute_open(&clean)
+}
+
+#[cfg(unix)]
+fn is_safe_unix_local_open_file(path: &Path) -> bool {
+    use std::io::Read;
+    use std::os::unix::fs::PermissionsExt;
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    if crate::util::is_symlink_or_reparse_path(path, &meta) || !meta.file_type().is_file() {
+        return false;
+    }
+    // Never launch executable files (e.g., `mode & 0o111 != 0` preserved by Git) via xdg-open.
+    if (meta.permissions().mode() & 0o111) != 0 {
+        return false;
+    }
+    // Sniff the first 512 bytes of every local file before launching via xdg-open so active
+    // MIME headers (`.desktop`, shebangs, HTML/SVG/XML) disguised under `.ini`, `.txt`, `.json`,
+    // `.cfg`, or user-allowed extensions are never magic-sniffed into execution.
+    let Ok(mut f) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut head = [0u8; 512];
+    let n = f.read(&mut head).unwrap_or(0);
+    let text = String::from_utf8_lossy(&head[..n])
+        .trim_start_matches('\u{FEFF}')
+        .trim_start()
+        .to_ascii_lowercase();
+    if text.starts_with("#!")
+        || text.starts_with("[desktop entry]")
+        || text.starts_with("<!doctype html")
+        || text.starts_with("<html")
+        || text.starts_with("<script")
+        || text.starts_with("<svg")
+        || text.starts_with("<?xml")
+    {
+        return false;
+    }
+    true
 }
 
 pub fn open_local_file_with_policy(
@@ -744,10 +791,15 @@ pub fn open_local_file_with_policy(
 ) -> Result<(), String> {
     let clean = strip_verbatim_str(path);
     if is_unc_path_str(&clean)
+        || crate::util::symlink_targets_unc(path)
         || !path.is_file()
         || !crate::protocol::is_extension_allowed(path, open_safe_local_files, allowed_exts)
     {
         return Err("Refused unsafe or missing local file".to_string());
+    }
+    #[cfg(unix)]
+    if !is_safe_unix_local_open_file(path) {
+        return Err("Refused executable or active-content local file".to_string());
     }
     platform::shell_execute_open(&clean)
 }

@@ -1,4 +1,20 @@
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static WEBKIT_COMPOSITING_ENV_SET: AtomicBool = AtomicBool::new(false);
+
+/// Records that CaelMark itself set `WEBKIT_DISABLE_COMPOSITING_MODE` at startup so child
+/// processes do not inherit our process-local WebKit GPU preference.
+pub fn mark_webkit_compositing_env_set() {
+    WEBKIT_COMPOSITING_ENV_SET.store(true, Ordering::Release);
+}
+
+/// Strips `WEBKIT_DISABLE_COMPOSITING_MODE` from a child `Command` if CaelMark set it.
+pub fn scrub_child_env(cmd: &mut std::process::Command) {
+    if WEBKIT_COMPOSITING_ENV_SET.load(Ordering::Acquire) {
+        cmd.env_remove("WEBKIT_DISABLE_COMPOSITING_MODE");
+    }
+}
 
 /// Encodes a string slice as a null-terminated UTF-16 vector for Windows APIs.
 pub fn to_wide_null(s: &str) -> Vec<u16> {
@@ -46,28 +62,195 @@ pub fn strip_verbatim(path: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
-/// Returns `true` if `meta` represents a symlink or Windows reparse point.
-pub fn is_symlink_or_reparse(meta: &std::fs::Metadata) -> bool {
+/// Lexically collapses `.` and `Normal + ..` segments without touching the filesystem.
+pub fn lexical_normalize_path(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if matches!(out.components().next_back(), Some(Component::Normal(_))) {
+                    out.pop();
+                } else {
+                    out.push(comp.as_os_str());
+                }
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn is_allowed_windows_reparse_tag(tag: u32) -> bool {
+    const IO_REPARSE_TAG_WOF: u32 = 0x8000_0017;
+    const IO_REPARSE_TAG_CLOUD: u32 = 0x9000_001A;
+    const IO_REPARSE_TAG_CLOUD_MASK: u32 = 0x0000_F000;
+    tag == IO_REPARSE_TAG_WOF || (tag & !IO_REPARSE_TAG_CLOUD_MASK) == IO_REPARSE_TAG_CLOUD
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn normalize_windows_find_query(s: &str) -> Option<String> {
+    let (prefix, rest) = if let Some(after) = s.strip_prefix(r"\\?\") {
+        // Only allow verbatim local drive paths (`\\?\C:\...`), never `\\?\UNC\...` or device namespaces.
+        let b = after.as_bytes();
+        if b.len() < 2 || !b[0].is_ascii_alphabetic() || b[1] != b':' {
+            return None;
+        }
+        (r"\\?\", after)
+    } else {
+        ("", s)
+    };
+    let trimmed = rest.trim_end_matches(['\\', '/']);
+    if trimmed.is_empty() || trimmed.contains('*') || trimmed.contains('?') {
+        return None;
+    }
+    // Preserve bare drive root `C:\` instead of trimming to `C:`.
+    let b = trimmed.as_bytes();
+    if b.len() == 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
+        return Some(format!("{prefix}{trimmed}\\"));
+    }
+    Some(format!("{prefix}{trimmed}"))
+}
+
+#[cfg(target_os = "windows")]
+fn windows_reparse_tag(path: &Path) -> Option<u32> {
+    use windows::core::PCWSTR;
+    use windows::Win32::Storage::FileSystem::{FindClose, FindFirstFileW, WIN32_FIND_DATAW};
+    let s = path.to_string_lossy();
+    let query = normalize_windows_find_query(&s)?;
+    let wide = to_wide_null(&query);
+    let mut data = WIN32_FIND_DATAW::default();
+    let handle = unsafe { FindFirstFileW(PCWSTR(wide.as_ptr()), &mut data) }.ok()?;
+    let _ = unsafe { FindClose(handle) };
+    Some(data.dwReserved0)
+}
+
+/// Returns `true` if `path`/`meta` is a symbolic link or a disallowed Windows reparse point.
+///
+/// On Windows, allows ONLY known-safe Microsoft cloud placeholder tags (`IO_REPARSE_TAG_CLOUD*`,
+/// used by OneDrive Files On-Demand / iCloud / Dropbox) and NTFS transparent compression
+/// (`IO_REPARSE_TAG_WOF`). Symlinks, mount points/junctions, DFS, NFS, AppExecLink, and all
+/// unknown or unreadable reparse tags are rejected (fail closed).
+#[cfg(target_os = "windows")]
+pub fn is_symlink_or_reparse_path(path: &Path, meta: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
     if meta.file_type().is_symlink() {
         return true;
     }
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::fs::MetadataExt;
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
-        (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+    if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+        return match windows_reparse_tag(path) {
+            Some(tag) => !is_allowed_windows_reparse_tag(tag),
+            None => true,
+        };
     }
-    #[cfg(not(target_os = "windows"))]
-    {
-        false
+    false
+}
+
+/// Returns `true` if `meta` is a symbolic link.
+#[cfg(not(target_os = "windows"))]
+pub fn is_symlink_or_reparse_path(_path: &Path, meta: &std::fs::Metadata) -> bool {
+    meta.file_type().is_symlink()
+}
+
+/// Returns `true` if `s` contains Unicode bidirectional formatting controls that could visually
+/// disguise URLs or filenames in confirmation dialogs and previews.
+pub fn contains_bidi_control(s: &str) -> bool {
+    s.chars().any(is_bidi_control)
+}
+
+/// Removes Unicode bidirectional formatting controls from a display string.
+pub fn strip_bidi_controls(s: &str) -> String {
+    if !contains_bidi_control(s) {
+        return s.to_string();
     }
+    s.chars().filter(|&c| !is_bidi_control(c)).collect()
+}
+
+fn is_bidi_control(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+    )
+}
+
+/// Splits an HTML `srcset` attribute into candidate entries without breaking commas
+/// inside `data:<mime>;base64,<payload>` URIs.
+pub fn split_srcset_candidates(raw: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let bytes = raw.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        while i < bytes.len() && (bytes[i].is_ascii_whitespace() || bytes[i] == b',') {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        let start = i;
+        let is_data_uri = raw[start..]
+            .get(..5)
+            .is_some_and(|p| p.eq_ignore_ascii_case("data:"));
+        let mut saw_data_comma = false;
+        while i < bytes.len() {
+            if bytes[i] == b',' {
+                if is_data_uri && !saw_data_comma {
+                    saw_data_comma = true;
+                    i += 1;
+                    continue;
+                }
+                break;
+            }
+            i += 1;
+        }
+        let entry = raw[start..i].trim();
+        if !entry.is_empty() {
+            out.push(entry);
+        }
+        if i < bytes.len() && bytes[i] == b',' {
+            i += 1;
+        }
+    }
+    out
 }
 
 /// Checks if `path` or ANY of its ancestor components is a symlink/junction whose target
-/// (including multi-hop local symlink chains up to 8 hops) resolves to a UNC or raw device path,
-/// without traversing over the network.
+/// (including multi-hop local symlink chains and intermediate ancestor symlinks up to 8 hops)
+/// resolves to a UNC or raw device path, without traversing over the network.
 pub fn symlink_targets_unc(path: &Path) -> bool {
-    const MAX_HOPS: usize = 8;
+    let mut remaining_hops = 8usize;
+    if path_components_target_unc(path, &mut remaining_hops) {
+        return true;
+    }
+    // Also check lexically normalized form for non-verbatim paths containing `.` or `..`
+    // so `nonexistent\..\unc_junction\a.md` cannot bypass the ancestor check before Win32
+    // collapses `..` internally.
+    let raw = path.to_string_lossy();
+    if !raw.starts_with(r"\\?\")
+        && path.components().any(|c| {
+            matches!(
+                c,
+                std::path::Component::ParentDir | std::path::Component::CurDir
+            )
+        })
+    {
+        let normalized = lexical_normalize_path(path);
+        if normalized != path {
+            let mut norm_hops = 8usize;
+            if path_components_target_unc(&normalized, &mut norm_hops) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn path_components_target_unc(path: &Path, remaining_hops: &mut usize) -> bool {
+    if crate::protocol::is_unc_path_str(&path.to_string_lossy()) {
+        return true;
+    }
     let mut prefix = PathBuf::new();
     for comp in path.components() {
         prefix.push(comp.as_os_str());
@@ -77,41 +260,41 @@ pub fn symlink_targets_unc(path: &Path) -> bool {
         ) {
             continue;
         }
-        if single_link_chain_targets_unc(&prefix, MAX_HOPS) {
-            return true;
-        }
-    }
-    false
-}
-
-fn single_link_chain_targets_unc(start: &Path, max_hops: usize) -> bool {
-    let mut current = start.to_path_buf();
-    for _ in 0..max_hops {
-        let Ok(meta) = std::fs::symlink_metadata(&current) else {
+        let Ok(meta) = std::fs::symlink_metadata(&prefix) else {
             return false;
         };
-        if !is_symlink_or_reparse(&meta) {
-            return false;
+        if !is_symlink_or_reparse_path(&prefix, &meta) {
+            continue;
         }
-        let Ok(target) = std::fs::read_link(&current) else {
-            return false;
+        // Fail closed if `read_link` errors on a blocked non-cloud/non-WOF reparse point
+        // (e.g., DFS, NFS, or an unreadable junction/symlink).
+        let Ok(target) = std::fs::read_link(&prefix) else {
+            return true;
         };
         if crate::protocol::is_unc_path_str(&target.to_string_lossy()) {
             return true;
         }
-        current = if target.is_absolute() {
+        if *remaining_hops == 0 {
+            // Exceeded hop limit (likely symlink loop) — treat defensively as blocked.
+            return true;
+        }
+        *remaining_hops -= 1;
+        let resolved = if target.is_absolute() {
             target
-        } else if let Some(parent) = current.parent() {
+        } else if let Some(parent) = prefix.parent() {
             parent.join(target)
         } else {
             target
         };
-        if crate::protocol::is_unc_path_str(&current.to_string_lossy()) {
+        if crate::protocol::is_unc_path_str(&resolved.to_string_lossy()) {
             return true;
         }
+        if path_components_target_unc(&resolved, remaining_hops) {
+            return true;
+        }
+        prefix = resolved;
     }
-    // Exceeded hop limit (likely symlink loop) — treat defensively as blocked.
-    true
+    false
 }
 
 /// Checks whether any path component strictly below `base` down to `target` is a symlink or
@@ -124,7 +307,7 @@ pub fn has_relative_symlink_component(base: &Path, target: &Path) -> bool {
     for comp in rel.components() {
         cur.push(comp.as_os_str());
         if let Ok(meta) = std::fs::symlink_metadata(&cur) {
-            if is_symlink_or_reparse(&meta) {
+            if is_symlink_or_reparse_path(&cur, &meta) {
                 return true;
             }
         }
@@ -151,10 +334,73 @@ pub fn canonical_local_path(path: &Path) -> Result<PathBuf, PathBuf> {
     Ok(clean)
 }
 
+#[derive(Debug, Clone)]
+pub enum LocalFileError {
+    UncBlocked(PathBuf),
+    SymlinkBlocked(PathBuf),
+    NotFound(PathBuf),
+    NotAFile(PathBuf),
+    Io(String),
+}
+
+/// Validates a local regular file WITHOUT following symlinks or disallowed reparse points,
+/// checking `symlink_metadata` *before* `canonicalize` so symlinks cannot bypass validation
+/// or redirect to non-Markdown targets.
+pub fn canonical_local_regular_file(path: &Path) -> Result<PathBuf, LocalFileError> {
+    if crate::protocol::is_unc_path_str(&path.to_string_lossy()) || symlink_targets_unc(path) {
+        return Err(LocalFileError::UncBlocked(path.to_path_buf()));
+    }
+    let pre_meta = match std::fs::symlink_metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(LocalFileError::NotFound(path.to_path_buf()));
+        }
+        Err(e) => return Err(LocalFileError::Io(e.to_string())),
+    };
+    if is_symlink_or_reparse_path(path, &pre_meta) {
+        return Err(LocalFileError::SymlinkBlocked(path.to_path_buf()));
+    }
+    if !pre_meta.file_type().is_file() {
+        return Err(LocalFileError::NotAFile(path.to_path_buf()));
+    }
+    let clean = canonical_local_path(path).map_err(LocalFileError::UncBlocked)?;
+    let clean_meta = std::fs::symlink_metadata(&clean).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            LocalFileError::NotFound(clean.clone())
+        } else {
+            LocalFileError::Io(e.to_string())
+        }
+    })?;
+    if is_symlink_or_reparse_path(&clean, &clean_meta) {
+        return Err(LocalFileError::SymlinkBlocked(clean));
+    }
+    if !clean_meta.file_type().is_file() {
+        return Err(LocalFileError::NotAFile(clean));
+    }
+    Ok(clean)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    #[test]
+    fn test_windows_reparse_tag_allowlist() {
+        // Allowed: WOF transparent compression + Cloud Filter placeholders (OneDrive/iCloud/Dropbox)
+        assert!(is_allowed_windows_reparse_tag(0x8000_0017)); // IO_REPARSE_TAG_WOF
+        assert!(is_allowed_windows_reparse_tag(0x9000_001A)); // IO_REPARSE_TAG_CLOUD
+        assert!(is_allowed_windows_reparse_tag(0x9000_101A)); // IO_REPARSE_TAG_CLOUD_1
+        assert!(is_allowed_windows_reparse_tag(0x9000_F01A)); // IO_REPARSE_TAG_CLOUD_F
+
+        // Blocked: symlinks, mount points/junctions, DFS, NFS, AppExecLink, unknown
+        assert!(!is_allowed_windows_reparse_tag(0xA000_000C)); // IO_REPARSE_TAG_SYMLINK
+        assert!(!is_allowed_windows_reparse_tag(0xA000_0003)); // IO_REPARSE_TAG_MOUNT_POINT
+        assert!(!is_allowed_windows_reparse_tag(0x8000_000A)); // IO_REPARSE_TAG_DFS
+        assert!(!is_allowed_windows_reparse_tag(0x8000_0014)); // IO_REPARSE_TAG_NFS
+        assert!(!is_allowed_windows_reparse_tag(0x8000_001B)); // IO_REPARSE_TAG_APPEXECLINK
+        assert!(!is_allowed_windows_reparse_tag(0x1234_5678)); // unknown third-party
+    }
 
     #[test]
     fn test_to_wide_null_and_strip_verbatim() {
@@ -204,5 +450,68 @@ mod tests {
         let ok = canonical_local_path(&file).expect("local file should succeed");
         assert!(!ok.to_string_lossy().starts_with(r"\\?\"));
         assert!(ok.is_file());
+    }
+
+    #[test]
+    fn test_bidi_controls_and_srcset_candidate_splitting() {
+        let spoof = "https://evil.com/\u{202E}txt.exe";
+        assert!(contains_bidi_control(spoof));
+        assert_eq!(strip_bidi_controls(spoof), "https://evil.com/txt.exe");
+        assert!(!contains_bidi_control("https://example.com/normal.md"));
+
+        let srcset =
+            "data:image/png;base64,iVBORw0= 1x, assets/my pic.png 2x, https://example.com/a.webp";
+        let parts = split_srcset_candidates(srcset);
+        assert_eq!(
+            parts,
+            vec![
+                "data:image/png;base64,iVBORw0= 1x",
+                "assets/my pic.png 2x",
+                "https://example.com/a.webp",
+            ]
+        );
+    }
+
+    #[test]
+    fn test_windows_find_query_and_lexical_normalize_edge_cases() {
+        assert_eq!(
+            normalize_windows_find_query(r"\\?\C:\Docs\OneDrive\note.md"),
+            Some(r"\\?\C:\Docs\OneDrive\note.md".to_string())
+        );
+        assert_eq!(
+            normalize_windows_find_query(r"\\?\C:\Docs\OneDrive\"),
+            Some(r"\\?\C:\Docs\OneDrive".to_string())
+        );
+        assert_eq!(
+            normalize_windows_find_query(r"C:\\\\"),
+            Some(r"C:\".to_string())
+        );
+        assert_eq!(
+            normalize_windows_find_query(r"\\?\C:\"),
+            Some(r"\\?\C:\".to_string())
+        );
+        // Must reject UNC verbatim, device namespaces, and wildcards.
+        assert_eq!(
+            normalize_windows_find_query(r"\\?\UNC\server\share\a.md"),
+            None
+        );
+        assert_eq!(
+            normalize_windows_find_query(r"\\?\GLOBALROOT\Device\Mup"),
+            None
+        );
+        assert_eq!(normalize_windows_find_query(r"C:\docs\*.md"), None);
+        assert_eq!(normalize_windows_find_query(r"\\?\C:\docs\a?.md"), None);
+
+        #[cfg(target_os = "windows")]
+        {
+            let collapsed =
+                lexical_normalize_path(Path::new(r"C:\docs\nonexistent\..\junction\a.md"));
+            assert_eq!(collapsed, PathBuf::from(r"C:\docs\junction\a.md"));
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let collapsed = lexical_normalize_path(Path::new("/docs/nonexistent/../junction/a.md"));
+            assert_eq!(collapsed, PathBuf::from("/docs/junction/a.md"));
+        }
     }
 }

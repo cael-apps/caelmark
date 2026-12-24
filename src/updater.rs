@@ -273,10 +273,14 @@ pub(crate) fn parse_curl_response(raw: &str) -> Result<String, String> {
 
 #[cfg(not(target_os = "windows"))]
 fn fetch_https_json(host: &str, path: &str) -> Result<String, String> {
+    use std::io::Read;
+    use std::process::Stdio;
     let url = format!("https://{host}{path}");
     let max_size = MAX_RESPONSE_BYTES.to_string();
     let user_agent = format!("CaelMark/{CURRENT_VERSION}");
-    let output = std::process::Command::new("curl")
+    let mut cmd = std::process::Command::new("curl");
+    crate::util::scrub_child_env(&mut cmd);
+    let mut child = cmd
         .args([
             "-sS",
             "--proto",
@@ -298,15 +302,32 @@ fn fetch_https_json(host: &str, path: &str) -> Result<String, String> {
             "\n%{http_code}",
             &url,
         ])
-        .output()
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
         .map_err(|_| "Unable to run curl to check for updates.".to_string())?;
 
-    if !output.status.success() && output.stdout.is_empty() {
+    // Bound stdout read strictly even when chunked transfer encoding omits Content-Length.
+    let cap = (MAX_RESPONSE_BYTES + 64) as u64;
+    let mut stdout_bytes = Vec::new();
+    if let Some(stdout) = child.stdout.take() {
+        let _ = stdout.take(cap + 1).read_to_end(&mut stdout_bytes);
+    }
+    if stdout_bytes.len() as u64 > cap {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err("GitHub response exceeded size limit.".to_string());
+    }
+    let status = child
+        .wait()
+        .map_err(|_| "Unable to wait for curl update check.".to_string())?;
+
+    if !status.success() && stdout_bytes.is_empty() {
         return Err("Network request failed (offline or blocked).".to_string());
     }
 
-    let text = String::from_utf8(output.stdout)
-        .map_err(|_| "Response was not valid UTF-8.".to_string())?;
+    let text =
+        String::from_utf8(stdout_bytes).map_err(|_| "Response was not valid UTF-8.".to_string())?;
     parse_curl_response(&text)
 }
 

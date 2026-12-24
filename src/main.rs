@@ -10,11 +10,12 @@ mod server;
 #[cfg(target_os = "windows")]
 use app_state::to_wry_theme;
 use app_state::{
-    apply_window_appearance, confirm_all_dirty_tabs_for_close_fallback,
-    finish_open_workspace_folder, format_window_title, make_unc_blocked_notice, read_state,
-    reload_current_file, save_session_state, save_window_geometry, show_app_notice, write_state,
-    AppDialogSpec, BackgroundWorkers, PendingDialog, PendingExternalAction, PreviewPatchPayload,
-    PreviewWorker, SharedDocState, TabState, UserEvent,
+    apply_window_appearance, cleanup_stale_ephemeral_profiles, commit_disk_reload,
+    confirm_all_dirty_tabs_for_close_fallback, finish_open_workspace_folder, format_window_title,
+    make_unc_blocked_notice, read_state, save_exit_state, show_app_notice, write_state,
+    AfterDirtyPrompt, AppDialogSpec, BackgroundWorkers, DiskReloadJob, DiskReloadWorkerOutcome,
+    PendingDialog, PendingDialogEntry, PendingExternalAction, PreviewPatchPayload, PreviewWorker,
+    SharedDocState, TabState, UserEvent,
 };
 use caelmark::config::{self, ViewMode};
 use caelmark::markdown::{self, RenderOptions};
@@ -28,6 +29,7 @@ use caelmark::watcher::FileWatcher;
 use caelmark::windows_assoc;
 use caelmark::workspace;
 use ipc::{execute_external_action, handle_ipc_message, start_pipe_listener, IpcContext};
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
@@ -196,8 +198,28 @@ where
 
 fn run_cli_export_html(args: &ExportHtmlArgs, cfg: &config::AppConfig) -> Result<(), String> {
     use std::io::Write;
-    let clean_in = util::canonical_local_path(&args.input)
-        .map_err(|p| format!("Blocked UNC or device path: {}", p.display()))?;
+    let clean_in = util::canonical_local_regular_file(&args.input).map_err(|e| match e {
+        util::LocalFileError::UncBlocked(p) => {
+            format!("Blocked UNC or device path: {}", p.display())
+        }
+        util::LocalFileError::SymlinkBlocked(p) => {
+            format!(
+                "Refusing to follow symbolic link or reparse point: {}",
+                p.display()
+            )
+        }
+        util::LocalFileError::NotFound(p) => format!("File not found: {}", p.display()),
+        util::LocalFileError::NotAFile(p) => format!("Path is not a regular file: {}", p.display()),
+        util::LocalFileError::Io(msg) => {
+            format!("Failed to access {}: {msg}", args.input.display())
+        }
+    })?;
+    if !protocol::is_markdown_path(&clean_in) {
+        return Err(format!(
+            "Only Markdown files can be exported: {}",
+            clean_in.display()
+        ));
+    }
     let loaded = storage::read_markdown_file_detailed(&clean_in, markdown::MAX_MARKDOWN_FILE_BYTES)
         .map_err(|e| format!("Failed to read {}: {e}", clean_in.display()))?;
     let doc = markdown::render_markdown_with_options(
@@ -299,6 +321,17 @@ fn main() {
     let config_path = config::default_config_path();
     let mut initial_cfg = config::load_from(&config_path);
 
+    // Configure Linux WebKit compositing env BEFORE spawning any threads or GTK/EventLoop
+    // (concurrent setenv/getenv across threads is POSIX UB). Track when CaelMark set it so child
+    // processes spawned later scrub it cleanly.
+    #[cfg(not(target_os = "windows"))]
+    if !initial_cfg.webview_gpu_acceleration
+        && std::env::var_os("WEBKIT_DISABLE_COMPOSITING_MODE").is_none()
+    {
+        std::env::set_var("WEBKIT_DISABLE_COMPOSITING_MODE", "1");
+        util::mark_webkit_compositing_env_set();
+    }
+
     if let Some(ref export_args) = cli.export_html {
         let code = match run_cli_export_html(export_args, &initial_cfg) {
             Ok(()) => 0,
@@ -317,7 +350,7 @@ fn main() {
     let pipe_name = single_instance::default_pipe_name();
     if initial_cfg.open_in_tabs && !force_new_window {
         let forward_path = match raw_arg_file.as_deref() {
-            Some(p) => util::canonical_local_path(p).ok(),
+            Some(p) => util::canonical_local_regular_file(p).ok(),
             None => None,
         };
         if (raw_arg_file.is_none() || forward_path.is_some())
@@ -327,13 +360,6 @@ fn main() {
         }
     }
 
-    if initial_cfg.prune_missing_recent_files() {
-        if let Ok(updated) = config::update_at(&config_path, |cfg| {
-            cfg.prune_missing_recent_files();
-        }) {
-            initial_cfg = updated;
-        }
-    }
     let system_dark = windows_assoc::is_system_dark_mode();
     let is_associated = windows_assoc::is_registered();
 
@@ -344,123 +370,223 @@ fn main() {
 
     if let Some(arg_path) = raw_arg_file {
         let mut initial_tab = TabState::empty(1);
-        match util::canonical_local_path(&arg_path) {
-            Err(blocked) => startup_notice = Some(make_unc_blocked_notice(&blocked)),
-            Ok(clean) if clean.is_dir() => {
-                if clean.parent().is_none() {
-                    startup_notice = Some(AppDialogSpec::notice(
-                        "warning",
-                        "Unable to Open Folder",
-                        "Cannot open filesystem root.",
-                        Some(clean.display().to_string()),
-                    ));
-                } else {
-                    let tree = workspace::scan_workspace(&clean, None);
-                    match workspace::find_default_markdown_file(&tree) {
-                        Some(entry_file) => {
-                            let clean_entry =
-                                util::canonical_local_path(&entry_file).unwrap_or(entry_file);
-                            match storage::read_markdown_file_detailed(
-                                &clean_entry,
-                                markdown::MAX_MARKDOWN_FILE_BYTES,
-                            ) {
-                                Ok(loaded) => {
-                                    let rendered = markdown::render_markdown_with_options(
-                                        &loaded.text,
-                                        RenderOptions {
-                                            sourcepos: initial_cfg.view_mode != ViewMode::Read,
-                                            enable_wikilinks: initial_cfg.enable_wikilinks,
-                                        },
-                                    );
-                                    let doc_dir = clean_entry.parent().map(Path::to_path_buf);
-                                    let git_root =
-                                        protocol::find_git_root(&clean_entry).or(Some(clean));
-                                    initial_tab.apply_loaded_file(
-                                        clean_entry.clone(),
-                                        doc_dir,
-                                        git_root,
-                                        loaded,
-                                        rendered,
-                                        initial_cfg.view_mode,
-                                    );
-                                    initial_tab.history.push(HistoryEntry::new(
-                                        clean_entry.clone(),
-                                        initial_fragment.clone(),
-                                    ));
-                                    if let Ok(updated) = config::update_at(&config_path, |cfg| {
-                                        cfg.toc_open = true;
-                                        cfg.sidebar_tab = config::SidebarTab::Files;
-                                        cfg.push_recent_file(&clean_entry);
-                                    }) {
-                                        initial_cfg = updated;
+        let arg_pre_meta = if protocol::is_unc_path_str(&arg_path.to_string_lossy())
+            || util::symlink_targets_unc(&arg_path)
+        {
+            Err(util::LocalFileError::UncBlocked(arg_path.clone()))
+        } else {
+            match std::fs::symlink_metadata(&arg_path) {
+                Ok(m) if util::is_symlink_or_reparse_path(&arg_path, &m) => {
+                    Err(util::LocalFileError::SymlinkBlocked(arg_path.clone()))
+                }
+                Ok(m) => Ok(m),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    Err(util::LocalFileError::NotFound(arg_path.clone()))
+                }
+                Err(e) => Err(util::LocalFileError::Io(e.to_string())),
+            }
+        };
+        match arg_pre_meta {
+            Err(util::LocalFileError::UncBlocked(blocked)) => {
+                startup_notice = Some(make_unc_blocked_notice(&blocked));
+            }
+            Err(util::LocalFileError::SymlinkBlocked(p)) => {
+                startup_notice = Some(AppDialogSpec::notice(
+                    "warning",
+                    "Symbolic Link Blocked",
+                    "For security, opening symbolic links or disallowed reparse points is blocked.",
+                    Some(p.display().to_string()),
+                ));
+            }
+            Err(util::LocalFileError::NotFound(p)) => {
+                startup_notice = Some(AppDialogSpec::notice(
+                    "error",
+                    "Unable to Open File",
+                    "File not found.",
+                    Some(p.display().to_string()),
+                ));
+            }
+            Err(util::LocalFileError::NotAFile(p)) => {
+                startup_notice = Some(AppDialogSpec::notice(
+                    "error",
+                    "Unable to Open File",
+                    "Path is not a regular file.",
+                    Some(p.display().to_string()),
+                ));
+            }
+            Err(util::LocalFileError::Io(msg)) => {
+                startup_notice = Some(AppDialogSpec::notice(
+                    "error",
+                    "Unable to Open File",
+                    msg,
+                    Some(arg_path.display().to_string()),
+                ));
+            }
+            Ok(meta) if meta.file_type().is_dir() => match util::canonical_local_path(&arg_path) {
+                Err(blocked) => startup_notice = Some(make_unc_blocked_notice(&blocked)),
+                Ok(clean) => {
+                    if clean.parent().is_none() {
+                        startup_notice = Some(AppDialogSpec::notice(
+                            "warning",
+                            "Unable to Open Folder",
+                            "Cannot open filesystem root.",
+                            Some(clean.display().to_string()),
+                        ));
+                    } else {
+                        let tree = workspace::scan_workspace(&clean, None);
+                        match workspace::find_default_markdown_file(&tree) {
+                            Some(entry_file) => {
+                                match util::canonical_local_regular_file(&entry_file) {
+                                    Ok(clean_entry) if protocol::is_markdown_path(&clean_entry) => {
+                                        match storage::read_markdown_file_detailed(
+                                            &clean_entry,
+                                            markdown::MAX_MARKDOWN_FILE_BYTES,
+                                        ) {
+                                            Ok(loaded) => {
+                                                let rendered =
+                                                    markdown::render_markdown_with_options(
+                                                        &loaded.text,
+                                                        RenderOptions {
+                                                            sourcepos: initial_cfg.view_mode
+                                                                != ViewMode::Read,
+                                                            enable_wikilinks: initial_cfg
+                                                                .enable_wikilinks,
+                                                        },
+                                                    );
+                                                let doc_dir =
+                                                    clean_entry.parent().map(Path::to_path_buf);
+                                                let git_root =
+                                                    protocol::find_git_root(&clean_entry)
+                                                        .or(Some(clean));
+                                                initial_tab.apply_loaded_file(
+                                                    clean_entry.clone(),
+                                                    doc_dir,
+                                                    git_root,
+                                                    loaded,
+                                                    rendered,
+                                                    initial_cfg.view_mode,
+                                                );
+                                                initial_tab.history.push(HistoryEntry::new(
+                                                    clean_entry.clone(),
+                                                    initial_fragment.clone(),
+                                                ));
+                                                if let Ok(updated) =
+                                                    config::update_at(&config_path, |cfg| {
+                                                        cfg.toc_open = true;
+                                                        cfg.sidebar_tab = config::SidebarTab::Files;
+                                                        cfg.push_recent_file(&clean_entry);
+                                                    })
+                                                {
+                                                    initial_cfg = updated;
+                                                }
+                                                if initial_fragment.is_none() {
+                                                    initial_tab.scroll_y = initial_cfg
+                                                        .get_scroll_position(&clean_entry)
+                                                        .unwrap_or(0);
+                                                }
+                                            }
+                                            Err(e) => {
+                                                startup_notice = Some(AppDialogSpec::notice(
+                                                    "error",
+                                                    "Unable to Open File",
+                                                    e.to_string(),
+                                                    Some(clean_entry.display().to_string()),
+                                                ));
+                                            }
+                                        }
                                     }
-                                    if initial_fragment.is_none() {
-                                        initial_tab.scroll_y = initial_cfg
-                                            .get_scroll_position(&clean_entry)
-                                            .unwrap_or(0);
+                                    _ => {
+                                        startup_notice = Some(AppDialogSpec::notice(
+                                            "warning",
+                                            "Unable to Open File",
+                                            "Skipped symbolic link or non-Markdown entry file.",
+                                            Some(entry_file.display().to_string()),
+                                        ));
                                     }
-                                }
-                                Err(e) => {
-                                    startup_notice = Some(AppDialogSpec::notice(
-                                        "error",
-                                        "Unable to Open File",
-                                        e.to_string(),
-                                        Some(clean_entry.display().to_string()),
-                                    ));
                                 }
                             }
-                        }
-                        None => {
-                            startup_notice = Some(AppDialogSpec::notice(
-                                "info",
-                                "No Markdown Files",
-                                "No Markdown files were found in this folder.",
-                                Some(clean.display().to_string()),
-                            ));
+                            None => {
+                                startup_notice = Some(AppDialogSpec::notice(
+                                    "info",
+                                    "No Markdown Files",
+                                    "No Markdown files were found in this folder.",
+                                    Some(clean.display().to_string()),
+                                ));
+                            }
                         }
                     }
                 }
-            }
-            Ok(clean) => match storage::read_markdown_file_detailed(
-                &clean,
-                markdown::MAX_MARKDOWN_FILE_BYTES,
-            ) {
-                Ok(loaded) => {
-                    let rendered = markdown::render_markdown_with_options(
-                        &loaded.text,
-                        RenderOptions {
-                            sourcepos: initial_cfg.view_mode != ViewMode::Read,
-                            enable_wikilinks: initial_cfg.enable_wikilinks,
-                        },
-                    );
-                    let doc_dir = clean.parent().map(Path::to_path_buf);
-                    let git_root = protocol::find_git_root(&clean);
-                    initial_tab.apply_loaded_file(
-                        clean.clone(),
-                        doc_dir,
-                        git_root,
-                        loaded,
-                        rendered,
-                        initial_cfg.view_mode,
-                    );
-                    initial_tab
-                        .history
-                        .push(HistoryEntry::new(clean.clone(), initial_fragment.clone()));
-                    if let Ok(updated) = config::update_at(&config_path, |cfg| {
-                        cfg.push_recent_file(&clean);
-                    }) {
-                        initial_cfg = updated;
+            },
+            Ok(_) => match util::canonical_local_regular_file(&arg_path) {
+                Ok(clean) if !protocol::is_markdown_path(&clean) => {
+                    startup_notice = Some(AppDialogSpec::notice(
+                        "warning",
+                        "Unsupported File Type",
+                        "Only Markdown files can be opened.",
+                        Some(clean.display().to_string()),
+                    ));
+                }
+                Ok(clean) => match storage::read_markdown_file_detailed(
+                    &clean,
+                    markdown::MAX_MARKDOWN_FILE_BYTES,
+                ) {
+                    Ok(loaded) => {
+                        let rendered = markdown::render_markdown_with_options(
+                            &loaded.text,
+                            RenderOptions {
+                                sourcepos: initial_cfg.view_mode != ViewMode::Read,
+                                enable_wikilinks: initial_cfg.enable_wikilinks,
+                            },
+                        );
+                        let doc_dir = clean.parent().map(Path::to_path_buf);
+                        let git_root = protocol::find_git_root(&clean);
+                        initial_tab.apply_loaded_file(
+                            clean.clone(),
+                            doc_dir,
+                            git_root,
+                            loaded,
+                            rendered,
+                            initial_cfg.view_mode,
+                        );
+                        initial_tab
+                            .history
+                            .push(HistoryEntry::new(clean.clone(), initial_fragment.clone()));
+                        if let Ok(updated) = config::update_at(&config_path, |cfg| {
+                            cfg.push_recent_file(&clean);
+                        }) {
+                            initial_cfg = updated;
+                        }
+                        if initial_fragment.is_none() {
+                            initial_tab.scroll_y =
+                                initial_cfg.get_scroll_position(&clean).unwrap_or(0);
+                        }
                     }
-                    if initial_fragment.is_none() {
-                        initial_tab.scroll_y = initial_cfg.get_scroll_position(&clean).unwrap_or(0);
+                    Err(e) => {
+                        startup_notice = Some(AppDialogSpec::notice(
+                            "error",
+                            "Unable to Open File",
+                            e.to_string(),
+                            Some(clean.display().to_string()),
+                        ));
                     }
+                },
+                Err(util::LocalFileError::UncBlocked(blocked)) => {
+                    startup_notice = Some(make_unc_blocked_notice(&blocked));
+                }
+                Err(util::LocalFileError::SymlinkBlocked(p)) => {
+                    startup_notice = Some(AppDialogSpec::notice(
+                        "warning",
+                        "Symbolic Link Blocked",
+                        "For security, opening symbolic links or disallowed reparse points is blocked.",
+                        Some(p.display().to_string()),
+                    ));
                 }
                 Err(e) => {
                     startup_notice = Some(AppDialogSpec::notice(
                         "error",
                         "Unable to Open File",
-                        e.to_string(),
-                        Some(clean.display().to_string()),
+                        format!("{e:?}"),
+                        Some(arg_path.display().to_string()),
                     ));
                 }
             },
@@ -475,10 +601,10 @@ fn main() {
         let mut restored_active_id: Option<u64> = None;
         for (src_idx, raw_path) in initial_cfg.session_tabs.iter().enumerate() {
             let p = Path::new(raw_path);
-            let Ok(clean) = util::canonical_local_path(p) else {
+            let Ok(clean) = util::canonical_local_regular_file(p) else {
                 continue;
             };
-            if !protocol::is_markdown_path(&clean) || !clean.is_file() {
+            if !protocol::is_markdown_path(&clean) {
                 continue;
             }
             let scroll = initial_cfg.get_scroll_position(&clean).unwrap_or(0);
@@ -567,6 +693,7 @@ fn main() {
         next_tab_id,
         next_untitled_num: 1,
         doc_version: 1,
+        nav_version: 1,
         preview_epoch: Arc::clone(&preview_epoch),
         latest_preview_seq: Arc::clone(&latest_preview_seq),
     }));
@@ -646,26 +773,6 @@ fn main() {
     };
     let allowed_origin_prefix = format!("{mdapp}/");
 
-    let webview_dir_name = if cfg!(target_os = "windows") {
-        "WebView2"
-    } else {
-        "WebKit"
-    };
-    let base_local = dirs::data_local_dir().unwrap_or_else(|| PathBuf::from("."));
-    let webview_data_dir = if cfg!(target_os = "windows") {
-        base_local
-            .join("Cael")
-            .join("CaelMark")
-            .join(webview_dir_name)
-    } else {
-        base_local
-            .join("cael")
-            .join("caelmark")
-            .join(webview_dir_name)
-    };
-    let _ = std::fs::create_dir_all(&webview_data_dir);
-    let mut web_context = WebContext::new(Some(webview_data_dir));
-
     let (ephemeral_webview, webview_gpu_acceleration) = {
         let st = read_state(&shared);
         (
@@ -673,7 +780,56 @@ fn main() {
             st.config.webview_gpu_acceleration,
         )
     };
+
+    // Separate WebView2 User Data Folders per GPU acceleration setting, and isolate ephemeral
+    // sessions into a per-process directory on Windows (and true in-memory context on Linux) so
+    // multiple windows never race or delete each other's active profile files.
+    let base_local = dirs::data_local_dir().unwrap_or_else(|| PathBuf::from("."));
+    let ephemeral_dir_to_clean: Option<PathBuf>;
+    let mut web_context = if ephemeral_webview {
+        if cfg!(target_os = "windows") {
+            let dir_name = format!(
+                "WebView2{}-ephemeral-{}",
+                if webview_gpu_acceleration { "-gpu" } else { "" },
+                std::process::id()
+            );
+            let dir = base_local.join("Cael").join("CaelMark").join(dir_name);
+            let _ = std::fs::create_dir_all(&dir);
+            ephemeral_dir_to_clean = Some(dir.clone());
+            WebContext::new(Some(dir))
+        } else {
+            ephemeral_dir_to_clean = None;
+            // On Linux WebKitGTK, `with_incognito(true)` creates a true in-memory ephemeral
+            // WebContext without needing an on-disk data directory.
+            WebContext::new(None)
+        }
+    } else {
+        ephemeral_dir_to_clean = None;
+        let webview_dir_name = if cfg!(target_os = "windows") {
+            if webview_gpu_acceleration {
+                "WebView2-gpu"
+            } else {
+                "WebView2"
+            }
+        } else {
+            "WebKit"
+        };
+        let webview_data_dir = if cfg!(target_os = "windows") {
+            base_local
+                .join("Cael")
+                .join("CaelMark")
+                .join(webview_dir_name)
+        } else {
+            base_local
+                .join("cael")
+                .join("caelmark")
+                .join(webview_dir_name)
+        };
+        let _ = std::fs::create_dir_all(&webview_data_dir);
+        WebContext::new(Some(webview_data_dir))
+    };
     let state_for_drop = Arc::clone(&shared);
+    let ipc_origin_prefix = allowed_origin_prefix.clone();
     let builder = WebViewBuilder::new_with_web_context(&mut web_context)
         .with_background_color((init_bg.0, init_bg.1, init_bg.2, 255))
         .with_devtools(cfg!(debug_assertions))
@@ -681,15 +837,25 @@ fn main() {
         .with_custom_protocol("mdapp".to_string(), move |_id, req| {
             server::handle_mdapp_request(&state_for_mdapp, &req)
         })
-        .with_custom_protocol("mdfile".to_string(), move |_id, req| {
-            server::handle_mdfile_request(&state_for_mdfile, &req)
+        .with_asynchronous_custom_protocol("mdfile".to_string(), move |_id, req, responder| {
+            server::handle_mdfile_request_async(&state_for_mdfile, req, responder);
         })
         .with_navigation_handler(move |uri| uri.starts_with(&allowed_origin_prefix))
         .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
         .with_ipc_handler(move |req| {
-            let _ = ipc_proxy.send_event(UserEvent::IpcMessage(req.into_body()));
+            let uri_str = req.uri().to_string();
+            if uri_str.starts_with(&ipc_origin_prefix) || uri_str == protocol::MDAPP_ORIGIN {
+                let _ = ipc_proxy.send_event(UserEvent::IpcMessage(req.into_body()));
+            }
         })
         .with_drag_drop_handler(move |event| {
+            let is_safe_local_dir = |p: &Path| {
+                !protocol::is_unc_path_str(&p.to_string_lossy())
+                    && !util::symlink_targets_unc(p)
+                    && std::fs::symlink_metadata(p).is_ok_and(|m| {
+                        !util::is_symlink_or_reparse_path(p, &m) && m.file_type().is_dir()
+                    })
+            };
             match event {
                 DragDropEvent::Enter { paths, .. } => {
                     let in_editor =
@@ -699,14 +865,16 @@ fn main() {
                             || (in_editor
                                 && !protocol::is_unc_path_str(&p.to_string_lossy())
                                 && is_droppable_image_path(p))
-                            || (!protocol::is_unc_path_str(&p.to_string_lossy()) && p.is_dir())
+                            || is_safe_local_dir(p)
                     });
                     if has_valid {
                         let _ = drop_proxy.send_event(UserEvent::DragHover(true));
                     }
+                    true
                 }
                 DragDropEvent::Leave => {
                     let _ = drop_proxy.send_event(UserEvent::DragHover(false));
+                    true
                 }
                 DragDropEvent::Drop { paths, .. } => {
                     let _ = drop_proxy.send_event(UserEvent::DragHover(false));
@@ -735,54 +903,84 @@ fn main() {
                         if !imgs.is_empty() {
                             let _ = drop_proxy.send_event(UserEvent::ImageFilesDropped(imgs));
                         }
-                    } else if let Some(dir) = paths
-                        .into_iter()
-                        .find(|p| !protocol::is_unc_path_str(&p.to_string_lossy()) && p.is_dir())
-                    {
+                    } else if let Some(dir) = paths.into_iter().find(|p| is_safe_local_dir(p)) {
                         let _ = drop_proxy.send_event(UserEvent::FolderDropped(dir));
                     }
+                    true
                 }
-                _ => {}
+                _ => false,
             }
-            false
         })
         .with_url(&initial_url);
 
     #[cfg(target_os = "windows")]
     let webview = {
         let browser_args = build_webview2_browser_args(webview_gpu_acceleration);
-        let wv = builder
+        let wv = match builder
             .with_theme(initial_wry_theme)
             .with_additional_browser_args(&browser_args)
             .with_browser_accelerator_keys(false)
             .with_default_context_menus(false)
             .build(&window)
-            .expect("create WebView2");
+        {
+            Ok(wv) => wv,
+            Err(err) => {
+                eprintln!("Failed to initialize WebView2: {err}");
+                return;
+            }
+        };
         tune_webview2_runtime(&wv);
         wv
     };
 
     #[cfg(not(target_os = "windows"))]
     let webview = {
-        if !webview_gpu_acceleration
-            && std::env::var_os("WEBKIT_DISABLE_COMPOSITING_MODE").is_none()
-        {
-            std::env::set_var("WEBKIT_DISABLE_COMPOSITING_MODE", "1");
-        }
         use tao::platform::unix::WindowExtUnix;
         use wry::WebViewBuilderExtUnix;
         let vbox = window.default_vbox().expect("get GTK vbox");
-        builder.build_gtk(vbox).expect("create WebKitGTK webview")
+        match builder.build_gtk(vbox) {
+            Ok(wv) => wv,
+            Err(err) => {
+                eprintln!("Failed to initialize WebKitGTK: {err}");
+                return;
+            }
+        }
     };
+
+    // Defer recent-file / scroll-history pruning off the critical cold-start path so slow or
+    // disconnected mounts never delay first paint.
+    {
+        let prune_cfg_path = config_path.clone();
+        let prune_shared = Arc::clone(&shared);
+        let _ = std::thread::Builder::new()
+            .name("caelmark-prune-recent".to_string())
+            .spawn(move || {
+                cleanup_stale_ephemeral_profiles();
+                let mut probe = read_state(&prune_shared).config.clone();
+                if probe.prune_missing_recent_files() {
+                    let kept_recent = probe.recent_files.clone();
+                    let kept_scroll = probe.scroll_positions.clone();
+                    {
+                        let mut st = write_state(&prune_shared);
+                        st.config.recent_files = kept_recent;
+                        st.config.scroll_positions = kept_scroll;
+                    }
+                    config::schedule_update_at(&prune_cfg_path, |cfg| {
+                        cfg.prune_missing_recent_files();
+                    });
+                }
+            });
+    }
 
     let mut window_shown = false;
     let mut last_logical_size: Option<(u32, u32)> = None;
     let mut last_phys_pos: Option<(i32, i32)> = None;
     let mut next_flush_token: u64 = 1;
     let mut pending_close_token: Option<u64> = None;
-    let mut pending_external_action: Option<(u64, PendingExternalAction)> = None;
-    let mut pending_dialog: Option<(u64, PendingDialog)> = None;
+    let mut pending_external_actions: VecDeque<(u64, PendingExternalAction)> = VecDeque::new();
+    let mut pending_dialog: Option<PendingDialogEntry> = None;
     let mut next_dialog_id: u64 = 1;
+    let mut last_update_release_url: Option<String> = None;
 
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
@@ -817,6 +1015,26 @@ fn main() {
                 event: WindowEvent::CloseRequested,
                 ..
             } => {
+                // Avoid clobbering an active multi-tab CloseWindow dialog (including conflict
+                // or lossy-UTF8 save follow-ups) on duplicate X/Alt+F4.
+                let close_dialog_active = match pending_dialog.as_ref().map(|e| &e.kind) {
+                    Some(PendingDialog::UnsavedChanges {
+                        after: AfterDirtyPrompt::CloseWindow { .. },
+                        ..
+                    }) => true,
+                    Some(
+                        PendingDialog::ConfirmOverwriteConflict(cont)
+                        | PendingDialog::ConfirmLossyUtf8(cont),
+                    ) => matches!(
+                        cont.after_save.as_deref(),
+                        Some(AfterDirtyPrompt::CloseWindow { .. })
+                    ),
+                    _ => false,
+                };
+                if close_dialog_active {
+                    window.set_focus();
+                    return;
+                }
                 let needs_flush = {
                     let st = read_state(&shared);
                     st.active_tab().view_mode != ViewMode::Read || st.tabs.iter().any(|t| t.dirty)
@@ -837,8 +1055,13 @@ fn main() {
                         });
                 } else {
                     window.set_visible(false);
-                    save_session_state(&config_path, &shared);
-                    save_window_geometry(&config_path, &window, last_logical_size, last_phys_pos);
+                    save_exit_state(
+                        &config_path,
+                        &shared,
+                        &window,
+                        last_logical_size,
+                        last_phys_pos,
+                    );
                     *control_flow = ControlFlow::Exit;
                 }
             }
@@ -852,9 +1075,9 @@ fn main() {
                         &window,
                     ) {
                         window.set_visible(false);
-                        save_session_state(&config_path, &shared);
-                        save_window_geometry(
+                        save_exit_state(
                             &config_path,
+                            &shared,
                             &window,
                             last_logical_size,
                             last_phys_pos,
@@ -893,7 +1116,7 @@ fn main() {
                 if needs_flush {
                     let token = next_flush_token;
                     next_flush_token += 1;
-                    pending_external_action = Some((token, act));
+                    pending_external_actions.push_back((token, act));
                     let _ = webview.evaluate_script(&format!(
                         "window.__caelmarkFlushForAction && window.__caelmarkFlushForAction({token});"
                     ));
@@ -922,10 +1145,11 @@ fn main() {
                         preview_worker: &preview_worker,
                         bg_workers: &bg_workers,
                         pending_close_token: &mut pending_close_token,
-                        pending_external_action: &mut pending_external_action,
+                        pending_external_actions: &mut pending_external_actions,
                         pending_dialog: &mut pending_dialog,
                         next_dialog_id: &mut next_dialog_id,
                         startup_notice: &mut startup_notice,
+                        last_update_release_url: &last_update_release_url,
                         control_flow,
                     };
                     execute_external_action(act, &mut ctx);
@@ -940,7 +1164,7 @@ fn main() {
                 if needs_flush {
                     let token = next_flush_token;
                     next_flush_token += 1;
-                    pending_external_action = Some((token, act));
+                    pending_external_actions.push_back((token, act));
                     let _ = webview.evaluate_script(&format!(
                         "window.__caelmarkFlushForAction && window.__caelmarkFlushForAction({token});"
                     ));
@@ -969,10 +1193,11 @@ fn main() {
                         preview_worker: &preview_worker,
                         bg_workers: &bg_workers,
                         pending_close_token: &mut pending_close_token,
-                        pending_external_action: &mut pending_external_action,
+                        pending_external_actions: &mut pending_external_actions,
                         pending_dialog: &mut pending_dialog,
                         next_dialog_id: &mut next_dialog_id,
                         startup_notice: &mut startup_notice,
+                        last_update_release_url: &last_update_release_url,
                         control_flow,
                     };
                     execute_external_action(act, &mut ctx);
@@ -1001,7 +1226,7 @@ fn main() {
                     if needs_flush {
                         let token = next_flush_token;
                         next_flush_token += 1;
-                        pending_external_action = Some((token, act));
+                        pending_external_actions.push_back((token, act));
                         let _ = webview.evaluate_script(&format!(
                             "window.__caelmarkFlushForAction && window.__caelmarkFlushForAction({token});"
                         ));
@@ -1030,10 +1255,11 @@ fn main() {
                             preview_worker: &preview_worker,
                             bg_workers: &bg_workers,
                             pending_close_token: &mut pending_close_token,
-                            pending_external_action: &mut pending_external_action,
+                            pending_external_actions: &mut pending_external_actions,
                             pending_dialog: &mut pending_dialog,
                             next_dialog_id: &mut next_dialog_id,
                             startup_notice: &mut startup_notice,
+                            last_update_release_url: &last_update_release_url,
                             control_flow,
                         };
                         execute_external_action(act, &mut ctx);
@@ -1041,9 +1267,11 @@ fn main() {
                 }
             }
             Event::UserEvent(UserEvent::ActionFlushFallback(token)) => {
-                let pending = pending_external_action
-                    .take()
-                    .and_then(|(t, act)| (t == token).then_some(act));
+                let pending = pending_external_actions
+                    .iter()
+                    .position(|(t, _)| *t == token)
+                    .and_then(|idx| pending_external_actions.remove(idx))
+                    .map(|(_, act)| act);
                 if let Some(act) = pending {
                     let mut ctx = IpcContext {
                         shared: &shared,
@@ -1062,16 +1290,20 @@ fn main() {
                         preview_worker: &preview_worker,
                         bg_workers: &bg_workers,
                         pending_close_token: &mut pending_close_token,
-                        pending_external_action: &mut pending_external_action,
+                        pending_external_actions: &mut pending_external_actions,
                         pending_dialog: &mut pending_dialog,
                         next_dialog_id: &mut next_dialog_id,
                         startup_notice: &mut startup_notice,
+                        last_update_release_url: &last_update_release_url,
                         control_flow,
                     };
                     execute_external_action(act, &mut ctx);
                 }
             }
             Event::UserEvent(UserEvent::UpdateCheckDone(result)) => {
+                if let Some(ref url) = result.release_url {
+                    last_update_release_url = Some(url.clone());
+                }
                 let json = caelmark::template::safe_json_for_script_tag(&result);
                 let _ = webview.evaluate_script(&format!(
                     "window.__caelmarkUpdateResult && window.__caelmarkUpdateResult({json});"
@@ -1091,37 +1323,52 @@ fn main() {
                 tab_id,
                 doc,
             }) => {
-                let payload_json = {
-                    let mut st = write_state(&shared);
+                // Validate staleness under a brief read lock, serialize JSON outside any lock,
+                // then commit the rendered document under a brief write lock.
+                let file_bytes_opt = {
+                    let st = read_state(&shared);
                     if st.preview_epoch.load(Ordering::Relaxed) != epoch
                         || st.latest_preview_seq.load(Ordering::Relaxed) != seq
                         || st.active_tab_id != tab_id
                     {
                         None
                     } else {
-                        let payload = PreviewPatchPayload {
-                            seq,
-                            tab_id,
-                            html_body: &doc.html_body,
-                            toc: &doc.toc,
-                            frontmatter: &doc.frontmatter,
-                            has_math: doc.has_math,
-                            has_mermaid: doc.has_mermaid,
-                            remote_image_count: doc.remote_image_count,
-                            word_count: doc.word_count,
-                            reading_minutes: doc.reading_minutes,
-                            file_bytes: st.active_tab().raw_markdown.len(),
-                            render_time_us: doc.render_time_us,
-                        };
-                        let json = template::safe_json_for_script_tag(&payload);
-                        st.active_tab_mut().rendered = Some(doc);
-                        Some(json)
+                        Some(st.active_tab().raw_markdown.len())
                     }
                 };
-                if let Some(json) = payload_json {
-                    let _ = webview.evaluate_script(&format!(
-                        "window.__caelmarkPreviewPatched && window.__caelmarkPreviewPatched({json});"
-                    ));
+                if let Some(file_bytes) = file_bytes_opt {
+                    let payload = PreviewPatchPayload {
+                        seq,
+                        tab_id,
+                        html_body: &doc.html_body,
+                        toc: &doc.toc,
+                        frontmatter: &doc.frontmatter,
+                        has_math: doc.has_math,
+                        has_mermaid: doc.has_mermaid,
+                        remote_image_count: doc.remote_image_count,
+                        word_count: doc.word_count,
+                        reading_minutes: doc.reading_minutes,
+                        file_bytes,
+                        render_time_us: doc.render_time_us,
+                    };
+                    let json = template::safe_json_for_script_tag(&payload);
+                    let committed = {
+                        let mut st = write_state(&shared);
+                        if st.preview_epoch.load(Ordering::Relaxed) == epoch
+                            && st.latest_preview_seq.load(Ordering::Relaxed) == seq
+                            && st.active_tab_id == tab_id
+                        {
+                            st.active_tab_mut().rendered = Some(doc);
+                            true
+                        } else {
+                            false
+                        }
+                    };
+                    if committed {
+                        let _ = webview.evaluate_script(&format!(
+                            "window.__caelmarkPreviewPatched && window.__caelmarkPreviewPatched({json});"
+                        ));
+                    }
                 }
             }
             Event::UserEvent(UserEvent::MetricsReady(m)) => {
@@ -1166,67 +1413,59 @@ fn main() {
                     show_app_notice(&webview, "error", "Export Failed", err_desc, None);
                 }
             },
-            Event::UserEvent(UserEvent::ImageFilesDropped(img_paths)) => {
-                use std::io::Read;
-                let (doc_path_opt, assets_folder) = {
+            Event::UserEvent(UserEvent::FontsListed(list)) => {
+                let json = template::safe_json_for_script_tag(&list);
+                let _ = webview.evaluate_script(&format!(
+                    "window.__caelmarkFonts && window.__caelmarkFonts({json});"
+                ));
+            }
+            Event::UserEvent(UserEvent::PastedImageSaved {
+                tab_id,
+                doc_version,
+                result,
+            }) => {
+                let still_active = {
                     let st = read_state(&shared);
-                    (
-                        st.active_tab().current_file.clone(),
-                        st.config.image_assets_folder.clone(),
-                    )
+                    st.active_tab_id == tab_id && st.doc_version == doc_version
                 };
-                if let Some(doc_path) = doc_path_opt {
-                    let mut saved_paths = Vec::new();
-                    let mut skipped = 0usize;
-                    let mut last_err: Option<String> = None;
-                    for img_path in img_paths {
-                        let read_res = (|| -> Option<Vec<u8>> {
-                            if protocol::is_unc_path_str(&img_path.to_string_lossy())
-                                || util::symlink_targets_unc(&img_path)
-                            {
-                                return None;
-                            }
-                            // Check symlink_metadata BEFORE canonicalizing so symlinks are never followed.
-                            let orig_meta = std::fs::symlink_metadata(&img_path).ok()?;
-                            if util::is_symlink_or_reparse(&orig_meta)
-                                || !orig_meta.file_type().is_file()
-                            {
-                                return None;
-                            }
-                            let clean = util::canonical_local_path(&img_path).ok()?;
-                            let file = std::fs::File::open(&clean).ok()?;
-                            let fmeta = file.metadata().ok()?;
-                            if !fmeta.file_type().is_file() || fmeta.len() > 15 * 1024 * 1024 {
-                                return None;
-                            }
-                            let mut bytes = Vec::with_capacity(fmeta.len().min(262_144) as usize);
-                            file.take(15 * 1024 * 1024 + 1).read_to_end(&mut bytes).ok()?;
-                            if bytes.len() > 15 * 1024 * 1024 {
-                                return None;
-                            }
-                            Some(bytes)
-                        })();
-                        match read_res {
-                            Some(bytes) => {
-                                match storage::save_pasted_image(&doc_path, &assets_folder, "", &bytes)
-                                {
-                                    Ok(rel_path) => saved_paths.push(rel_path),
-                                    Err(e) => {
-                                        skipped += 1;
-                                        last_err = Some(e.to_string());
-                                    }
-                                }
-                            }
-                            None => skipped += 1,
+                if still_active {
+                    match result {
+                        Ok(rel_path) => {
+                            let json = template::safe_json_for_script_tag(&rel_path);
+                            let _ = webview.evaluate_script(&format!(
+                                "window.__caelmarkInsertImage && window.__caelmarkInsertImage({json});"
+                            ));
+                        }
+                        Err(msg) => {
+                            let json = template::safe_json_for_script_tag(&msg);
+                            let _ = webview.evaluate_script(&format!(
+                                "window.__caelmarkToast && window.__caelmarkToast({json});"
+                            ));
                         }
                     }
-                    if !saved_paths.is_empty() {
-                        let json = template::safe_json_for_script_tag(&saved_paths);
+                }
+            }
+            Event::UserEvent(UserEvent::DroppedImagesSaved {
+                tab_id,
+                doc_version,
+                saved,
+                skipped,
+                last_err,
+            }) => {
+                let still_active = {
+                    let st = read_state(&shared);
+                    st.active_tab_id == tab_id && st.doc_version == doc_version
+                };
+                if still_active {
+                    if !saved.is_empty() {
+                        let json = template::safe_json_for_script_tag(&saved);
                         let _ = webview.evaluate_script(&format!(
                             "window.__caelmarkInsertImages && window.__caelmarkInsertImages({json}, {skipped});"
                         ));
                     } else if let Some(err) = last_err {
-                        let msg = template::safe_json_for_script_tag(&format!("Image drop failed: {err}"));
+                        let msg = template::safe_json_for_script_tag(&format!(
+                            "Image drop failed: {err}"
+                        ));
                         let _ = webview.evaluate_script(&format!(
                             "window.__caelmarkToast && window.__caelmarkToast({msg});"
                         ));
@@ -1235,6 +1474,72 @@ fn main() {
                             "window.__caelmarkToast && window.__caelmarkToast(\"Dropped image is blocked, missing, a symlink, or exceeds 15 MB.\");",
                         );
                     }
+                }
+            }
+            Event::UserEvent(UserEvent::MdfileImageSaved(Err((msg, save_path)))) => {
+                show_app_notice(
+                    &webview,
+                    "error",
+                    "Save Image Failed",
+                    msg,
+                    Some(save_path.display().to_string()),
+                );
+            }
+            Event::UserEvent(UserEvent::MdfileImageSaved(Ok(()))) => {}
+            Event::UserEvent(UserEvent::DiskReloadReady {
+                path,
+                force_full,
+                outcome,
+            }) => match outcome {
+                DiskReloadWorkerOutcome::ReadFailed(err) => {
+                    if force_full {
+                        show_app_notice(
+                            &webview,
+                            "error",
+                            "Unable to Reload File",
+                            err,
+                            Some(path.display().to_string()),
+                        );
+                    }
+                }
+                DiskReloadWorkerOutcome::Unchanged => {}
+                DiskReloadWorkerOutcome::Conflict => {
+                    let mut st = write_state(&shared);
+                    let still_matches = st
+                        .active_tab()
+                        .current_file
+                        .as_ref()
+                        .is_some_and(|cur| util::paths_equal(cur, &path));
+                    if still_matches && st.active_tab().dirty {
+                        st.active_tab_mut().external_conflict = true;
+                        drop(st);
+                        let _ = webview.evaluate_script(
+                            "window.__caelmarkExternalConflict && window.__caelmarkExternalConflict(true);",
+                        );
+                    }
+                }
+                DiskReloadWorkerOutcome::Rendered { loaded, doc } => {
+                    commit_disk_reload(&shared, &window, &webview, &path, force_full, loaded, doc);
+                }
+            },
+            Event::UserEvent(UserEvent::ImageFilesDropped(img_paths)) => {
+                let (tab_id, doc_version, doc_path_opt, assets_folder) = {
+                    let st = read_state(&shared);
+                    (
+                        st.active_tab_id,
+                        st.doc_version,
+                        st.active_tab().current_file.clone(),
+                        st.config.image_assets_folder.clone(),
+                    )
+                };
+                if let Some(doc_path) = doc_path_opt {
+                    bg_workers.submit_save_dropped_images(
+                        tab_id,
+                        doc_version,
+                        doc_path,
+                        assets_folder,
+                        img_paths,
+                    );
                 } else {
                     let _ = webview.evaluate_script(
                         "window.__caelmarkToast && window.__caelmarkToast(\"Save this document first before dropping images.\");",
@@ -1254,17 +1559,35 @@ fn main() {
             }
             Event::UserEvent(UserEvent::FileChanged(changed_path)) => {
                 let clean_changed = util::strip_verbatim(&changed_path);
-                let is_current = {
+                let job_opt = {
                     let st = read_state(&shared);
-                    st.active_tab()
+                    let tab = st.active_tab();
+                    if tab
                         .current_file
                         .as_ref()
                         .is_some_and(|cur| util::paths_equal(cur, &clean_changed))
+                    {
+                        Some(DiskReloadJob {
+                            path: clean_changed,
+                            force_full: false,
+                            in_editor: tab.view_mode != ViewMode::Read,
+                            enable_wikilinks: st.config.enable_wikilinks,
+                            last_fp: tab.last_disk_fingerprint,
+                            dirty: tab.dirty,
+                        })
+                    } else {
+                        None
+                    }
                 };
-                if !is_current {
-                    return;
+                if let Some(job) = job_opt {
+                    bg_workers.submit_disk_reload(job);
                 }
-                reload_current_file(&shared, &window, &webview, &clean_changed, false);
+            }
+            Event::LoopDestroyed => {
+                config::flush_pending_saves();
+                if let Some(ref dir) = ephemeral_dir_to_clean {
+                    let _ = std::fs::remove_dir_all(dir);
+                }
             }
             Event::UserEvent(UserEvent::IpcMessage(msg)) => {
                 let mut ctx = IpcContext {
@@ -1284,10 +1607,11 @@ fn main() {
                     preview_worker: &preview_worker,
                     bg_workers: &bg_workers,
                     pending_close_token: &mut pending_close_token,
-                    pending_external_action: &mut pending_external_action,
+                    pending_external_actions: &mut pending_external_actions,
                     pending_dialog: &mut pending_dialog,
                     next_dialog_id: &mut next_dialog_id,
                     startup_notice: &mut startup_notice,
+                    last_update_release_url: &last_update_release_url,
                     control_flow,
                 };
                 handle_ipc_message(&msg, &mut ctx);
@@ -1297,6 +1621,7 @@ fn main() {
     });
 }
 
+#[cfg(any(target_os = "windows", test))]
 fn build_webview2_browser_args(gpu_acceleration: bool) -> String {
     let mut args = String::from(
         "--disable-background-networking \
@@ -1312,7 +1637,6 @@ fn build_webview2_browser_args(gpu_acceleration: bool) -> String {
          --disk-cache-size=1 \
          --media-cache-size=1 \
          --renderer-process-limit=1 \
-         --js-flags=--max-old-space-size=64 \
          --disable-features=SpareRendererForSitePerProcess,Translate,OptimizationHints,AutofillServerCommunication,MediaRouter,DialMediaRouteProvider,msEdgeLLM,msEdgeShoppingAssistant,msEdgeCollections,msEdgeSidebarV2,msSmartScreenProtection",
     );
     if !gpu_acceleration {
@@ -1404,7 +1728,7 @@ mod tests {
     fn test_webview2_browser_args_respect_gpu_toggle() {
         let low_mem = build_webview2_browser_args(false);
         assert!(low_mem.contains("SpareRendererForSitePerProcess"));
-        assert!(low_mem.contains("--js-flags=--max-old-space-size=64"));
+        assert!(!low_mem.contains("--max-old-space-size=64"));
         assert!(low_mem.contains("--disable-gpu"));
         assert!(low_mem.contains("--disable-gpu-compositing"));
 

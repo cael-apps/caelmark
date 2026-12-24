@@ -107,19 +107,26 @@ fn scan_dir_recursive(
     rel_prefix: &str,
     depth: usize,
     state: &mut ScanState,
-) -> Vec<WorkspaceNode> {
+    is_cancelled: &dyn Fn() -> bool,
+) -> Option<Vec<WorkspaceNode>> {
+    if is_cancelled() {
+        return None;
+    }
     if state.files_found >= MAX_FILES || state.dirs_visited >= MAX_DIRS_VISITED {
         state.truncated = true;
-        return Vec::new();
+        return Some(Vec::new());
     }
     state.dirs_visited += 1;
 
     let Ok(entries) = std::fs::read_dir(dir) else {
-        return Vec::new();
+        return Some(Vec::new());
     };
 
     let mut nodes = Vec::new();
     for entry in entries.flatten() {
+        if is_cancelled() {
+            return None;
+        }
         if state.files_found >= MAX_FILES {
             state.truncated = true;
             break;
@@ -144,7 +151,7 @@ fn scan_dir_recursive(
                 continue;
             }
             let rel = join_rel(rel_prefix, &name);
-            let children = scan_dir_recursive(&entry_path, &rel, depth + 1, state);
+            let children = scan_dir_recursive(&entry_path, &rel, depth + 1, state, is_cancelled)?;
             if !children.is_empty() {
                 nodes.push(WorkspaceNode::Dir {
                     name,
@@ -165,12 +172,29 @@ fn scan_dir_recursive(
     }
 
     sort_nodes(&mut nodes);
-    nodes
+    Some(nodes)
 }
 
 /// Scans the workspace folder (or enclosing `.git` repository root) for Markdown files.
 /// Refuses UNC paths, filesystem roots, and symlinks; bounds depth, directories, and file count.
 pub fn scan_workspace(doc_dir: &Path, git_root: Option<&Path>) -> WorkspaceTree {
+    scan_workspace_cancellable(doc_dir, git_root, &|| false).unwrap_or_else(|| {
+        let is_git_root = git_root.is_some();
+        let root = strip_verbatim(git_root.unwrap_or(doc_dir));
+        let root_str = root.to_string_lossy().into_owned();
+        empty_tree(root_str.clone(), root_str, is_git_root)
+    })
+}
+
+/// Cancellable variant of [`scan_workspace`] used by background search and backlink workers.
+pub fn scan_workspace_cancellable(
+    doc_dir: &Path,
+    git_root: Option<&Path>,
+    is_cancelled: &dyn Fn() -> bool,
+) -> Option<WorkspaceTree> {
+    if is_cancelled() {
+        return None;
+    }
     let is_git_root = git_root.is_some();
     let raw_root = git_root.unwrap_or(doc_dir);
     let root = strip_verbatim(raw_root);
@@ -182,8 +206,14 @@ pub fn scan_workspace(doc_dir: &Path, git_root: Option<&Path>) -> WorkspaceTree 
         .map(str::to_string)
         .unwrap_or_else(|| root_str.clone());
 
-    if protocol::is_unc_path_str(&root_str) || root.parent().is_none() || !root.is_dir() {
-        return empty_tree(root_name, root_str, is_git_root);
+    if protocol::is_unc_path_str(&root_str)
+        || crate::util::symlink_targets_unc(&root)
+        || root.parent().is_none()
+        || !std::fs::symlink_metadata(&root).is_ok_and(|m| {
+            !crate::util::is_symlink_or_reparse_path(&root, &m) && m.file_type().is_dir()
+        })
+    {
+        return Some(empty_tree(root_name, root_str, is_git_root));
     }
 
     let mut state = ScanState {
@@ -191,16 +221,16 @@ pub fn scan_workspace(doc_dir: &Path, git_root: Option<&Path>) -> WorkspaceTree 
         dirs_visited: 0,
         truncated: false,
     };
-    let nodes = scan_dir_recursive(&root, "", 0, &mut state);
+    let nodes = scan_dir_recursive(&root, "", 0, &mut state, is_cancelled)?;
 
-    WorkspaceTree {
+    Some(WorkspaceTree {
         root_name,
         root_path: root_str,
         is_git_root,
         truncated: state.truncated,
         total_files: state.files_found,
         nodes,
-    }
+    })
 }
 
 fn find_first_markdown_node(nodes: &[WorkspaceNode]) -> Option<PathBuf> {

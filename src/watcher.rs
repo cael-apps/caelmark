@@ -29,8 +29,14 @@ impl FileWatcher {
             .name("caelmark-watch-debounce".to_string())
             .spawn(move || {
                 while ping_rx.recv().is_ok() {
+                    let max_deadline = std::time::Instant::now() + Duration::from_millis(500);
                     loop {
-                        match ping_rx.recv_timeout(Duration::from_millis(100)) {
+                        let rem = max_deadline.saturating_duration_since(std::time::Instant::now());
+                        if rem.is_zero() {
+                            break;
+                        }
+                        let wait = Duration::from_millis(100).min(rem);
+                        match ping_rx.recv_timeout(wait) {
                             Ok(()) => continue,
                             Err(RecvTimeoutError::Timeout) => break,
                             Err(RecvTimeoutError::Disconnected) => return,
@@ -41,7 +47,11 @@ impl FileWatcher {
                         .ok()
                         .and_then(|g| g.as_ref().map(|t| t.full_path.clone()));
                     if let Some(p) = path_opt {
-                        if p.exists() {
+                        if !util::symlink_targets_unc(&p)
+                            && std::fs::symlink_metadata(&p).is_ok_and(|m| {
+                                !util::is_symlink_or_reparse_path(&p, &m) && m.file_type().is_file()
+                            })
+                        {
                             on_change(p);
                         }
                     }

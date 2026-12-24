@@ -92,6 +92,15 @@ pub enum TitleBarPath {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
+pub enum InactiveTabEviction {
+    Off,
+    #[default]
+    Auto,
+    Aggressive,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
 pub enum ViewMode {
     #[default]
     Read,
@@ -133,6 +142,9 @@ pub struct AppConfig {
     pub enable_wikilinks: bool,
     pub ephemeral_webview: bool,
     pub webview_gpu_acceleration: bool,
+    pub boost_ui_contrast: bool,
+    pub modal_backdrop_blur: bool,
+    pub inactive_tab_eviction: InactiveTabEviction,
     pub image_assets_folder: String,
     #[serde(alias = "status_bar_path")]
     pub title_bar_path: TitleBarPath,
@@ -183,6 +195,9 @@ impl Default for AppConfig {
             enable_wikilinks: false,
             ephemeral_webview: true,
             webview_gpu_acceleration: false,
+            boost_ui_contrast: false,
+            modal_backdrop_blur: false,
+            inactive_tab_eviction: InactiveTabEviction::Auto,
             image_assets_folder: "assets".to_string(),
             title_bar_path: TitleBarPath::Filename,
             show_metrics: false,
@@ -284,10 +299,17 @@ impl AppConfig {
     pub fn prune_missing_recent_files(&mut self) -> bool {
         let before_recent = self.recent_files.len();
         let before_scroll = self.scroll_positions.len();
-        self.recent_files
-            .retain(|p| !crate::protocol::is_unc_path_str(p) && Path::new(p).is_file());
+        let is_safe_existing_file = |raw: &str| {
+            let p = Path::new(raw);
+            !crate::protocol::is_unc_path_str(raw)
+                && !crate::util::symlink_targets_unc(p)
+                && std::fs::symlink_metadata(p).is_ok_and(|m| {
+                    !crate::util::is_symlink_or_reparse_path(p, &m) && m.file_type().is_file()
+                })
+        };
+        self.recent_files.retain(|p| is_safe_existing_file(p));
         self.scroll_positions
-            .retain(|e| !crate::protocol::is_unc_path_str(&e.path) && Path::new(&e.path).is_file());
+            .retain(|e| is_safe_existing_file(&e.path));
         self.recent_files.len() != before_recent || self.scroll_positions.len() != before_scroll
     }
 
@@ -500,6 +522,20 @@ impl AppConfig {
         if let Some(v) = obj.get("always_on_top").and_then(|v| v.as_bool()) {
             self.always_on_top = v;
         }
+        if let Some(v) = obj.get("boost_ui_contrast").and_then(|v| v.as_bool()) {
+            self.boost_ui_contrast = v;
+        }
+        if let Some(v) = obj.get("modal_backdrop_blur").and_then(|v| v.as_bool()) {
+            self.modal_backdrop_blur = v;
+        }
+        if let Some(s) = obj.get("inactive_tab_eviction").and_then(|v| v.as_str()) {
+            match s {
+                "off" => self.inactive_tab_eviction = InactiveTabEviction::Off,
+                "auto" => self.inactive_tab_eviction = InactiveTabEviction::Auto,
+                "aggressive" => self.inactive_tab_eviction = InactiveTabEviction::Aggressive,
+                _ => {}
+            }
+        }
         if let Some(v) = obj.get("mica_backdrop").and_then(|v| v.as_bool()) {
             self.mica_backdrop = v;
         }
@@ -633,6 +669,11 @@ fn acquire_lock(lock_path: &Path) -> std::io::Result<LockGuard> {
 }
 
 pub fn update_at<F: FnOnce(&mut AppConfig)>(path: &Path, f: F) -> std::io::Result<AppConfig> {
+    flush_pending_saves_for(path);
+    update_at_inner(path, f)
+}
+
+fn update_at_inner<F: FnOnce(&mut AppConfig)>(path: &Path, f: F) -> std::io::Result<AppConfig> {
     use std::io::Write;
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -722,6 +763,157 @@ pub fn update_at<F: FnOnce(&mut AppConfig)>(path: &Path, f: F) -> std::io::Resul
 
     let _ = std::fs::remove_file(&tmp_path);
     Err(last_err.unwrap_or_else(|| std::io::Error::other("Failed to replace config file")))
+}
+
+type ConfigPatchFn = Box<dyn FnOnce(&mut AppConfig) + Send>;
+
+struct PendingConfigBatch {
+    patches: Vec<(PathBuf, ConfigPatchFn)>,
+    flush_requested: bool,
+    flushing: bool,
+    last_push: std::time::Instant,
+}
+
+struct DebouncedConfigSaver {
+    state: std::sync::Arc<(std::sync::Mutex<PendingConfigBatch>, std::sync::Condvar)>,
+    started: std::sync::atomic::AtomicBool,
+}
+
+impl DebouncedConfigSaver {
+    fn new() -> Self {
+        Self {
+            state: std::sync::Arc::new((
+                std::sync::Mutex::new(PendingConfigBatch {
+                    patches: Vec::new(),
+                    flush_requested: false,
+                    flushing: false,
+                    last_push: std::time::Instant::now(),
+                }),
+                std::sync::Condvar::new(),
+            )),
+            started: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    fn ensure_started(&self) {
+        if self.started.swap(true, std::sync::atomic::Ordering::AcqRel) {
+            return;
+        }
+        let shared = std::sync::Arc::clone(&self.state);
+        let _ = std::thread::Builder::new()
+            .name("caelmark-config-saver".to_string())
+            .spawn(move || {
+                const DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(300);
+                let (lock, cv) = &*shared;
+                loop {
+                    let batch = {
+                        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                        while guard.patches.is_empty() {
+                            guard.flush_requested = false;
+                            guard = cv.wait(guard).unwrap_or_else(|e| e.into_inner());
+                        }
+                        while !guard.flush_requested {
+                            let elapsed = guard.last_push.elapsed();
+                            if elapsed >= DEBOUNCE {
+                                break;
+                            }
+                            let (g, _) = cv
+                                .wait_timeout(guard, DEBOUNCE - elapsed)
+                                .unwrap_or_else(|e| e.into_inner());
+                            guard = g;
+                        }
+                        let batch = std::mem::take(&mut guard.patches);
+                        guard.flush_requested = false;
+                        guard.flushing = true;
+                        batch
+                    };
+                    // Group consecutive patches targeting the same config file into one atomic write.
+                    let mut iter = batch.into_iter().peekable();
+                    while let Some((first_path, first_fn)) = iter.next() {
+                        let mut group = vec![first_fn];
+                        while let Some((next_path, _)) = iter.peek() {
+                            if *next_path == first_path {
+                                if let Some((_, f)) = iter.next() {
+                                    group.push(f);
+                                }
+                            } else {
+                                break;
+                            }
+                        }
+                        let _ = update_at_inner(&first_path, |cfg| {
+                            for f in group {
+                                f(cfg);
+                            }
+                        });
+                    }
+                    let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.flushing = false;
+                    cv.notify_all();
+                }
+            });
+    }
+
+    fn schedule<F>(&self, path: &Path, f: F)
+    where
+        F: FnOnce(&mut AppConfig) + Send + 'static,
+    {
+        self.ensure_started();
+        let (lock, cv) = &*self.state;
+        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        guard.patches.push((path.to_path_buf(), Box::new(f)));
+        guard.last_push = std::time::Instant::now();
+        cv.notify_all();
+    }
+
+    fn flush(&self, target_path: Option<&Path>) {
+        if !self.started.load(std::sync::atomic::Ordering::Acquire) {
+            return;
+        }
+        let (lock, cv) = &*self.state;
+        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let has_matching = match target_path {
+            Some(p) => guard.flushing || guard.patches.iter().any(|(qp, _)| qp == p),
+            None => guard.flushing || !guard.patches.is_empty(),
+        };
+        if !has_matching {
+            return;
+        }
+        guard.flush_requested = true;
+        cv.notify_all();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while (!guard.patches.is_empty() || guard.flushing) && std::time::Instant::now() < deadline
+        {
+            let rem = deadline.saturating_duration_since(std::time::Instant::now());
+            let (g, _) = cv
+                .wait_timeout(guard, rem)
+                .unwrap_or_else(|e| e.into_inner());
+            guard = g;
+        }
+    }
+}
+
+fn global_config_saver() -> &'static DebouncedConfigSaver {
+    static SAVER: std::sync::OnceLock<DebouncedConfigSaver> = std::sync::OnceLock::new();
+    SAVER.get_or_init(DebouncedConfigSaver::new)
+}
+
+/// Queues a config mutation onto the debounced background writer (~300 ms coalescing,
+/// off the main UI thread) so routine tab switches, scroll saves, and UI preference tweaks
+/// never stall window input on synchronous `fsync` while staying multi-window safe.
+pub fn schedule_update_at<F>(path: &Path, f: F)
+where
+    F: FnOnce(&mut AppConfig) + Send + 'static,
+{
+    global_config_saver().schedule(path, f);
+}
+
+fn flush_pending_saves_for(path: &Path) {
+    global_config_saver().flush(Some(path));
+}
+
+/// Synchronously flushes any queued background config saves before process exit.
+pub fn flush_pending_saves() {
+    global_config_saver().flush(None);
 }
 
 #[cfg(test)]
@@ -1164,5 +1356,71 @@ mod tests {
         let loaded = load_from(&path);
         assert_eq!(loaded.title_bar_path, TitleBarPath::FullPath);
         assert!(loaded.show_metrics);
+    }
+
+    #[test]
+    fn test_performance_and_contrast_prefs_and_debounced_saver() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("config.toml");
+
+        let def = AppConfig::default();
+        assert!(!def.boost_ui_contrast);
+        assert!(!def.modal_backdrop_blur);
+        assert_eq!(def.inactive_tab_eviction, InactiveTabEviction::Auto);
+
+        let mut cfg = AppConfig::default();
+        cfg.apply_json_patch(&serde_json::json!({
+            "boost_ui_contrast": true,
+            "modal_backdrop_blur": true,
+            "inactive_tab_eviction": "aggressive",
+        }));
+        assert!(cfg.boost_ui_contrast);
+        assert!(cfg.modal_backdrop_blur);
+        assert_eq!(cfg.inactive_tab_eviction, InactiveTabEviction::Aggressive);
+
+        cfg.apply_json_patch(&serde_json::json!({
+            "inactive_tab_eviction": "off",
+        }));
+        assert_eq!(cfg.inactive_tab_eviction, InactiveTabEviction::Off);
+
+        // Invalid enum string must leave existing policy intact.
+        cfg.apply_json_patch(&serde_json::json!({
+            "inactive_tab_eviction": "bogus",
+        }));
+        assert_eq!(cfg.inactive_tab_eviction, InactiveTabEviction::Off);
+
+        // Coalesce multiple debounced mutations and verify strict linearizability when
+        // followed immediately by a synchronous `update_at` (e.g., Clear Reading History).
+        schedule_update_at(&path, |c| {
+            c.boost_ui_contrast = true;
+            c.push_recent_file(Path::new(r"C:\docs\queued.md"));
+        });
+        schedule_update_at(&path, |c| {
+            c.modal_backdrop_blur = true;
+            c.inactive_tab_eviction = InactiveTabEviction::Aggressive;
+        });
+        // Synchronous update must flush the queued patches first so clearing history
+        // cannot be overwritten later by the earlier debounced `push_recent_file`.
+        let after_sync = update_at(&path, |c| {
+            c.clear_reading_history();
+        })
+        .unwrap();
+        assert!(after_sync.boost_ui_contrast);
+        assert!(after_sync.modal_backdrop_blur);
+        assert_eq!(
+            after_sync.inactive_tab_eviction,
+            InactiveTabEviction::Aggressive
+        );
+        assert!(after_sync.recent_files.is_empty());
+
+        flush_pending_saves();
+        let loaded = load_from(&path);
+        assert!(loaded.boost_ui_contrast);
+        assert!(loaded.modal_backdrop_blur);
+        assert_eq!(
+            loaded.inactive_tab_eviction,
+            InactiveTabEviction::Aggressive
+        );
+        assert!(loaded.recent_files.is_empty());
     }
 }

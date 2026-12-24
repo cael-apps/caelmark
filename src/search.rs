@@ -60,11 +60,11 @@ fn collect_workspace_files(nodes: &[WorkspaceNode], out: &mut Vec<(PathBuf, Stri
 }
 
 fn read_searchable_text(path: &Path) -> Option<String> {
-    if is_unc_path_str(&path.to_string_lossy()) {
+    if is_unc_path_str(&path.to_string_lossy()) || util::symlink_targets_unc(path) {
         return None;
     }
     let meta = std::fs::symlink_metadata(path).ok()?;
-    if util::is_symlink_or_reparse(&meta) || !meta.file_type().is_file() {
+    if util::is_symlink_or_reparse_path(path, &meta) || !meta.file_type().is_file() {
         return None;
     }
     if meta.len() > MAX_SEARCH_FILE_BYTES {
@@ -158,10 +158,7 @@ pub fn search_workspace_text_cancellable(
         return None;
     }
 
-    let tree = workspace::scan_workspace(doc_dir, git_root);
-    if is_cancelled() {
-        return None;
-    }
+    let tree = workspace::scan_workspace_cancellable(doc_dir, git_root, is_cancelled)?;
     let mut file_list = Vec::new();
     collect_workspace_files(&tree.nodes, &mut file_list);
 
@@ -299,10 +296,7 @@ pub fn find_backlinks_cancellable(
     let stem_lower = stem.to_ascii_lowercase();
     let clean_current = util::strip_verbatim(current_file);
 
-    let tree = workspace::scan_workspace(doc_dir, git_root);
-    if is_cancelled() {
-        return None;
-    }
+    let tree = workspace::scan_workspace_cancellable(doc_dir, git_root, is_cancelled)?;
     let mut file_list = Vec::new();
     collect_workspace_files(&tree.nodes, &mut file_list);
 
@@ -320,7 +314,11 @@ pub fn find_backlinks_cancellable(
         };
         for (idx, line) in text.lines().enumerate() {
             if let Some(byte_idx) = line_references_target(line, &file_name_lower, &stem_lower) {
-                let char_pos = line[..byte_idx.min(line.len())].chars().count();
+                let mut safe_idx = byte_idx.min(line.len());
+                while safe_idx > 0 && !line.is_char_boundary(safe_idx) {
+                    safe_idx -= 1;
+                }
+                let char_pos = line[..safe_idx].chars().count();
                 hits.push(BacklinkHit {
                     path: util::strip_verbatim_str(&path),
                     rel_path: rel_path.clone(),

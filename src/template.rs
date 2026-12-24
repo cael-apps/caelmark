@@ -78,6 +78,9 @@ pub struct FrontendConfig<'a> {
     pub enable_wikilinks: bool,
     pub ephemeral_webview: bool,
     pub webview_gpu_acceleration: bool,
+    pub boost_ui_contrast: bool,
+    pub modal_backdrop_blur: bool,
+    pub inactive_tab_eviction: crate::config::InactiveTabEviction,
     pub image_assets_folder: &'a str,
     pub title_bar_path: TitleBarPath,
     pub show_metrics: bool,
@@ -119,6 +122,9 @@ impl<'a> From<&'a AppConfig> for FrontendConfig<'a> {
             enable_wikilinks: c.enable_wikilinks,
             ephemeral_webview: c.ephemeral_webview,
             webview_gpu_acceleration: c.webview_gpu_acceleration,
+            boost_ui_contrast: c.boost_ui_contrast,
+            modal_backdrop_blur: c.modal_backdrop_blur,
+            inactive_tab_eviction: c.inactive_tab_eviction,
             image_assets_folder: &c.image_assets_folder,
             title_bar_path: c.title_bar_path,
             show_metrics: c.show_metrics,
@@ -221,11 +227,30 @@ pub fn build_csp(nonce: &str) -> String {
 
 pub fn safe_json_for_script_tag<T: Serialize>(value: &T) -> String {
     let json = serde_json::to_string(value).unwrap_or_else(|_| "{}".to_string());
-    json.replace('<', "\\u003c")
-        .replace('>', "\\u003e")
-        .replace('&', "\\u0026")
-        .replace('\u{2028}', "\\u2028")
-        .replace('\u{2029}', "\\u2029")
+    // Fast zero-copy path when no script-breaking characters are present.
+    let needs_escape = json.bytes().any(|b| matches!(b, b'<' | b'>' | b'&'))
+        || json.contains('\u{2028}')
+        || json.contains('\u{2029}');
+    if !needs_escape {
+        return json;
+    }
+    let mut out = String::with_capacity(json.len() + 32);
+    let mut last = 0usize;
+    for (idx, ch) in json.char_indices() {
+        let esc = match ch {
+            '<' => "\\u003c",
+            '>' => "\\u003e",
+            '&' => "\\u0026",
+            '\u{2028}' => "\\u2028",
+            '\u{2029}' => "\\u2029",
+            _ => continue,
+        };
+        out.push_str(&json[last..idx]);
+        out.push_str(esc);
+        last = idx + ch.len_utf8();
+    }
+    out.push_str(&json[last..]);
+    out
 }
 
 fn escape_html_text(input: &str) -> String {
@@ -359,9 +384,19 @@ pub fn render_document_page(ctx: &DocumentPageContext<'_>) -> RenderedPage {
             String::new()
         };
 
+    let contrast_mode = if ctx.config.boost_ui_contrast {
+        "high"
+    } else {
+        "standard"
+    };
+    let blur_mode = if ctx.config.modal_backdrop_blur {
+        "on"
+    } else {
+        "off"
+    };
     let html = format!(
         r##"<!DOCTYPE html>
-<html lang="en" data-theme="{eff_theme}" data-theme-mode="{mode_str}" data-view-mode="{view_mode_str}" data-print-force-light="{force_light}" data-print-wrap-code="{wrap_code}" data-print-frontmatter="{inc_fm}" data-empty="false">
+<html lang="en" data-theme="{eff_theme}" data-theme-mode="{mode_str}" data-view-mode="{view_mode_str}" data-contrast="{contrast_mode}" data-backdrop-blur="{blur_mode}" data-print-force-light="{force_light}" data-print-wrap-code="{wrap_code}" data-print-frontmatter="{inc_fm}" data-empty="false">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -380,17 +415,17 @@ pub fn render_document_page(ctx: &DocumentPageContext<'_>) -> RenderedPage {
   <a id="skip-link" class="skip-link" href="#reader-pane">Skip to document content</a>
   <header id="toolbar" aria-label="Document toolbar"></header>
   <div id="tab-bar" class="hidden" role="tablist" aria-label="Open documents"></div>
-  <div id="find-bar" class="hidden" role="search"></div>
+  <div id="find-bar" class="hidden" role="search" aria-label="Find in page"></div>
   <div id="workspace">
     <aside id="toc-sidebar" class="{toc_class}" aria-label="Sidebar"></aside>
     <div id="sidebar-resizer" class="{toc_class}" role="separator" aria-orientation="vertical" aria-label="Resize sidebar" aria-controls="toc-sidebar" aria-valuemin="180" aria-valuemax="520" aria-valuenow="{toc_width}" tabindex="0"></div>
-    <main id="reader-pane" tabindex="-1">
+    <div id="reader-pane" role="main" aria-label="Document preview" tabindex="-1">
       <div id="doc-wrapper">
         <div id="frontmatter-bar" class="hidden"></div>
         <article id="doc-content" class="markdown-body">{doc_html}</article>
       </div>
       <section id="source-view" class="hidden" aria-label="Markdown source"></section>
-    </main>
+    </div>
   </div>
   <footer id="status-bar" class="hidden" aria-label="Status bar"></footer>
   <div id="popover-root"></div>
@@ -479,9 +514,19 @@ pub fn render_empty_state_page(ctx: &EmptyPageContext<'_>) -> RenderedPage {
     let mode_str = theme_mode_str(ctx.config.theme);
     let mdapp = crate::protocol::MDAPP_ORIGIN;
 
+    let contrast_mode = if ctx.config.boost_ui_contrast {
+        "high"
+    } else {
+        "standard"
+    };
+    let blur_mode = if ctx.config.modal_backdrop_blur {
+        "on"
+    } else {
+        "off"
+    };
     let html = format!(
         r##"<!DOCTYPE html>
-<html lang="en" data-theme="{eff_theme}" data-theme-mode="{mode_str}" data-empty="true">
+<html lang="en" data-theme="{eff_theme}" data-theme-mode="{mode_str}" data-contrast="{contrast_mode}" data-backdrop-blur="{blur_mode}" data-empty="true">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -494,6 +539,7 @@ pub fn render_empty_state_page(ctx: &EmptyPageContext<'_>) -> RenderedPage {
 </head>
 <body>
 <div id="app-root">
+  <a id="skip-link" class="skip-link" href="#empty-state">Skip to main content</a>
   <header id="toolbar" aria-label="Toolbar"></header>
   <div id="tab-bar" class="hidden" role="tablist" aria-label="Open documents"></div>
   <main id="empty-state" tabindex="-1"></main>
@@ -858,9 +904,9 @@ mod tests {
         assert!(page
             .html
             .contains(r##"<a id="skip-link" class="skip-link" href="#reader-pane">"##));
-        assert!(page
-            .html
-            .contains(r#"<main id="reader-pane" tabindex="-1">"#));
+        assert!(page.html.contains(
+            r#"<div id="reader-pane" role="main" aria-label="Document preview" tabindex="-1">"#
+        ));
         assert!(page
             .html
             .contains(r#"id="lightbox" class="hidden" aria-modal="true" role="dialog" aria-label="Image and diagram viewer""#));
@@ -883,6 +929,9 @@ mod tests {
             tabs: &[],
             themes: &[],
         });
+        assert!(empty
+            .html
+            .contains(r##"<a id="skip-link" class="skip-link" href="#empty-state">"##));
         assert!(empty
             .html
             .contains(r#"<main id="empty-state" tabindex="-1">"#));
@@ -987,5 +1036,83 @@ mod tests {
         assert!(untitled_page
             .csp
             .contains(&format!("script-src 'nonce-{}'", untitled_page.nonce)));
+    }
+
+    #[test]
+    fn test_safe_json_for_script_tag_and_contrast_blur_attrs() {
+        let plain = serde_json::json!({"ok": "plain text 123"});
+        assert_eq!(
+            safe_json_for_script_tag(&plain),
+            r#"{"ok":"plain text 123"}"#
+        );
+
+        let hostile = serde_json::json!({"x": "</script><img &>\u{2028}\u{2029}"});
+        let escaped = safe_json_for_script_tag(&hostile);
+        assert!(!escaped.contains("</script>"));
+        assert!(!escaped.contains('<'));
+        assert!(!escaped.contains('>'));
+        assert!(!escaped.contains('&'));
+        assert!(!escaped.contains('\u{2028}'));
+        assert!(!escaped.contains('\u{2029}'));
+        assert!(escaped.contains(r"\u003c/script\u003e\u003cimg \u0026\u003e\u2028\u2029"));
+
+        let default_cfg = AppConfig::default();
+        let doc = render_markdown("# Hi");
+        let page_off = render_document_page(&DocumentPageContext {
+            doc: &doc,
+            raw_markdown: "# Hi",
+            file_path: None,
+            file_name: "hi.md",
+            is_untitled: false,
+            dirty: false,
+            view_mode: ViewMode::Read,
+            external_conflict: false,
+            allow_remote_images_once: false,
+            line_ending: LineEnding::Lf,
+            has_bom: false,
+            editor_scroll_top: 0,
+            editor_sel_start: 0,
+            editor_sel_end: 0,
+            config: &default_cfg,
+            system_dark: false,
+            can_back: false,
+            can_forward: false,
+            is_associated: false,
+            tabs: &[],
+            themes: &[],
+        });
+        assert!(!page_off.html.contains("data-contrast=\"high\""));
+        assert!(!page_off.html.contains("data-backdrop-blur=\"on\""));
+
+        let boosted_cfg = AppConfig {
+            boost_ui_contrast: true,
+            modal_backdrop_blur: true,
+            ..AppConfig::default()
+        };
+        let page_on = render_document_page(&DocumentPageContext {
+            doc: &doc,
+            raw_markdown: "# Hi",
+            file_path: None,
+            file_name: "hi.md",
+            is_untitled: false,
+            dirty: false,
+            view_mode: ViewMode::Read,
+            external_conflict: false,
+            allow_remote_images_once: false,
+            line_ending: LineEnding::Lf,
+            has_bom: false,
+            editor_scroll_top: 0,
+            editor_sel_start: 0,
+            editor_sel_end: 0,
+            config: &boosted_cfg,
+            system_dark: false,
+            can_back: false,
+            can_forward: false,
+            is_associated: false,
+            tabs: &[],
+            themes: &[],
+        });
+        assert!(page_on.html.contains("data-contrast=\"high\""));
+        assert!(page_on.html.contains("data-backdrop-blur=\"on\""));
     }
 }

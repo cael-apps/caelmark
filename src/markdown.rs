@@ -161,7 +161,40 @@ fn write_html_escaped(out: &mut dyn fmt::Write, text: &str) -> fmt::Result {
     Ok(())
 }
 
-struct ClassedSyntectAdapter;
+const MAX_SYNTECT_BLOCK_BYTES: usize = 256 * 1024;
+const MAX_SYNTECT_LINE_BYTES: usize = 4 * 1024;
+const MAX_SYNTECT_DOC_BUDGET_BYTES: usize = 1_500_000;
+
+struct ClassedSyntectAdapter {
+    remaining_budget: std::sync::atomic::AtomicUsize,
+}
+
+impl ClassedSyntectAdapter {
+    fn new() -> Self {
+        Self {
+            remaining_budget: std::sync::atomic::AtomicUsize::new(MAX_SYNTECT_DOC_BUDGET_BYTES),
+        }
+    }
+
+    fn try_reserve_budget(&self, bytes: usize) -> bool {
+        use std::sync::atomic::Ordering;
+        let mut cur = self.remaining_budget.load(Ordering::Relaxed);
+        loop {
+            if bytes > cur {
+                return false;
+            }
+            match self.remaining_budget.compare_exchange_weak(
+                cur,
+                cur - bytes,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => return true,
+                Err(actual) => cur = actual,
+            }
+        }
+    }
+}
 
 fn is_mermaid_lang(lang: Option<&str>) -> bool {
     lang.map(str::trim)
@@ -176,7 +209,10 @@ impl SyntaxHighlighterAdapter for ClassedSyntectAdapter {
         highlight: &SyntaxHighlightMeta<'_>,
     ) -> fmt::Result {
         let lang = (!highlight.lang.is_empty()).then_some(highlight.lang);
-        if is_mermaid_lang(lang) {
+        if is_mermaid_lang(lang)
+            || highlight.code.len() > MAX_SYNTECT_BLOCK_BYTES
+            || !self.try_reserve_budget(highlight.code.len())
+        {
             return write_html_escaped(output, highlight.code);
         }
         let ps = syntax_set();
@@ -186,15 +222,34 @@ impl SyntaxHighlighterAdapter for ClassedSyntectAdapter {
             ps,
             ClassStyle::SpacedPrefixed { prefix: "sy-" },
         );
+        let mut pending = false;
+        let mut out_buf = String::with_capacity(highlight.code.len());
         for line in LinesWithEndings::from(highlight.code) {
+            if line.len() > MAX_SYNTECT_LINE_BYTES {
+                if pending {
+                    out_buf.push_str(&gen.finalize());
+                    gen = ClassedHTMLGenerator::new_with_class_style(
+                        syntax,
+                        ps,
+                        ClassStyle::SpacedPrefixed { prefix: "sy-" },
+                    );
+                    pending = false;
+                }
+                write_html_escaped(&mut out_buf, line)?;
+                continue;
+            }
             if gen
                 .parse_html_for_line_which_includes_newline(line)
                 .is_err()
             {
                 return write_html_escaped(output, highlight.code);
             }
+            pending = true;
         }
-        output.write_str(&gen.finalize())
+        if pending {
+            out_buf.push_str(&gen.finalize());
+        }
+        output.write_str(&out_buf)
     }
 
     fn write_pre_tag(
@@ -437,7 +492,7 @@ fn is_srcset_descriptor(token: &str) -> bool {
 
 fn rewrite_srcset(raw: &str) -> Option<String> {
     let mut out = Vec::new();
-    for entry in raw.split(',') {
+    for entry in crate::util::split_srcset_candidates(raw) {
         let trimmed = entry.trim();
         if trimmed.is_empty() {
             continue;
@@ -458,6 +513,52 @@ fn rewrite_srcset(raw: &str) -> Option<String> {
         None
     } else {
         Some(out.join(", "))
+    }
+}
+
+/// Filters SVG paint server attributes (`fill` / `stroke`): blocks any external `url(...)`
+/// reference while allowing normal colors and local `#id` fragment references (prefixed to match
+/// `user-content-` ID rewriting).
+pub(crate) fn sanitize_svg_paint_attr<'a>(
+    value: &'a str,
+    prefix_ids: bool,
+) -> Option<Cow<'a, str>> {
+    // Reject CSS backslash escapes and comments so tokens like `\75 rl(...)` or `u/**/rl(...)`
+    // cannot bypass the `url(` check.
+    if value.contains('\\') || value.contains("/*") {
+        return None;
+    }
+    let lower = value.to_ascii_lowercase();
+    if lower.contains("image(") || lower.contains("image-set(") || lower.contains("src(") {
+        return None;
+    }
+    if !lower.contains("url(") {
+        return Some(Cow::Borrowed(value));
+    }
+    let trimmed = value.trim();
+    let rest = trimmed
+        .get(..4)
+        .filter(|p| p.eq_ignore_ascii_case("url("))
+        .map(|_| &trimmed[4..])?;
+    let inner = rest.strip_suffix(')')?.trim();
+    let inner = inner
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .or_else(|| inner.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
+        .unwrap_or(inner)
+        .trim();
+    let frag = inner.strip_prefix('#')?;
+    if frag.is_empty()
+        || !frag
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return None;
+    }
+    if !prefix_ids || frag.starts_with("user-content-") {
+        Some(Cow::Owned(format!("url(#{frag})")))
+    } else {
+        Some(Cow::Owned(format!("url(#user-content-{frag})")))
     }
 }
 
@@ -558,7 +659,6 @@ fn sanitize_html(raw_html: &str, task_nonce: Option<&str>) -> (String, usize) {
         "title",
         "aria-hidden",
         "aria-label",
-        "data-math-style",
         "data-lang",
         "data-sourcepos",
         "data-footnote-ref",
@@ -567,7 +667,9 @@ fn sanitize_html(raw_html: &str, task_nonce: Option<&str>) -> (String, usize) {
     ];
     builder.add_generic_attributes(generic_attrs);
 
-    builder.add_tag_attributes("div", ["align"]);
+    builder.add_tag_attributes("div", ["align", "data-math-style"]);
+    builder.add_tag_attributes("span", ["data-math-style"]);
+    builder.add_tag_attributes("code", ["data-math-style"]);
     builder.add_tag_attributes("p", ["align"]);
     builder.add_tag_attributes("h1", ["align"]);
     builder.add_tag_attributes("h2", ["align"]);
@@ -691,8 +793,8 @@ fn sanitize_html(raw_html: &str, task_nonce: Option<&str>) -> (String, usize) {
             ("source", "srcset") => {
                 let rewritten = rewrite_srcset(value);
                 if let Some(ref val) = rewritten {
-                    let count = val
-                        .split(',')
+                    let count = crate::util::split_srcset_candidates(val)
+                        .into_iter()
                         .filter(|part| part.trim().to_ascii_lowercase().starts_with("https://"))
                         .count();
                     if count > 0 {
@@ -722,6 +824,13 @@ fn sanitize_html(raw_html: &str, task_nonce: Option<&str>) -> (String, usize) {
                 }
                 None
             }
+            (_, "data-math-style") => {
+                if value == "inline" || value == "display" {
+                    Some(Cow::Borrowed(value))
+                } else {
+                    None
+                }
+            }
             (_, "data-sourcepos") => is_valid_sourcepos(value).then_some(Cow::Borrowed(value)),
             (_, "class") => filter_allowed_classes(value).map(Cow::Owned),
             (_, "href") => {
@@ -731,6 +840,7 @@ fn sanitize_html(raw_html: &str, task_nonce: Option<&str>) -> (String, usize) {
                     Some(Cow::Borrowed(value))
                 }
             }
+            (_, "fill" | "stroke") => sanitize_svg_paint_attr(value, true),
             (_, "id") => {
                 let trimmed = value.trim();
                 if trimmed.is_empty() {
@@ -797,9 +907,9 @@ fn filter_allowed_classes(value: &str) -> Option<String> {
     }
 }
 
-fn inject_alert_icons(html: &str) -> String {
+fn inject_alert_icons(html: String) -> String {
     if !html.contains("markdown-alert") {
-        return html.to_string();
+        return html;
     }
     const ALERTS: [(&str, &str); 5] = [
         (
@@ -824,30 +934,47 @@ fn inject_alert_icons(html: &str) -> String {
         ),
     ];
 
-    let mut result = html.to_string();
-    for (cls, svg) in ALERTS {
-        let needle =
-            format!("<div class=\"markdown-alert {cls}\">\n<p class=\"markdown-alert-title\">");
-        let needle_compact =
-            format!("<div class=\"markdown-alert {cls}\"><p class=\"markdown-alert-title\">");
-        if result.contains(&needle) {
-            result = result.replace(
-                &needle,
-                &format!(
-                    "<div class=\"markdown-alert {cls}\">\n<p class=\"markdown-alert-title\">{svg}"
-                ),
-            );
+    const PREFIX: &str = "<div class=\"markdown-alert ";
+    const TITLE_TAG: &str = "<p class=\"markdown-alert-title\">";
+
+    let mut out = String::with_capacity(html.len() + 512);
+    let mut copied = 0usize;
+    let mut pos = 0usize;
+    while let Some(rel) = html[pos..].find(PREFIX) {
+        let start = pos + rel;
+        let after_prefix = start + PREFIX.len();
+        let rest = &html[after_prefix..];
+        let mut matched_svg: Option<(usize, &str)> = None;
+        for (cls, svg) in ALERTS {
+            if let Some(after_cls) = rest.strip_prefix(cls) {
+                let tail_offset = after_prefix + cls.len();
+                if let Some(after_close) = after_cls.strip_prefix("\">\n") {
+                    if after_close.starts_with(TITLE_TAG) {
+                        matched_svg = Some((tail_offset + 3 + TITLE_TAG.len(), svg));
+                        break;
+                    }
+                } else if let Some(after_close) = after_cls.strip_prefix("\">") {
+                    if after_close.starts_with(TITLE_TAG) {
+                        matched_svg = Some((tail_offset + 2 + TITLE_TAG.len(), svg));
+                        break;
+                    }
+                }
+            }
         }
-        if result.contains(&needle_compact) {
-            result = result.replace(
-                &needle_compact,
-                &format!(
-                    "<div class=\"markdown-alert {cls}\"><p class=\"markdown-alert-title\">{svg}"
-                ),
-            );
+        if let Some((insert_at, svg)) = matched_svg {
+            out.push_str(&html[copied..insert_at]);
+            out.push_str(svg);
+            copied = insert_at;
+            pos = insert_at;
+        } else {
+            pos = after_prefix;
         }
     }
-    result
+    if copied == 0 {
+        return html;
+    }
+    out.push_str(&html[copied..]);
+    out
 }
 
 fn encode_wikilink_href(file_part: &str, frag_part: Option<&str>) -> Option<String> {
@@ -899,40 +1026,55 @@ fn split_wikilink_segments(text: &str) -> Option<Vec<WikiSegment<'_>>> {
     let mut plain_start = 0usize;
     let mut i = 0usize;
     let mut found_any = false;
+    let mut cached_close: Option<usize> = None;
 
     while i + 1 < bytes.len() {
         if bytes[i] == b'[' && bytes[i + 1] == b'[' {
             let prev_is_bang = i > 0 && bytes[i - 1] == b'!';
             if !prev_is_bang {
-                if let Some(close_rel) = text[i + 2..].find("]]") {
-                    let inner = &text[i + 2..i + 2 + close_rel];
-                    if !inner.is_empty()
-                        && !inner.contains('[')
-                        && !inner.contains(']')
-                        && !inner.contains('\n')
-                        && !inner.contains('\r')
-                    {
-                        let (raw_target, raw_label) = match inner.split_once('|') {
-                            Some((t, l)) => (t.trim(), Some(l.trim())),
-                            None => (inner.trim(), None),
-                        };
-                        let (file_part, frag_part) = match raw_target.split_once('#') {
-                            Some((f, h)) => (f.trim(), Some(h.trim())),
-                            None => (raw_target, None),
-                        };
-                        if let Some(href) = encode_wikilink_href(file_part, frag_part) {
-                            if i > plain_start {
-                                segments.push(WikiSegment::Text(&text[plain_start..i]));
-                            }
-                            let label = raw_label.filter(|l| !l.is_empty()).unwrap_or(raw_target);
-                            segments.push(WikiSegment::Link { href, label });
-                            found_any = true;
-                            i = i + 2 + close_rel + 2;
-                            plain_start = i;
-                            continue;
+                if cached_close.is_none_or(|c| c < i + 2) {
+                    cached_close = text[i + 2..].find("]]").map(|rel| i + 2 + rel);
+                }
+                let Some(close_pos) = cached_close else {
+                    break;
+                };
+                let inner = &text[i + 2..close_pos];
+                if !inner.is_empty()
+                    && !inner.contains('[')
+                    && !inner.contains(']')
+                    && !inner.contains('\n')
+                    && !inner.contains('\r')
+                {
+                    let (raw_target, raw_label) = match inner.split_once('|') {
+                        Some((t, l)) => (t.trim(), Some(l.trim())),
+                        None => (inner.trim(), None),
+                    };
+                    let (file_part, frag_part) = match raw_target.split_once('#') {
+                        Some((f, h)) => (f.trim(), Some(h.trim())),
+                        None => (raw_target, None),
+                    };
+                    if let Some(href) = encode_wikilink_href(file_part, frag_part) {
+                        if i > plain_start {
+                            segments.push(WikiSegment::Text(&text[plain_start..i]));
                         }
+                        let label = raw_label.filter(|l| !l.is_empty()).unwrap_or(raw_target);
+                        segments.push(WikiSegment::Link { href, label });
+                        found_any = true;
+                        i = close_pos + 2;
+                        plain_start = i;
+                        cached_close = None;
+                        continue;
                     }
                 }
+                // No valid wikilink starts at `i` for this `close_pos`: jump straight to the
+                // rightmost `[[` strictly between `i` and `close_pos`, or past `close_pos + 2`.
+                if let Some(next_open_rel) = text[i + 1..close_pos].rfind("[[") {
+                    i = i + 1 + next_open_rel;
+                } else {
+                    i = close_pos + 2;
+                    cached_close = None;
+                }
+                continue;
             }
         }
         let ch = text[i..].chars().next().unwrap();
@@ -1017,7 +1159,19 @@ fn transform_wikilinks_ast<'a>(arena: &'a Arena<'a>, root: &'a AstNode<'a>) {
 
 fn generate_task_nonce() -> String {
     let mut raw = [0u8; 16];
-    let _ = getrandom::fill(&mut raw);
+    if getrandom::fill(&mut raw).is_err() {
+        static FALLBACK_CTR: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let t = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let ctr = FALLBACK_CTR.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let pid = u64::from(std::process::id());
+        let lo = (t as u64) ^ ctr.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let hi = ((t >> 64) as u64) ^ pid.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        raw[..8].copy_from_slice(&lo.to_le_bytes());
+        raw[8..].copy_from_slice(&hi.to_le_bytes());
+    }
     let mut hex = String::with_capacity(32);
     for b in raw {
         use std::fmt::Write;
@@ -1026,13 +1180,13 @@ fn generate_task_nonce() -> String {
     hex
 }
 
-fn inject_task_lines(html: &str, task_nonce: Option<&str>) -> String {
+fn inject_task_lines(html: String, task_nonce: Option<&str>) -> String {
     let Some(nonce) = task_nonce else {
-        return html.to_string();
+        return html;
     };
     let marker_prefix = format!("<span data-cm-task=\"{nonce}:");
     if !html.contains(&marker_prefix) {
-        return html.to_string();
+        return html;
     }
     const MARKER_SUFFIX: &str = "\"></span>";
     let mut out = String::with_capacity(html.len() + 64);
@@ -1052,7 +1206,10 @@ fn inject_task_lines(html: &str, task_nonce: Option<&str>) -> String {
                 .trim_end_matches(|c: char| c.is_ascii_whitespace())
                 .len();
             if trimmed_len > 0 && out.as_bytes()[trimmed_len - 1] == b'>' {
-                let search_from = trimmed_len.saturating_sub(180);
+                let mut search_from = trimmed_len.saturating_sub(180);
+                while search_from < trimmed_len && !out.is_char_boundary(search_from) {
+                    search_from += 1;
+                }
                 if let Some(tag_rel) = out[search_from..trimmed_len].rfind("<input ") {
                     let tag_start = search_from + tag_rel;
                     let tag_slice = &out[tag_start..trimmed_len];
@@ -1197,106 +1354,109 @@ pub fn render_markdown_with_options(raw: &str, render_opts: RenderOptions) -> Re
     options.render.github_pre_lang = true;
     options.render.sourcepos = render_opts.sourcepos;
 
-    let arena = Arena::new();
-    let root = parse_document(&arena, clean_raw, &options);
-
-    if render_opts.enable_wikilinks {
-        transform_wikilinks_ast(&arena, root);
-    }
-
     let mut frontmatter = Vec::new();
     let mut raw_frontmatter = None;
     let mut toc = Vec::new();
-    let mut task_nodes = Vec::new();
     let mut has_math = false;
     let mut has_mermaid = false;
     let mut word_count: usize = 0;
-    let mut anchorizer = Anchorizer::new();
+    let mut task_nonce = None;
+    let mut raw_html = String::new();
 
-    for node in root.descendants() {
-        let data = node.data.borrow();
-        match &data.value {
-            NodeValue::FrontMatter(fm) => {
-                if raw_frontmatter.is_none() {
-                    let (entries, raw_fm) = parse_yaml_frontmatter(fm);
-                    frontmatter = entries;
-                    raw_frontmatter = raw_fm;
-                }
-            }
-            NodeValue::TaskItem(_) => {
-                task_nodes.push((node, data.sourcepos.start.line, data.sourcepos.start));
-            }
-            NodeValue::Text(t) => {
-                word_count += t.split_whitespace().count();
-            }
-            NodeValue::Code(c) => {
-                word_count += c.literal.split_whitespace().count();
-            }
-            NodeValue::Math(_) => {
-                has_math = true;
-            }
-            NodeValue::CodeBlock(cb) => {
-                let first_token = cb.info.split([' ', '\t', ',']).next().unwrap_or("");
-                if first_token.eq_ignore_ascii_case("mermaid") {
-                    has_mermaid = true;
-                } else if first_token.eq_ignore_ascii_case("math") {
-                    has_math = true;
-                } else {
-                    word_count += cb.literal.split_whitespace().count();
-                }
-            }
-            NodeValue::Heading(h) => {
-                let level = h.level;
-                drop(data);
-                let mut text = String::new();
-                collect_heading_text(node, &mut text);
-                let text_trimmed = text.trim().to_string();
-                let id = anchorizer.anchorize(&text_trimmed);
-                if level <= 4 && !text_trimmed.is_empty() {
-                    toc.push(TocEntry {
-                        level,
-                        id,
-                        text: text_trimmed,
-                    });
-                }
-            }
-            _ => {}
+    {
+        let arena = Arena::new();
+        let root = parse_document(&arena, clean_raw, &options);
+
+        if render_opts.enable_wikilinks {
+            transform_wikilinks_ast(&arena, root);
         }
+
+        let mut task_nodes = Vec::new();
+        let mut anchorizer = Anchorizer::new();
+
+        for node in root.descendants() {
+            let data = node.data.borrow();
+            match &data.value {
+                NodeValue::FrontMatter(fm) => {
+                    if raw_frontmatter.is_none() {
+                        let (entries, raw_fm) = parse_yaml_frontmatter(fm);
+                        frontmatter = entries;
+                        raw_frontmatter = raw_fm;
+                    }
+                }
+                NodeValue::TaskItem(_) => {
+                    task_nodes.push((node, data.sourcepos.start.line, data.sourcepos.start));
+                }
+                NodeValue::Text(t) => {
+                    word_count += t.split_whitespace().count();
+                }
+                NodeValue::Code(c) => {
+                    word_count += c.literal.split_whitespace().count();
+                }
+                NodeValue::Math(_) => {
+                    has_math = true;
+                }
+                NodeValue::CodeBlock(cb) => {
+                    let first_token = cb.info.split([' ', '\t', ',']).next().unwrap_or("");
+                    if first_token.eq_ignore_ascii_case("mermaid") {
+                        has_mermaid = true;
+                    } else if first_token.eq_ignore_ascii_case("math") {
+                        has_math = true;
+                    } else {
+                        word_count += cb.literal.split_whitespace().count();
+                    }
+                }
+                NodeValue::Heading(h) => {
+                    let level = h.level;
+                    drop(data);
+                    let mut text = String::new();
+                    collect_heading_text(node, &mut text);
+                    let text_trimmed = text.trim().to_string();
+                    let id = anchorizer.anchorize(&text_trimmed);
+                    if level <= 4 && !text_trimmed.is_empty() {
+                        toc.push(TocEntry {
+                            level,
+                            id,
+                            text: text_trimmed,
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        if !task_nodes.is_empty() {
+            let nonce = generate_task_nonce();
+            for (node, line, start_pos) in task_nodes {
+                let marker = arena.alloc(comrak::arena_tree::Node::new(RefCell::new(Ast::new(
+                    NodeValue::HtmlInline(format!("<span data-cm-task=\"{nonce}:{line}\"></span>")),
+                    start_pos,
+                ))));
+                let first_is_para = node
+                    .first_child()
+                    .is_some_and(|c| matches!(c.data.borrow().value, NodeValue::Paragraph));
+                if first_is_para {
+                    if let Some(first) = node.first_child() {
+                        first.prepend(marker);
+                    }
+                } else {
+                    node.prepend(marker);
+                }
+            }
+            task_nonce = Some(nonce);
+        }
+
+        let adapter = ClassedSyntectAdapter::new();
+        let mut plugins = Plugins::default();
+        plugins.render.codefence_syntax_highlighter = Some(&adapter);
+
+        let _ = comrak::format_html_with_plugins(root, &options, &mut raw_html, &plugins);
     }
 
-    let task_nonce = if !task_nodes.is_empty() {
-        let nonce = generate_task_nonce();
-        for (node, line, start_pos) in task_nodes {
-            let marker = arena.alloc(comrak::arena_tree::Node::new(RefCell::new(Ast::new(
-                NodeValue::HtmlInline(format!("<span data-cm-task=\"{nonce}:{line}\"></span>")),
-                start_pos,
-            ))));
-            let first_is_para = node
-                .first_child()
-                .is_some_and(|c| matches!(c.data.borrow().value, NodeValue::Paragraph));
-            if first_is_para {
-                if let Some(first) = node.first_child() {
-                    first.prepend(marker);
-                }
-            } else {
-                node.prepend(marker);
-            }
-        }
-        Some(nonce)
-    } else {
-        None
-    };
-
-    let adapter = ClassedSyntectAdapter;
-    let mut plugins = Plugins::default();
-    plugins.render.codefence_syntax_highlighter = Some(&adapter);
-
-    let mut raw_html = String::new();
-    let _ = comrak::format_html_with_plugins(root, &options, &mut raw_html, &plugins);
-
     let (sanitized, remote_image_count) = sanitize_html(&raw_html, task_nonce.as_deref());
-    let with_tasks = inject_task_lines(&sanitized, task_nonce.as_deref());
-    let html_body = inject_alert_icons(&with_tasks);
+    drop(raw_html);
+    let with_tasks = inject_task_lines(sanitized, task_nonce.as_deref());
+    let html_body = inject_alert_icons(with_tasks);
 
     let reading_minutes = if word_count == 0 {
         0
@@ -1827,5 +1987,84 @@ name = "caelmark"
         assert!(doc.html_body.contains("id=\"user-content-app-state\""));
         assert!(!doc.html_body.contains("9999999999999:1-1:1"));
         assert!(doc.html_body.contains("data-sourcepos=\"1:1-1:6\""));
+    }
+
+    #[test]
+    fn test_inject_task_lines_multibyte_utf8_no_panic() {
+        for pad in 45..70 {
+            let prefix = "日本語—🚀".repeat(pad);
+            let md = format!("{prefix}\n\n- [ ] Multibyte task\n- [x] Done task\n");
+            let doc = render_markdown(&md);
+            assert!(doc.html_body.contains("data-task-line=\"3\""));
+            assert!(doc.html_body.contains("data-task-line=\"4\""));
+        }
+    }
+
+    #[test]
+    fn test_wikilink_parser_linear_on_pathological_brackets_and_nested_open() {
+        let pathological = "[[".repeat(100_000);
+        let start = std::time::Instant::now();
+        assert!(split_wikilink_segments(&pathological).is_none());
+        let with_tail = format!("{pathological}]]");
+        assert!(split_wikilink_segments(&with_tail).is_none());
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(2),
+            "wikilink parser should run in linear time"
+        );
+
+        let nested = split_wikilink_segments("See [[[Target]] now").expect("nested wikilink");
+        assert!(nested.iter().any(|seg| matches!(
+            seg,
+            WikiSegment::Link {
+                label: "Target",
+                ..
+            }
+        )));
+    }
+
+    #[test]
+    fn test_syntect_caps_long_lines_without_stalling() {
+        let long_line = "const a = '<x>'; ".repeat(5_000);
+        let md = format!("```js\nconst ok = 1;\n{long_line}\nconst ok2 = 2;\n```\n");
+        let start = std::time::Instant::now();
+        let doc = render_markdown(&md);
+        assert!(start.elapsed() < std::time::Duration::from_secs(2));
+        assert!(doc.html_body.contains("sy-"));
+        assert!(doc.html_body.contains("ok2"));
+        assert!(doc.html_body.contains("const a = '&lt;x&gt;';"));
+    }
+
+    #[test]
+    fn test_svg_paint_attr_strips_external_url_and_keeps_local_fragment() {
+        let md = r#"<svg viewBox="0 0 10 10"><defs><linearGradient id="grad1"><stop offset="0%" stop-color="red"/></linearGradient></defs><rect width="10" height="10" fill="url(https://tracker.example/p.svg#g)" stroke="url(#grad1)"/><rect fill="\75 rl(https://tracker.example/esc.svg#g)" stroke="u/**/rl(https://tracker.example/c.svg#g)"/><rect fill="image-set(url(https://tracker.example/is.png) 1x)"/></svg>"#;
+        let doc = render_markdown(md);
+        assert!(!doc.html_body.contains("tracker.example"));
+        assert!(!doc.html_body.contains("image-set"));
+        assert!(doc
+            .html_body
+            .contains("stroke=\"url(#user-content-grad1)\""));
+        assert!(doc.html_body.contains("id=\"user-content-grad1\""));
+    }
+
+    #[test]
+    fn test_data_math_style_restricted_to_math_tags_and_valid_values() {
+        let md = r#"
+<p data-math-style="display">fake paragraph math</p>
+<div data-math-style="evil">bad value</div>
+<span data-math-style="javascript:alert(1)">bad span</span>
+
+Inline $x + 1$ and display:
+
+$$
+E = mc^2
+$$
+"#;
+        let doc = render_markdown(md);
+        assert!(doc.has_math);
+        assert!(!doc.html_body.contains("<p data-math-style="));
+        assert!(!doc.html_body.contains("data-math-style=\"evil\""));
+        assert!(!doc.html_body.contains("javascript:alert(1)"));
+        assert!(doc.html_body.contains("data-math-style=\"inline\""));
+        assert!(doc.html_body.contains("data-math-style=\"display\""));
     }
 }

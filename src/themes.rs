@@ -277,106 +277,645 @@ pub fn export_standalone_html_with_options(
     )
 }
 
-fn strip_svg_tag_blocks(svg: &str, tag_lower: &str) -> String {
-    let open_needle = format!("<{tag_lower}");
-    let close_needle = format!("</{tag_lower}>");
-    let mut cur = svg.to_string();
-    loop {
-        let lower = cur.to_ascii_lowercase();
-        let Some(start) = lower.find(&open_needle) else {
+/// Sanitizes local SVG bytes via a strict HTML5/SVG allowlist (`ammonia`) before embedding
+/// them as `data:image/svg+xml;base64,...` inside a portable HTML export.
+/// Runs in O(N) time and blocks `<script>`, namespace-prefixed tags, `<foreignObject>`,
+/// `<style>`, `<image>`, `<use>`, SMIL animations, event attributes, and external `url(...)`.
+fn sanitize_svg_for_data_uri(bytes: &[u8]) -> Option<Vec<u8>> {
+    use std::borrow::Cow;
+    use std::collections::HashSet;
+
+    let raw = String::from_utf8_lossy(bytes);
+    let mut builder = ammonia::Builder::empty();
+    let svg_tags: HashSet<&str> = [
+        "svg",
+        "g",
+        "path",
+        "circle",
+        "ellipse",
+        "rect",
+        "line",
+        "polyline",
+        "polygon",
+        "text",
+        "tspan",
+        "defs",
+        "linearGradient",
+        "radialGradient",
+        "stop",
+        "clipPath",
+        "title",
+        "desc",
+    ]
+    .into_iter()
+    .collect();
+    builder.tags(svg_tags);
+    builder.add_generic_attributes(["id", "aria-hidden", "aria-label"]);
+    builder.add_tag_attributes(
+        "svg",
+        [
+            "viewBox",
+            "xmlns",
+            "width",
+            "height",
+            "fill",
+            "stroke",
+            "preserveAspectRatio",
+        ],
+    );
+    for svg_child in [
+        "g",
+        "path",
+        "circle",
+        "ellipse",
+        "rect",
+        "line",
+        "polyline",
+        "polygon",
+        "text",
+        "tspan",
+        "defs",
+        "linearGradient",
+        "radialGradient",
+        "stop",
+        "clipPath",
+    ] {
+        builder.add_tag_attributes(
+            svg_child,
+            [
+                "d",
+                "cx",
+                "cy",
+                "r",
+                "rx",
+                "ry",
+                "x",
+                "y",
+                "x1",
+                "y1",
+                "x2",
+                "y2",
+                "dx",
+                "dy",
+                "text-anchor",
+                "font-size",
+                "font-weight",
+                "font-family",
+                "points",
+                "fill",
+                "stroke",
+                "stroke-width",
+                "stroke-linecap",
+                "stroke-linejoin",
+                "stroke-dasharray",
+                "transform",
+                "opacity",
+                "fill-opacity",
+                "stroke-opacity",
+                "fill-rule",
+                "clip-rule",
+                "offset",
+                "stop-color",
+                "stop-opacity",
+                "gradientUnits",
+                "gradientTransform",
+            ],
+        );
+    }
+    builder.url_schemes(HashSet::new());
+    builder.attribute_filter(|element, attribute, value| match (element, attribute) {
+        ("svg", "xmlns") => {
+            if value.trim() == "http://www.w3.org/2000/svg" {
+                Some(Cow::Borrowed("http://www.w3.org/2000/svg"))
+            } else {
+                None
+            }
+        }
+        (_, "fill" | "stroke") => markdown::sanitize_svg_paint_attr(value, false),
+        _ => Some(Cow::Borrowed(value)),
+    });
+
+    trim_to_root_svg_and_xml_fix(builder.clean(&raw).to_string())
+}
+
+/// Finds the closing `>` of an HTML/SVG tag starting at `start_lt`, tracking single and
+/// double quotes so `>` inside quoted attribute values (e.g., `aria-label="/>"`) never
+/// prematurely closes the tag.
+fn find_tag_close(s: &str, start_lt: usize) -> Option<usize> {
+    let bytes = s.as_bytes();
+    let mut i = start_lt + 1;
+    let mut quote: u8 = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if quote != 0 {
+            if b == quote {
+                quote = 0;
+            }
+        } else if b == b'"' || b == b'\'' {
+            quote = b;
+        } else if b == b'>' {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+fn trim_to_root_svg_and_xml_fix(mut cleaned: String) -> Option<Vec<u8>> {
+    let svg_start = cleaned.find("<svg")?;
+    if svg_start > 0 {
+        cleaned.drain(..svg_start);
+    }
+    let mut depth = 0usize;
+    let mut pos = 0usize;
+    let mut root_end: Option<usize> = None;
+    let bytes = cleaned.as_bytes();
+    while pos < bytes.len() {
+        let Some(rel_lt) = cleaned[pos..].find('<') else {
             break;
         };
-        let after_open = start + open_needle.len();
-        if let Some(next_ch) = lower[after_open..].chars().next() {
-            if next_ch.is_ascii_alphanumeric() || next_ch == '-' || next_ch == '_' {
+        let lt = pos + rel_lt;
+        let rest = &cleaned[lt..];
+        if rest.starts_with("<svg")
+            && rest
+                .as_bytes()
+                .get(4)
+                .is_none_or(|b| b.is_ascii_whitespace() || *b == b'>' || *b == b'/')
+        {
+            let gt = find_tag_close(&cleaned, lt)?;
+            let self_closing = gt > lt && bytes[gt - 1] == b'/';
+            if self_closing {
+                if depth == 0 {
+                    root_end = Some(gt + 1);
+                    break;
+                }
+            } else {
+                depth += 1;
+            }
+            pos = gt + 1;
+        } else if rest.starts_with("</svg")
+            && rest
+                .as_bytes()
+                .get(5)
+                .is_none_or(|b| b.is_ascii_whitespace() || *b == b'>')
+        {
+            let gt = find_tag_close(&cleaned, lt)?;
+            if depth > 0 {
+                depth -= 1;
+                if depth == 0 {
+                    root_end = Some(gt + 1);
+                    break;
+                }
+            }
+            pos = gt + 1;
+        } else if rest.starts_with("<!--") {
+            if let Some(end_rel) = rest.find("-->") {
+                pos = lt + end_rel + 3;
+            } else {
+                break;
+            }
+        } else if rest
+            .as_bytes()
+            .get(1)
+            .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'/' || *b == b'!')
+        {
+            // Skip entire non-svg tag including quoted attribute values so `</svg>` inside
+            // an attribute like `aria-label="</svg>"` can never prematurely close root depth.
+            pos = find_tag_close(&cleaned, lt)
+                .map(|gt| gt + 1)
+                .unwrap_or(bytes.len());
+        } else {
+            pos = lt + 1;
+        }
+    }
+    let root_end = root_end?;
+    cleaned.truncate(root_end);
+    // HtmlSerializer leaves literal `<` inside double-quoted attributes, which is invalid XML
+    // in `image/svg+xml`; escape any literal `<` inside quoted tag attributes to `&lt;`.
+    cleaned = escape_lt_in_xml_tag_attrs(&cleaned);
+    // HtmlSerializer emits `&nbsp;` for U+00A0, which is undefined in strict XML (`image/svg+xml`).
+    if cleaned.contains("&nbsp;") {
+        cleaned = cleaned.replace("&nbsp;", "&#160;");
+    }
+    let open_end = find_tag_close(&cleaned, 0)?;
+    if !cleaned[..open_end].contains("xmlns=") {
+        let insert_at = if open_end > 0 && cleaned.as_bytes()[open_end - 1] == b'/' {
+            open_end - 1
+        } else {
+            open_end
+        };
+        cleaned.insert_str(insert_at, " xmlns=\"http://www.w3.org/2000/svg\"");
+    }
+    Some(cleaned.into_bytes())
+}
+
+fn escape_lt_in_xml_tag_attrs(svg: &str) -> String {
+    let bytes = svg.as_bytes();
+    let mut out = String::with_capacity(svg.len());
+    let mut i = 0usize;
+    let mut in_tag = false;
+    let mut quote: u8 = 0;
+    let mut copied = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if !in_tag {
+            if b == b'<' {
+                if svg[i..].starts_with("<!--") {
+                    if let Some(rel) = svg[i..].find("-->") {
+                        i += rel + 3;
+                        continue;
+                    }
+                    break;
+                }
+                in_tag = true;
+            }
+        } else if quote != 0 {
+            if b == quote {
+                quote = 0;
+            } else if b == b'<' {
+                out.push_str(&svg[copied..i]);
+                out.push_str("&lt;");
+                copied = i + 1;
+            }
+        } else if b == b'"' || b == b'\'' {
+            quote = b;
+        } else if b == b'>' {
+            in_tag = false;
+        }
+        i += 1;
+    }
+    if copied == 0 {
+        return svg.to_string();
+    }
+    out.push_str(&svg[copied..]);
+    out
+}
+
+fn sanitize_svg_css_text(input: &str) -> String {
+    let mut cur = input.to_string();
+    for _ in 0..4 {
+        // Strip CSS comments linearly (`/* ... */`).
+        let mut no_comments = String::with_capacity(cur.len());
+        let mut i = 0usize;
+        while i < cur.len() {
+            if let Some(rel) = cur[i..].find("/*") {
+                let start = i + rel;
+                no_comments.push_str(&cur[i..start]);
+                if let Some(end_rel) = cur[start + 2..].find("*/") {
+                    i = start + 2 + end_rel + 2;
+                } else {
+                    break;
+                }
+            } else {
+                no_comments.push_str(&cur[i..]);
                 break;
             }
         }
-        let end = if let Some(close_rel) = lower[after_open..].find(&close_needle) {
-            after_open + close_rel + close_needle.len()
-        } else if let Some(gt_rel) = lower[after_open..].find('>') {
-            after_open + gt_rel + 1
-        } else {
-            cur.len()
-        };
-        cur.replace_range(start..end, "");
-    }
-    cur
-}
-
-/// Strips active script/event/foreignObject constructs from local SVG bytes before
-/// embedding them as `data:image/svg+xml;base64,...` inside a portable HTML export.
-fn sanitize_svg_for_data_uri(bytes: &[u8]) -> Vec<u8> {
-    let raw = String::from_utf8_lossy(bytes);
-    let mut cleaned = strip_svg_tag_blocks(&raw, "script");
-    cleaned = strip_svg_tag_blocks(&cleaned, "foreignobject");
-    // Neutralize inline event handler attributes (`onload=`, `onclick=`, etc.) and dangerous URI schemes.
-    let bytes_in = cleaned.as_bytes();
-    let mut out = String::with_capacity(cleaned.len());
-    let mut i = 0usize;
-    while i < bytes_in.len() {
-        // Strip `on[a-z]+\s*=\s*("..."|'...'|[^\s>]+)` inside tags.
-        if bytes_in[i].is_ascii_whitespace()
-            && i + 3 < bytes_in.len()
-            && bytes_in[i + 1].eq_ignore_ascii_case(&b'o')
-            && bytes_in[i + 2].eq_ignore_ascii_case(&b'n')
-            && bytes_in[i + 3].is_ascii_alphabetic()
-        {
-            let mut j = i + 3;
-            while j < bytes_in.len() && bytes_in[j].is_ascii_alphabetic() {
-                j += 1;
-            }
-            while j < bytes_in.len() && bytes_in[j].is_ascii_whitespace() {
-                j += 1;
-            }
-            if j < bytes_in.len() && bytes_in[j] == b'=' {
-                j += 1;
-                while j < bytes_in.len() && bytes_in[j].is_ascii_whitespace() {
-                    j += 1;
-                }
-                if j < bytes_in.len() && (bytes_in[j] == b'"' || bytes_in[j] == b'\'') {
-                    let quote = bytes_in[j];
-                    j += 1;
-                    while j < bytes_in.len() && bytes_in[j] != quote {
-                        j += 1;
+        // Only decode CSS backslash escapes into harmless ASCII letters or `@` so obfuscated
+        // keywords (`\75 rl`, `\40 import`) are caught below, while strictly DROPPING all other
+        // escapes (`\3c `, `\3e `, `\2f `) so post-ammonia CSS processing can NEVER synthesize
+        // `<`, `>`, `&`, or markup breakouts like `</style><script>`.
+        let mut unescaped = String::with_capacity(no_comments.len());
+        let mut chars = no_comments.chars().peekable();
+        while let Some(c) = chars.next() {
+            if c == '\\' {
+                let mut hex = String::new();
+                while hex.len() < 6 && chars.peek().is_some_and(|ch| ch.is_ascii_hexdigit()) {
+                    if let Some(h) = chars.next() {
+                        hex.push(h);
                     }
-                    if j < bytes_in.len() {
-                        j += 1;
+                }
+                if !hex.is_empty() {
+                    if chars.peek().is_some_and(|ch| ch.is_ascii_whitespace()) {
+                        chars.next();
+                    }
+                    if let Ok(cp) = u32::from_str_radix(&hex, 16) {
+                        if let Some(decoded) = char::from_u32(cp) {
+                            if decoded.is_ascii_alphabetic() || decoded == '@' {
+                                unescaped.push(decoded);
+                            }
+                        }
+                    }
+                } else if let Some(next_ch) = chars.next() {
+                    if next_ch.is_ascii_alphabetic() || next_ch == '@' {
+                        unescaped.push(next_ch);
+                    }
+                }
+            } else {
+                unescaped.push(c);
+            }
+        }
+        // Strip `@import ...;` directives and external `url(...)` / `image(...)` / `image-set(...)` / `src(...)`.
+        let lower = unescaped.to_ascii_lowercase();
+        let mut out = String::with_capacity(unescaped.len());
+        let mut pos = 0usize;
+        while pos < unescaped.len() {
+            let rest_lower = &lower[pos..];
+            if rest_lower.starts_with("@import") {
+                if let Some(semi) = rest_lower.find(';') {
+                    pos += semi + 1;
+                    continue;
+                } else {
+                    break;
+                }
+            }
+            if rest_lower.starts_with("url(")
+                || rest_lower.starts_with("image(")
+                || rest_lower.starts_with("image-set(")
+                || rest_lower.starts_with("src(")
+            {
+                let paren_rel = rest_lower.find('(').unwrap_or(0);
+                let inner_start = pos + paren_rel + 1;
+                let mut depth = 1usize;
+                let mut end = inner_start;
+                for (off, ch) in unescaped[inner_start..].char_indices() {
+                    if ch == '(' {
+                        depth += 1;
+                    } else if ch == ')' {
+                        depth -= 1;
+                        if depth == 0 {
+                            end = inner_start + off;
+                            break;
+                        }
+                    }
+                }
+                if depth > 0 {
+                    end = unescaped.len();
+                }
+                let is_url = rest_lower.starts_with("url(");
+                let inner = unescaped[inner_start..end]
+                    .trim()
+                    .trim_matches(|c| c == '"' || c == '\'')
+                    .trim();
+                let safe_local = is_url
+                    && inner.strip_prefix('#').is_some_and(|frag| {
+                        !frag.is_empty()
+                            && frag
+                                .bytes()
+                                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+                    });
+                if safe_local {
+                    out.push_str(&unescaped[pos..end.min(unescaped.len())]);
+                    if end < unescaped.len() {
+                        out.push(')');
                     }
                 } else {
-                    while j < bytes_in.len()
-                        && !bytes_in[j].is_ascii_whitespace()
-                        && bytes_in[j] != b'>'
-                    {
-                        j += 1;
-                    }
+                    out.push_str("none");
                 }
-                i = j;
+                pos = if end < unescaped.len() { end + 1 } else { end };
                 continue;
             }
+            let ch = unescaped[pos..].chars().next().unwrap();
+            out.push(ch);
+            pos += ch.len_utf8();
         }
-        let ch = cleaned[i..].chars().next().unwrap();
-        out.push(ch);
-        i += ch.len_utf8();
+        if out == cur {
+            break;
+        }
+        cur = out;
     }
-    let lower = out.to_ascii_lowercase();
-    if lower.contains("javascript:")
-        || lower.contains("vbscript:")
-        || lower.contains("data:text/html")
-    {
-        let mut safe = out;
-        for bad in ["javascript:", "vbscript:", "data:text/html"] {
-            loop {
-                let l = safe.to_ascii_lowercase();
-                let Some(pos) = l.find(bad) else {
-                    break;
-                };
-                safe.replace_range(pos..pos + bad.len(), "blocked:");
+    // Never emit raw `<`, NUL, or CDATA terminator `]]>` inside `<style>` text.
+    cur.replace(['<', '\0'], "").replace("]]>", "")
+}
+
+/// Sanitizes every `<style>...</style>` block in an ammonia-cleaned SVG while handling
+/// HTML5 foreign-content nested `<style>` tags and skipping attribute values via `find_tag_close`.
+fn sanitize_svg_style_blocks(cleaned: &str) -> String {
+    let bytes = cleaned.as_bytes();
+    let mut out = String::with_capacity(cleaned.len());
+    let mut css_buf = String::new();
+    let mut style_depth = 0usize;
+    let mut pos = 0usize;
+
+    while pos < bytes.len() {
+        let Some(rel_lt) = cleaned[pos..].find('<') else {
+            if style_depth > 0 {
+                css_buf.push_str(&cleaned[pos..]);
+            } else {
+                out.push_str(&cleaned[pos..]);
+            }
+            break;
+        };
+        let lt = pos + rel_lt;
+        if lt > pos {
+            if style_depth > 0 {
+                css_buf.push_str(&cleaned[pos..lt]);
+            } else {
+                out.push_str(&cleaned[pos..lt]);
             }
         }
-        return safe.into_bytes();
+        let rest = &cleaned[lt..];
+        if rest.starts_with("<!--") {
+            let next = rest.find("-->").map(|r| lt + r + 3).unwrap_or(bytes.len());
+            if style_depth == 0 {
+                out.push_str(&cleaned[lt..next]);
+            }
+            pos = next;
+            continue;
+        }
+
+        let Some(gt) = find_tag_close(cleaned, lt) else {
+            if style_depth == 0 {
+                out.push_str(&cleaned[lt..]);
+            }
+            break;
+        };
+        let is_style_open = rest.len() >= 6
+            && rest[..6].eq_ignore_ascii_case("<style")
+            && rest
+                .as_bytes()
+                .get(6)
+                .is_some_and(|b| b.is_ascii_whitespace() || *b == b'>' || *b == b'/');
+        let is_style_close = rest.len() >= 7
+            && rest[..7].eq_ignore_ascii_case("</style")
+            && rest
+                .as_bytes()
+                .get(7)
+                .is_some_and(|b| b.is_ascii_whitespace() || *b == b'>');
+
+        if is_style_open {
+            let self_closing = gt > lt && bytes[gt - 1] == b'/';
+            if style_depth == 0 {
+                if !self_closing {
+                    out.push_str("<style>");
+                    style_depth = 1;
+                }
+            } else if !self_closing {
+                style_depth += 1;
+            }
+        } else if is_style_close {
+            if style_depth > 0 {
+                style_depth -= 1;
+                if style_depth == 0 {
+                    out.push_str(&sanitize_svg_css_text(&css_buf));
+                    out.push_str("</style>");
+                    css_buf.clear();
+                }
+            }
+        } else if style_depth == 0 {
+            out.push_str(&cleaned[lt..=gt]);
+        }
+        pos = gt + 1;
     }
-    out.into_bytes()
+
+    if style_depth > 0 {
+        out.push_str(&sanitize_svg_css_text(&css_buf));
+        out.push_str("</style>");
+    }
+    out
+}
+
+/// Sanitizes an SVG exported from the viewer (e.g., Mermaid diagram SVG saved to disk)
+/// on the Rust side before writing, keeping Mermaid diagram styling (`<style>` after CSS
+/// sanitization and `<marker>`) while strictly removing `<script>`, `<foreignObject>`,
+/// `<image>`, SMIL, `on*` handlers, and external URLs.
+pub fn sanitize_svg_export_bytes(bytes: &[u8]) -> Option<Vec<u8>> {
+    use std::borrow::Cow;
+    use std::collections::HashSet;
+    let raw = std::str::from_utf8(bytes).ok()?;
+    let mut builder = ammonia::Builder::empty();
+    let svg_tags: HashSet<&str> = [
+        "svg",
+        "g",
+        "path",
+        "circle",
+        "ellipse",
+        "rect",
+        "line",
+        "polyline",
+        "polygon",
+        "text",
+        "tspan",
+        "defs",
+        "marker",
+        "linearGradient",
+        "radialGradient",
+        "stop",
+        "clipPath",
+        "title",
+        "desc",
+        "style",
+    ]
+    .into_iter()
+    .collect();
+    builder.tags(svg_tags);
+    builder.rm_clean_content_tags(["style"]);
+    builder.add_clean_content_tags([
+        "script",
+        "foreignObject",
+        "foreignobject",
+        "iframe",
+        "object",
+        "embed",
+    ]);
+    builder.add_generic_attributes(["id", "class", "aria-hidden", "aria-label", "role", "style"]);
+    builder.add_tag_attributes(
+        "svg",
+        [
+            "viewBox",
+            "xmlns",
+            "width",
+            "height",
+            "fill",
+            "stroke",
+            "preserveAspectRatio",
+            "aria-roledescription",
+        ],
+    );
+    for svg_child in [
+        "g",
+        "path",
+        "circle",
+        "ellipse",
+        "rect",
+        "line",
+        "polyline",
+        "polygon",
+        "text",
+        "tspan",
+        "defs",
+        "marker",
+        "linearGradient",
+        "radialGradient",
+        "stop",
+        "clipPath",
+    ] {
+        builder.add_tag_attributes(
+            svg_child,
+            [
+                "d",
+                "cx",
+                "cy",
+                "r",
+                "rx",
+                "ry",
+                "x",
+                "y",
+                "x1",
+                "y1",
+                "x2",
+                "y2",
+                "dx",
+                "dy",
+                "width",
+                "height",
+                "text-anchor",
+                "dominant-baseline",
+                "alignment-baseline",
+                "font-size",
+                "font-weight",
+                "font-family",
+                "points",
+                "fill",
+                "stroke",
+                "stroke-width",
+                "stroke-linecap",
+                "stroke-linejoin",
+                "stroke-dasharray",
+                "transform",
+                "opacity",
+                "fill-opacity",
+                "stroke-opacity",
+                "fill-rule",
+                "clip-rule",
+                "clip-path",
+                "marker-start",
+                "marker-mid",
+                "marker-end",
+                "markerWidth",
+                "markerHeight",
+                "markerUnits",
+                "refX",
+                "refY",
+                "orient",
+                "viewBox",
+                "offset",
+                "stop-color",
+                "stop-opacity",
+                "gradientUnits",
+                "gradientTransform",
+            ],
+        );
+    }
+    builder.url_schemes(HashSet::new());
+    builder.attribute_filter(|element, attribute, value| match (element, attribute) {
+        ("svg", "xmlns") => {
+            if value.trim() == "http://www.w3.org/2000/svg" {
+                Some(Cow::Borrowed("http://www.w3.org/2000/svg"))
+            } else {
+                None
+            }
+        }
+        (_, "fill" | "stroke" | "clip-path" | "marker-start" | "marker-mid" | "marker-end") => {
+            markdown::sanitize_svg_paint_attr(value, false)
+        }
+        (_, "style") => Some(Cow::Owned(sanitize_svg_css_text(value))),
+        _ => Some(Cow::Borrowed(value)),
+    });
+
+    let cleaned = builder.clean(raw).to_string();
+    let style_sanitized = sanitize_svg_style_blocks(&cleaned);
+    trim_to_root_svg_and_xml_fix(style_sanitized)
 }
 
 fn resolve_cached_data_uri(
@@ -410,7 +949,13 @@ fn resolve_cached_data_uri(
     ) {
         Ok(media) => {
             let payload_bytes = if media.mime == "image/svg+xml" {
-                sanitize_svg_for_data_uri(&media.bytes)
+                match sanitize_svg_for_data_uri(&media.bytes) {
+                    Some(b) => b,
+                    None => {
+                        cache.insert(uri_path.to_string(), None);
+                        return None;
+                    }
+                }
             } else {
                 media.bytes
             };
@@ -429,39 +974,140 @@ fn resolve_cached_data_uri(
     resolved
 }
 
-fn rewrite_html_attr_values<F>(html: &str, attr_name: &str, mut transform: F) -> String
+/// Rewrites ONLY `src` / `srcset` attributes on actual `<img>` and `<source>` HTML start tags
+/// produced by `ammonia`/`html5ever`, leaving text nodes (such as code fences or prose containing
+/// literal `src="..."`), comments, and all other elements completely untouched.
+fn rewrite_media_tag_attrs<F>(html: &str, attr_name: &str, mut transform: F) -> String
 where
     F: FnMut(&str) -> Option<String>,
 {
-    let needle = format!("{attr_name}=\"");
-    if !html.contains(&needle) {
+    if !html.contains("<img") && !html.contains("<source") {
         return html.to_string();
     }
+    let bytes = html.as_bytes();
     let mut out = String::with_capacity(html.len());
-    let mut cursor = 0usize;
-    while let Some(rel_idx) = html[cursor..].find(&needle) {
-        let abs_idx = cursor + rel_idx;
-        let boundary_ok = abs_idx == 0
-            || html.as_bytes()[abs_idx - 1].is_ascii_whitespace()
-            || html.as_bytes()[abs_idx - 1] == b'<';
-        let val_start = abs_idx + needle.len();
-        let Some(end_quote_rel) = html[val_start..].find('"') else {
+    let mut copied = 0usize;
+    let mut i = 0usize;
+
+    while i < bytes.len() {
+        let Some(rel_lt) = html[i..].find('<') else {
             break;
         };
-        let val_end = val_start + end_quote_rel;
-        if boundary_ok {
-            let val = &html[val_start..val_end];
-            if let Some(new_val) = transform(val) {
-                out.push_str(&html[cursor..val_start]);
-                out.push_str(&new_val);
-                cursor = val_end;
+        let lt = i + rel_lt;
+        let rest = &html[lt..];
+
+        // Skip HTML comments verbatim.
+        if rest.starts_with("<!--") {
+            if let Some(end_rel) = rest.find("-->") {
+                i = lt + end_rel + 3;
                 continue;
             }
+            break;
         }
-        out.push_str(&html[cursor..val_end]);
-        cursor = val_end;
+
+        // Only inspect `<img ...>` and `<source ...>` start tags.
+        let tag_prefix_len = if rest.len() >= 4
+            && rest[..4].eq_ignore_ascii_case("<img")
+            && rest
+                .as_bytes()
+                .get(4)
+                .is_some_and(|b| b.is_ascii_whitespace())
+        {
+            4
+        } else if rest.len() >= 7
+            && rest[..7].eq_ignore_ascii_case("<source")
+            && rest
+                .as_bytes()
+                .get(7)
+                .is_some_and(|b| b.is_ascii_whitespace())
+        {
+            7
+        } else {
+            // Advance past the entire non-media start/end tag (including quoted attributes)
+            // so `<span title="<img alt='">` cannot spoof a media tag or break quote tracking.
+            if rest
+                .as_bytes()
+                .get(1)
+                .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'/' || *b == b'!')
+            {
+                i = find_tag_close(html, lt)
+                    .map(|gt| gt + 1)
+                    .unwrap_or(bytes.len());
+            } else {
+                i = lt + 1;
+            }
+            continue;
+        };
+
+        let Some(tag_end) = find_tag_close(html, lt) else {
+            break;
+        };
+
+        // Parse attributes strictly inside `html[lt + tag_prefix_len .. tag_end]`.
+        let mut p = lt + tag_prefix_len;
+        while p < tag_end {
+            while p < tag_end && (bytes[p].is_ascii_whitespace() || bytes[p] == b'/') {
+                p += 1;
+            }
+            if p >= tag_end {
+                break;
+            }
+            let name_start = p;
+            while p < tag_end
+                && !bytes[p].is_ascii_whitespace()
+                && bytes[p] != b'='
+                && bytes[p] != b'/'
+            {
+                p += 1;
+            }
+            let name = &html[name_start..p];
+            while p < tag_end && bytes[p].is_ascii_whitespace() {
+                p += 1;
+            }
+            if p >= tag_end || bytes[p] != b'=' {
+                continue;
+            }
+            p += 1; // skip '='
+            while p < tag_end && bytes[p].is_ascii_whitespace() {
+                p += 1;
+            }
+            if p >= tag_end {
+                break;
+            }
+            let (val_start, val_end, next_p) = if bytes[p] == b'"' || bytes[p] == b'\'' {
+                let q = bytes[p];
+                let vs = p + 1;
+                let mut ve = vs;
+                while ve < tag_end && bytes[ve] != q {
+                    ve += 1;
+                }
+                (vs, ve, (ve + 1).min(tag_end))
+            } else {
+                let vs = p;
+                let mut ve = vs;
+                while ve < tag_end && !bytes[ve].is_ascii_whitespace() {
+                    ve += 1;
+                }
+                (vs, ve, ve)
+            };
+
+            if name.eq_ignore_ascii_case(attr_name) {
+                let val = &html[val_start..val_end];
+                if let Some(new_val) = transform(val) {
+                    out.push_str(&html[copied..val_start]);
+                    out.push_str(&new_val);
+                    copied = val_end;
+                }
+            }
+            p = next_p;
+        }
+        i = tag_end + 1;
     }
-    out.push_str(&html[cursor..]);
+
+    if copied == 0 {
+        return html.to_string();
+    }
+    out.push_str(&html[copied..]);
     out
 }
 
@@ -479,8 +1125,8 @@ pub fn inline_mdfile_images(
     let mut encoded_bytes = 0usize;
     let mut cache: HashMap<String, Option<String>> = HashMap::new();
 
-    // Rewrite `src="http://mdfile.localhost/..."`
-    let after_src = rewrite_html_attr_values(html, "src", |val| {
+    // Rewrite `<img src="http://mdfile.localhost/...">` (and `<source src=...>`)
+    let after_src = rewrite_media_tag_attrs(html, "src", |val| {
         let uri_path = val.strip_prefix(origin)?;
         let data_uri = resolve_cached_data_uri(
             uri_path,
@@ -495,12 +1141,12 @@ pub fn inline_mdfile_images(
     });
 
     // Rewrite `<source srcset="http://mdfile.localhost/... 2x, ...">`
-    rewrite_html_attr_values(&after_src, "srcset", |val| {
+    rewrite_media_tag_attrs(&after_src, "srcset", |val| {
         if !val.contains(origin) {
             return None;
         }
         let mut kept_parts = Vec::new();
-        for part in val.split(',') {
+        for part in crate::util::split_srcset_candidates(val) {
             let trimmed = part.trim();
             if trimmed.is_empty() {
                 continue;
@@ -531,21 +1177,25 @@ pub fn inline_mdfile_images(
     })
 }
 
-fn strip_disallowed_export_urls(html: &str, strip_remote: bool) -> String {
+fn strip_disallowed_export_urls(html: &str, strip_mdfile: bool, strip_remote: bool) -> String {
     let origin = crate::protocol::MDFILE_ORIGIN;
     let is_disallowed = |url: &str| -> bool {
-        let lower = url.trim().to_ascii_lowercase();
-        url.starts_with(origin)
-            || (strip_remote && (lower.starts_with("https://") || lower.starts_with("http://")))
+        let trimmed = url.trim();
+        let is_mdfile = trimmed.starts_with(origin);
+        let lower = trimmed.to_ascii_lowercase();
+        (strip_mdfile && is_mdfile)
+            || (strip_remote
+                && !is_mdfile
+                && (lower.starts_with("https://") || lower.starts_with("http://")))
     };
 
     let after_src =
-        rewrite_html_attr_values(html, "src", |val| is_disallowed(val).then(String::new));
+        rewrite_media_tag_attrs(html, "src", |val| is_disallowed(val).then(String::new));
 
-    rewrite_html_attr_values(&after_src, "srcset", |val| {
+    rewrite_media_tag_attrs(&after_src, "srcset", |val| {
         let mut changed = false;
         let mut kept = Vec::new();
-        for part in val.split(',') {
+        for part in crate::util::split_srcset_candidates(val) {
             let trimmed = part.trim();
             if trimmed.is_empty() {
                 continue;
@@ -633,15 +1283,20 @@ fn export_html_internal(
     };
 
     let safe_title = escape_html_text(title);
+    // Strip disallowed remote URLs BEFORE inlining `mdfile://` into `data:...;base64,...`,
+    // then strip any remaining un-inlined `mdfile://` URLs with a data-URI-safe srcset parser.
+    let pre_filtered = if block_remote_images {
+        strip_disallowed_export_urls(&doc.html_body, false, true)
+    } else {
+        doc.html_body.clone()
+    };
     let inlined_html = match inline_images_ctx {
         Some((dir, git_root)) => {
-            inline_mdfile_images(&doc.html_body, dir, git_root, 24 * 1024 * 1024)
+            inline_mdfile_images(&pre_filtered, dir, git_root, 24 * 1024 * 1024)
         }
-        None => doc.html_body.clone(),
+        None => pre_filtered,
     };
-    // Always strip un-inlined internal `mdfile` URLs; also strip remote `https://` URLs when
-    // Strict Offline Mode is enabled so viewers that ignore `<meta>` CSP cannot phone home.
-    let body_html = strip_disallowed_export_urls(&inlined_html, block_remote_images);
+    let body_html = strip_disallowed_export_urls(&inlined_html, true, block_remote_images);
     format!(
         r#"<!DOCTYPE html>
 <html lang="en" data-theme="{safe_theme}">
@@ -1072,8 +1727,21 @@ mod tests {
                         "theme {id} {mode} {label} contrast {ratio:.2}:1 is below WCAG AA 4.5:1"
                     );
                 }
+
+                if id == "high-contrast" {
+                    let find_bg = hex("--find-bg");
+                    let find_ratio = wcag_contrast_ratio(text, find_bg);
+                    assert!(
+                        find_ratio >= 4.5,
+                        "high-contrast {mode} text/find-bg contrast {find_ratio:.2}:1 is below WCAG AA 4.5:1"
+                    );
+                }
             }
         }
+        assert!(
+            !include_str!("../assets/viewer.css").contains("#d97706"),
+            "viewer.css must use theme CSS variable --alert-warning instead of hardcoded #d97706"
+        );
     }
 
     fn srgb_luminance((r, g, b): (u8, u8, u8)) -> f64 {
@@ -1093,5 +1761,222 @@ mod tests {
         let l2 = srgb_luminance(b);
         let (hi, lo) = if l1 >= l2 { (l1, l2) } else { (l2, l1) };
         (hi + 0.05) / (lo + 0.05)
+    }
+
+    #[test]
+    fn test_sanitize_svg_blocks_bypasses_external_refs_and_stays_linear() {
+        let hostile = r#"<?xml version="1.0"?>
+<svg viewBox="0 0 10 10" onload="alert(0)">
+  <defs><linearGradient id="g"><stop offset="0%" stop-color="red"/></linearGradient></defs>
+  <scripted/><script>alert(1)</script>
+  <s:script xmlns:s="http://www.w3.org/2000/svg">alert(2)</s:script>
+  <foreignObject><img src="https://tracker.example/fo.png"/></foreignObject>
+  <style>@import url(https://tracker.example/a.css);</style>
+  <image href="https://tracker.example/img.png"/>
+  <use href="https://tracker.example/use.svg#x"/>
+  <animate attributeName="href" to="javascript:alert(3)"/>
+  <rect width="10" height="10" fill="url(#g)" stroke="url(https://tracker.example/s.svg#p)" onclick="alert(4)"/>
+</svg>"#;
+        let cleaned_bytes =
+            sanitize_svg_for_data_uri(hostile.as_bytes()).expect("valid svg output");
+        let cleaned = String::from_utf8(cleaned_bytes).unwrap();
+        assert!(cleaned.starts_with("<svg"));
+        assert!(cleaned.contains("xmlns=\"http://www.w3.org/2000/svg\""));
+        assert!(cleaned.contains("viewBox=\"0 0 10 10\""));
+        assert!(cleaned.contains("fill=\"url(#g)\""));
+        for forbidden in [
+            "<script",
+            "s:script",
+            "alert(",
+            "foreignObject",
+            "foreignobject",
+            "<style",
+            "@import",
+            "<image",
+            "<use",
+            "<animate",
+            "onload",
+            "onclick",
+            "javascript:",
+            "tracker.example",
+        ] {
+            assert!(
+                !cleaned.contains(forbidden),
+                "SVG sanitizer leaked forbidden token `{forbidden}` in: {cleaned}"
+            );
+        }
+
+        // Linear-time stress check on thousands of `<script/>` occurrences.
+        let stress = format!("<svg>{}</svg>", "<script/>".repeat(2000));
+        let start = std::time::Instant::now();
+        let res = sanitize_svg_for_data_uri(stress.as_bytes()).expect("stress svg");
+        assert!(start.elapsed() < std::time::Duration::from_secs(2));
+        assert!(!String::from_utf8_lossy(&res).contains("script"));
+
+        // Strict XML validity: U+00A0 must become numeric `&#160;` (never `&nbsp;`),
+        // nested `<svg>` must stay intact, and trailing nodes after root `</svg>` are trimmed.
+        let xml_edge = "<svg viewBox=\"0 0 20 20\"><svg><text>Hello\u{00A0}World</text></svg></svg><title>trailing</title>junk";
+        let xml_cleaned = String::from_utf8(
+            sanitize_svg_for_data_uri(xml_edge.as_bytes()).expect("xml edge svg"),
+        )
+        .unwrap();
+        assert!(!xml_cleaned.contains("&nbsp;"));
+        assert!(xml_cleaned.contains("&#160;"));
+        assert!(xml_cleaned.ends_with("</svg>"));
+        assert!(!xml_cleaned.contains("trailing"));
+        assert!(!xml_cleaned.contains("junk"));
+    }
+
+    #[test]
+    fn test_portable_export_srcset_preserves_data_uri_comma_while_stripping_remote() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let img = dir.path().join("local.png");
+        std::fs::write(&img, b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR").unwrap();
+        let md = r#"<picture><source srcset="local.png 1x, https://tracker.example/b.png 2x"><img src="local.png" alt="p"></picture>"#;
+        let doc = markdown::render_markdown(md);
+        let html = export_portable_html(
+            "Test",
+            "light",
+            "",
+            "",
+            &doc,
+            false,
+            true,
+            Some(dir.path()),
+            None,
+        );
+        assert!(!html.contains("tracker.example"));
+        assert!(
+            html.contains("srcset=\"data:image/png;base64,iVBORw0KGgoAAAANSUhEUg== 1x\""),
+            "base64 data URI in srcset must remain intact: {html}"
+        );
+    }
+
+    #[test]
+    fn test_portable_export_leaves_prose_and_code_urls_untouched() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let img = dir.path().join("ok.png");
+        std::fs::write(&img, b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR").unwrap();
+        let origin = crate::protocol::MDFILE_ORIGIN;
+        let md = format!(
+            concat!(
+                "![real](ok.png)\n",
+                "![tracker](https://tracker.example/real.png)\n\n",
+                "Prose mention: src=\"{origin}/rel/ok.png\" and src=\"https://tracker.example/prose.png\".\n\n",
+                "```html\n",
+                "<img src=\"{origin}/rel/ok.png\" srcset=\"https://tracker.example/code.png 2x\">\n",
+                "```\n"
+            ),
+            origin = origin
+        );
+        let doc = markdown::render_markdown(&md);
+        let html = export_portable_html(
+            "Prose Check",
+            "light",
+            "",
+            "",
+            &doc,
+            false,
+            true,
+            Some(dir.path()),
+            None,
+        );
+        // Real `<img>` elements are rewritten/stripped.
+        assert!(html.contains("src=\"data:image/png;base64,"));
+        assert!(!html.contains("https://tracker.example/real.png"));
+        // Literal examples in prose and fenced code blocks MUST stay intact.
+        assert!(html.contains("https://tracker.example/prose.png"));
+        assert!(html.contains("https://tracker.example/code.png"));
+        assert!(html.contains(&format!("{origin}/rel/ok.png")));
+    }
+
+    #[test]
+    fn test_sanitize_svg_data_uri_handles_gt_inside_quoted_attr() {
+        let svg =
+            r#"<svg viewBox="0 0 10 10" aria-label="a > b />"><circle cx="5" cy="5" r="4"/></svg>"#;
+        let cleaned = String::from_utf8(
+            sanitize_svg_for_data_uri(svg.as_bytes()).expect("valid svg with quoted >"),
+        )
+        .unwrap();
+        assert!(cleaned.starts_with("<svg"));
+        assert!(cleaned.contains("xmlns=\"http://www.w3.org/2000/svg\""));
+        assert!(cleaned.contains("<circle"));
+        assert!(cleaned.ends_with("</svg>"));
+    }
+
+    #[test]
+    fn test_sanitize_svg_export_bytes_preserves_mermaid_style_and_strips_active_payloads() {
+        let svg = concat!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 50" onload="alert(1)">"#,
+            r#"<style>#m .node rect { fill: #fff; } @import url(https://evil.example/a.css); .x { background: \75 rl(https://evil.example/b.png); }</style>"#,
+            r#"<defs><marker id="arrow" viewBox="0 0 10 10"><path d="M0 0 L10 5 L0 10 z"/></marker></defs>"#,
+            r#"<script>alert(2)</script>"#,
+            r#"<foreignObject><div>bad</div></foreignObject>"#,
+            r#"<rect width="10" height="10" fill="url(https://evil.example/f.svg#g)" cursor="url(https://evil.example/c.cur), auto" marker-end="url(#arrow)"/>"#,
+            r#"</svg>"#
+        );
+        let cleaned = String::from_utf8(
+            sanitize_svg_export_bytes(svg.as_bytes()).expect("sanitized export svg"),
+        )
+        .unwrap();
+        assert!(cleaned.contains("<style>"));
+        assert!(cleaned.contains(".node rect"));
+        assert!(cleaned.contains("<marker"));
+        assert!(cleaned.contains("marker-end=\"url(#arrow)\""));
+        for forbidden in [
+            "<script",
+            "alert(",
+            "foreignObject",
+            "foreignobject",
+            "@import",
+            "evil.example",
+            "onload",
+        ] {
+            assert!(
+                !cleaned.contains(forbidden),
+                "export SVG sanitizer leaked `{forbidden}` in: {cleaned}"
+            );
+        }
+
+        // Regression test: post-ammonia CSS escape decoding must NEVER synthesize `</style><script>`
+        // and HTML5 foreign-content nested `<style>` must not bypass `@import` sanitization.
+        let hostile_style = concat!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">"#,
+            r#"<style>\3c /style\3e \3c script\3e alert(1)\3c /script\3e \3c style\3e</style>"#,
+            r#"<style><style></style>@import url(https://evil.example/nested.css); .ok > rect { fill: #000; }</style>"#,
+            r#"<rect aria-label="</svg><bad" width="5" height="5"/></svg>"#
+        );
+        let cleaned_hostile = String::from_utf8(
+            sanitize_svg_export_bytes(hostile_style.as_bytes())
+                .expect("sanitized hostile style svg"),
+        )
+        .unwrap();
+        assert!(!cleaned_hostile.contains("<script"));
+        assert!(!cleaned_hostile.contains("@import"));
+        assert!(!cleaned_hostile.contains("evil.example"));
+        assert!(cleaned_hostile.contains("<rect"));
+        assert!(cleaned_hostile.contains("&lt;bad"));
+        assert!(cleaned_hostile.ends_with("</svg>"));
+
+        // Regression test: attribute value containing `<img alt='` must not break quote tracking
+        // or skip subsequent `<img>` inlining / remote-URL stripping during portable export.
+        let dir = tempfile::TempDir::new().unwrap();
+        let img = dir.path().join("ok.png");
+        std::fs::write(&img, b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR").unwrap();
+        let spoof_md = "<span title=\"<img alt='\">hi</span>\n\n![local](ok.png)\n![tracker](https://tracker.example/after.png)\n";
+        let spoof_doc = markdown::render_markdown(spoof_md);
+        let spoof_html = export_portable_html(
+            "Spoof",
+            "light",
+            "",
+            "",
+            &spoof_doc,
+            false,
+            true,
+            Some(dir.path()),
+            None,
+        );
+        assert!(spoof_html.contains("src=\"data:image/png;base64,"));
+        assert!(!spoof_html.contains("https://tracker.example/after.png"));
     }
 }

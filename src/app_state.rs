@@ -1,5 +1,6 @@
-use caelmark::config::{self, AppConfig, ThemeMode, TitleBarPath, ViewMode};
+use caelmark::config::{self, AppConfig, InactiveTabEviction, ThemeMode, TitleBarPath, ViewMode};
 use caelmark::diff;
+use caelmark::fonts;
 use caelmark::markdown::{self, RenderOptions, RenderedDocument};
 use caelmark::metrics;
 use caelmark::protocol::{self, History, HistoryEntry};
@@ -45,6 +46,46 @@ pub enum UserEvent {
     MetricsReady(metrics::MemoryMetrics),
     DiffReady(u64, DiffReadyPayload),
     HtmlExportDone(Result<String, String>),
+    FontsListed(fonts::SystemFonts),
+    DiskReloadReady {
+        path: PathBuf,
+        force_full: bool,
+        outcome: DiskReloadWorkerOutcome,
+    },
+    PastedImageSaved {
+        tab_id: u64,
+        doc_version: u64,
+        result: Result<String, String>,
+    },
+    DroppedImagesSaved {
+        tab_id: u64,
+        doc_version: u64,
+        saved: Vec<String>,
+        skipped: usize,
+        last_err: Option<String>,
+    },
+    MdfileImageSaved(Result<(), (String, PathBuf)>),
+}
+
+#[derive(Debug)]
+pub enum DiskReloadWorkerOutcome {
+    ReadFailed(String),
+    Unchanged,
+    Conflict,
+    Rendered {
+        loaded: LoadedFile,
+        doc: RenderedDocument,
+    },
+}
+
+#[derive(Debug)]
+pub struct DiskReloadJob {
+    pub path: PathBuf,
+    pub force_full: bool,
+    pub in_editor: bool,
+    pub enable_wikilinks: bool,
+    pub last_fp: Option<ContentFingerprint>,
+    pub dirty: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -258,9 +299,72 @@ pub struct HtmlExportJob {
     pub git_root: Option<PathBuf>,
 }
 
-enum AuxJob {
-    Diff(DiffJob),
-    HtmlExport(HtmlExportJob),
+struct ExportQueueState {
+    queue: std::collections::VecDeque<HtmlExportJob>,
+    shutdown: bool,
+}
+
+struct FifoExportWorker {
+    name: &'static str,
+    slot: Arc<(Mutex<ExportQueueState>, Condvar)>,
+    started: AtomicBool,
+}
+
+impl FifoExportWorker {
+    fn new(name: &'static str) -> Self {
+        Self {
+            name,
+            slot: Arc::new((
+                Mutex::new(ExportQueueState {
+                    queue: std::collections::VecDeque::new(),
+                    shutdown: false,
+                }),
+                Condvar::new(),
+            )),
+            started: AtomicBool::new(false),
+        }
+    }
+
+    fn submit<F>(&self, job: HtmlExportJob, handler: F)
+    where
+        F: Fn(HtmlExportJob) + Send + 'static,
+    {
+        if !self.started.swap(true, Ordering::AcqRel) {
+            let slot_bg = Arc::clone(&self.slot);
+            let _ = std::thread::Builder::new()
+                .name(self.name.to_string())
+                .spawn(move || loop {
+                    let next = {
+                        let (lock, cv) = &*slot_bg;
+                        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                        while guard.queue.is_empty() && !guard.shutdown {
+                            guard = cv.wait(guard).unwrap_or_else(|e| e.into_inner());
+                        }
+                        if guard.shutdown && guard.queue.is_empty() {
+                            return;
+                        }
+                        guard.queue.pop_front()
+                    };
+                    if let Some(j) = next {
+                        handler(j);
+                    }
+                });
+        }
+        let (lock, cv) = &*self.slot;
+        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        guard.queue.push_back(job);
+        cv.notify_one();
+    }
+}
+
+impl Drop for FifoExportWorker {
+    fn drop(&mut self) {
+        let (lock, cv) = &*self.slot;
+        if let Ok(mut guard) = lock.lock() {
+            guard.shutdown = true;
+            cv.notify_all();
+        }
+    }
 }
 
 pub struct BackgroundWorkers {
@@ -271,7 +375,10 @@ pub struct BackgroundWorkers {
     backlinks_gen: Arc<AtomicU64>,
     workspace: SingleSlotWorker<WorkspaceScanJob>,
     metrics: SingleSlotWorker<()>,
-    aux: SingleSlotWorker<AuxJob>,
+    diff: SingleSlotWorker<DiffJob>,
+    disk_reload: SingleSlotWorker<DiskReloadJob>,
+    fonts: SingleSlotWorker<()>,
+    html_export: FifoExportWorker,
     updates_inflight: Arc<AtomicBool>,
 }
 
@@ -285,9 +392,187 @@ impl BackgroundWorkers {
             backlinks_gen: Arc::new(AtomicU64::new(0)),
             workspace: SingleSlotWorker::new("caelmark-workspace-worker"),
             metrics: SingleSlotWorker::new("caelmark-metrics-worker"),
-            aux: SingleSlotWorker::new("caelmark-aux-worker"),
+            diff: SingleSlotWorker::new("caelmark-diff-worker"),
+            disk_reload: SingleSlotWorker::new("caelmark-disk-reload-worker"),
+            fonts: SingleSlotWorker::new("caelmark-fonts-worker"),
+            html_export: FifoExportWorker::new("caelmark-export-worker"),
             updates_inflight: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    /// Cancels any in-flight workspace search or backlinks disk scan immediately (e.g., on tab switch).
+    pub fn cancel_workspace_queries(&self) {
+        self.search_gen.fetch_add(1, Ordering::AcqRel);
+        self.backlinks_gen.fetch_add(1, Ordering::AcqRel);
+    }
+
+    pub fn submit_list_fonts(&self) {
+        let tx = self.proxy.clone();
+        self.fonts.submit((), move |()| {
+            let list = fonts::list_system_fonts();
+            let _ = tx.send_event(UserEvent::FontsListed(list));
+        });
+    }
+
+    pub fn submit_disk_reload(&self, job: DiskReloadJob) {
+        let tx = self.proxy.clone();
+        self.disk_reload.submit(job, move |j| {
+            let outcome = match storage::read_markdown_file_detailed(
+                &j.path,
+                markdown::MAX_MARKDOWN_FILE_BYTES,
+            ) {
+                Err(e) => DiskReloadWorkerOutcome::ReadFailed(e.to_string()),
+                Ok(loaded) => {
+                    if !j.force_full && j.last_fp == Some(loaded.fingerprint) {
+                        DiskReloadWorkerOutcome::Unchanged
+                    } else if !j.force_full && j.dirty {
+                        DiskReloadWorkerOutcome::Conflict
+                    } else {
+                        let doc = markdown::render_markdown_with_options(
+                            &loaded.text,
+                            RenderOptions {
+                                sourcepos: j.in_editor,
+                                enable_wikilinks: j.enable_wikilinks,
+                            },
+                        );
+                        DiskReloadWorkerOutcome::Rendered { loaded, doc }
+                    }
+                }
+            };
+            let _ = tx.send_event(UserEvent::DiskReloadReady {
+                path: j.path,
+                force_full: j.force_full,
+                outcome,
+            });
+        });
+    }
+
+    pub fn submit_save_pasted_image(
+        &self,
+        tab_id: u64,
+        doc_version: u64,
+        doc_path: PathBuf,
+        assets_folder: String,
+        mime: String,
+        b64: String,
+    ) {
+        use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+        use base64::Engine;
+        let tx = self.proxy.clone();
+        let _ = std::thread::Builder::new()
+            .name("caelmark-paste-img".to_string())
+            .spawn(move || {
+                let result = match BASE64_STANDARD.decode(&b64) {
+                    Ok(bytes) => {
+                        storage::save_pasted_image(&doc_path, &assets_folder, &mime, &bytes)
+                            .map_err(|e| format!("Image paste failed: {e}"))
+                    }
+                    Err(_) => Err("Invalid clipboard image data.".to_string()),
+                };
+                let _ = tx.send_event(UserEvent::PastedImageSaved {
+                    tab_id,
+                    doc_version,
+                    result,
+                });
+            });
+    }
+
+    pub fn submit_save_dropped_images(
+        &self,
+        tab_id: u64,
+        doc_version: u64,
+        doc_path: PathBuf,
+        assets_folder: String,
+        img_paths: Vec<PathBuf>,
+    ) {
+        use std::io::Read;
+        let tx = self.proxy.clone();
+        let _ = std::thread::Builder::new()
+            .name("caelmark-drop-imgs".to_string())
+            .spawn(move || {
+                let mut saved = Vec::new();
+                let mut skipped = 0usize;
+                let mut last_err: Option<String> = None;
+                for img_path in img_paths {
+                    let read_res = (|| -> Option<Vec<u8>> {
+                        if protocol::is_unc_path_str(&img_path.to_string_lossy())
+                            || util::symlink_targets_unc(&img_path)
+                        {
+                            return None;
+                        }
+                        let orig_meta = std::fs::symlink_metadata(&img_path).ok()?;
+                        if util::is_symlink_or_reparse_path(&img_path, &orig_meta)
+                            || !orig_meta.file_type().is_file()
+                        {
+                            return None;
+                        }
+                        let clean = util::canonical_local_path(&img_path).ok()?;
+                        let file = std::fs::File::open(&clean).ok()?;
+                        let fmeta = file.metadata().ok()?;
+                        if !fmeta.file_type().is_file() || fmeta.len() > 15 * 1024 * 1024 {
+                            return None;
+                        }
+                        let mut bytes = Vec::with_capacity(fmeta.len().min(262_144) as usize);
+                        file.take(15 * 1024 * 1024 + 1)
+                            .read_to_end(&mut bytes)
+                            .ok()?;
+                        if bytes.len() > 15 * 1024 * 1024 {
+                            return None;
+                        }
+                        Some(bytes)
+                    })();
+                    match read_res {
+                        Some(bytes) => {
+                            match storage::save_pasted_image(&doc_path, &assets_folder, "", &bytes)
+                            {
+                                Ok(rel_path) => saved.push(rel_path),
+                                Err(e) => {
+                                    skipped += 1;
+                                    last_err = Some(e.to_string());
+                                }
+                            }
+                        }
+                        None => skipped += 1,
+                    }
+                }
+                let _ = tx.send_event(UserEvent::DroppedImagesSaved {
+                    tab_id,
+                    doc_version,
+                    saved,
+                    skipped,
+                    last_err,
+                });
+            });
+    }
+
+    pub fn submit_save_mdfile_image(
+        &self,
+        uri_path: String,
+        doc_dir: PathBuf,
+        git_root: Option<PathBuf>,
+        save_path: PathBuf,
+    ) {
+        let tx = self.proxy.clone();
+        let _ = std::thread::Builder::new()
+            .name("caelmark-save-img".to_string())
+            .spawn(move || {
+                let res = match protocol::resolve_mdfile_request(
+                    &uri_path,
+                    &doc_dir,
+                    git_root.as_deref(),
+                ) {
+                    Ok(media) => storage::atomic_write_file(
+                        &save_path,
+                        None,
+                        &media.bytes,
+                        protocol::MAX_MDFILE_BYTES,
+                    )
+                    .map(|_| ())
+                    .map_err(|e| (e.to_string(), save_path)),
+                    Err(e) => Err((format!("Unable to read source image ({e:?})."), save_path)),
+                };
+                let _ = tx.send_event(UserEvent::MdfileImageSaved(res));
+            });
     }
 
     pub fn submit_search(&self, job: SearchJob) {
@@ -347,15 +632,15 @@ impl BackgroundWorkers {
 
     pub fn submit_diff(&self, job: DiffJob) {
         let tx = self.proxy.clone();
-        self.aux.submit(AuxJob::Diff(job), move |task| {
-            run_aux_job(task, &tx);
+        self.diff.submit(job, move |j| {
+            run_diff_job(j, &tx);
         });
     }
 
     pub fn submit_html_export(&self, job: HtmlExportJob) {
         let tx = self.proxy.clone();
-        self.aux.submit(AuxJob::HtmlExport(job), move |task| {
-            run_aux_job(task, &tx);
+        self.html_export.submit(job, move |j| {
+            run_html_export_job(j, &tx);
         });
     }
 
@@ -378,114 +663,133 @@ impl BackgroundWorkers {
     }
 }
 
-fn run_aux_job(task: AuxJob, tx: &tao::event_loop::EventLoopProxy<UserEvent>) {
-    match task {
-        AuxJob::Diff(j) => {
-            let (base_text, disk_missing) = if j.mode == "conflict" {
-                if let Some(ref p) = j.file_path {
-                    match storage::read_markdown_file_detailed(p, markdown::MAX_MARKDOWN_FILE_BYTES)
-                    {
-                        Ok(loaded) => (storage::normalize_line_endings_lf(&loaded.text), false),
-                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (String::new(), true),
-                        Err(_) => (j.saved_baseline, false),
-                    }
-                } else {
-                    (j.saved_baseline, false)
-                }
-            } else {
-                (j.saved_baseline, false)
-            };
-            let summary = diff::compute_line_diff(&base_text, &j.current_draft, 3);
-            let _ = tx.send_event(UserEvent::DiffReady(
-                j.doc_version,
-                DiffReadyPayload {
-                    mode: j.mode,
-                    title: j.title,
-                    disk_missing,
-                    summary,
-                },
-            ));
+fn run_diff_job(j: DiffJob, tx: &tao::event_loop::EventLoopProxy<UserEvent>) {
+    let (base_text, disk_missing) = if j.mode == "conflict" {
+        if let Some(ref p) = j.file_path {
+            match storage::read_markdown_file_detailed(p, markdown::MAX_MARKDOWN_FILE_BYTES) {
+                Ok(loaded) => (storage::normalize_line_endings_lf(&loaded.text), false),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (String::new(), true),
+                Err(_) => (j.saved_baseline, false),
+            }
+        } else {
+            (j.saved_baseline, false)
         }
-        AuxJob::HtmlExport(j) => {
-            let doc = if let Some(raw) = j.raw_markdown {
-                markdown::render_markdown_with_options(
-                    &raw,
-                    RenderOptions {
-                        sourcepos: false,
-                        enable_wikilinks: j.enable_wikilinks,
-                    },
-                )
-            } else if let Some(cached) = j.cached_doc {
-                cached
-            } else {
-                return;
-            };
-            let theme_css = themes::resolve_theme_css(&j.color_theme);
-            let custom_css = themes::load_custom_css();
-            let html = if j.inline_images {
-                themes::export_portable_html(
-                    &j.title,
-                    j.eff_theme,
-                    &theme_css,
-                    &custom_css,
-                    &doc,
-                    j.include_frontmatter,
-                    j.block_remote_images,
-                    j.doc_dir.as_deref(),
-                    j.git_root.as_deref(),
-                )
-            } else {
-                themes::export_standalone_html_with_options(
-                    &j.title,
-                    j.eff_theme,
-                    &theme_css,
-                    &custom_css,
-                    &doc,
-                    j.include_frontmatter,
-                    j.block_remote_images,
-                )
-            };
-            let result =
-                storage::atomic_write_file(&j.save_path, None, html.as_bytes(), 50 * 1024 * 1024)
-                    .map(|_| {
-                        let name = j
-                            .save_path
-                            .file_name()
-                            .and_then(|s| s.to_str())
-                            .unwrap_or("HTML file");
-                        format!("Exported {name}")
-                    })
-                    .map_err(|e| format!("{}\n\n{e}", j.save_path.display()));
-            let _ = tx.send_event(UserEvent::HtmlExportDone(result));
+    } else {
+        (j.saved_baseline, false)
+    };
+    let summary = diff::compute_line_diff(&base_text, &j.current_draft, 3);
+    let _ = tx.send_event(UserEvent::DiffReady(
+        j.doc_version,
+        DiffReadyPayload {
+            mode: j.mode,
+            title: j.title,
+            disk_missing,
+            summary,
+        },
+    ));
+}
+
+fn run_html_export_job(j: HtmlExportJob, tx: &tao::event_loop::EventLoopProxy<UserEvent>) {
+    let doc = if let Some(raw) = j.raw_markdown {
+        markdown::render_markdown_with_options(
+            &raw,
+            RenderOptions {
+                sourcepos: false,
+                enable_wikilinks: j.enable_wikilinks,
+            },
+        )
+    } else if let Some(cached) = j.cached_doc {
+        cached
+    } else {
+        return;
+    };
+    let theme_css = themes::resolve_theme_css(&j.color_theme);
+    let custom_css = themes::load_custom_css();
+    let html = if j.inline_images {
+        themes::export_portable_html(
+            &j.title,
+            j.eff_theme,
+            &theme_css,
+            &custom_css,
+            &doc,
+            j.include_frontmatter,
+            j.block_remote_images,
+            j.doc_dir.as_deref(),
+            j.git_root.as_deref(),
+        )
+    } else {
+        themes::export_standalone_html_with_options(
+            &j.title,
+            j.eff_theme,
+            &theme_css,
+            &custom_css,
+            &doc,
+            j.include_frontmatter,
+            j.block_remote_images,
+        )
+    };
+    let result = storage::atomic_write_file(&j.save_path, None, html.as_bytes(), 50 * 1024 * 1024)
+        .map(|_| {
+            let name = j
+                .save_path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("HTML file");
+            format!("Exported {name}")
+        })
+        .map_err(|e| format!("{}\n\n{e}", j.save_path.display()));
+    let _ = tx.send_event(UserEvent::HtmlExportDone(result));
+}
+
+#[cfg(target_os = "windows")]
+fn is_windows_process_alive(pid: u32) -> bool {
+    use windows::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED};
+    use windows::Win32::System::Threading::{
+        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    const STILL_ACTIVE: u32 = 259;
+    match unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) } {
+        Ok(handle) => {
+            let mut exit_code = 0u32;
+            let ok = unsafe { GetExitCodeProcess(handle, &mut exit_code) }.is_ok();
+            let _ = unsafe { CloseHandle(handle) };
+            // Fail safe (treat as alive) if GetExitCodeProcess fails.
+            !ok || exit_code == STILL_ACTIVE
+        }
+        Err(e) => {
+            // If access is denied, a process with this PID exists under another integrity/user.
+            e.code() == ERROR_ACCESS_DENIED.to_hresult()
         }
     }
 }
 
-pub fn clear_webview_profile_best_effort() {
-    let base_local = dirs::data_local_dir().unwrap_or_else(|| PathBuf::from("."));
+/// Cleans up orphaned per-process `WebView2*-ephemeral-<pid>` directories left behind by
+/// previously crashed sessions (never touching the current process's active directory, any
+/// concurrent live CaelMark process's directory, or any persistent non-ephemeral profile).
+pub fn cleanup_stale_ephemeral_profiles() {
     #[cfg(target_os = "windows")]
-    let profile_dir = base_local
-        .join("Cael")
-        .join("CaelMark")
-        .join("WebView2")
-        .join("EBWebView")
-        .join("Default");
-    #[cfg(not(target_os = "windows"))]
-    let profile_dir = base_local.join("cael").join("caelmark").join("WebKit");
-    if profile_dir.is_dir() {
-        for sub in [
-            "Cache",
-            "Code Cache",
-            "GPUCache",
-            "Local Storage",
-            "Session Storage",
-            "Cookies",
-        ] {
-            let target = profile_dir.join(sub);
-            if target.is_dir() {
-                let _ = std::fs::remove_dir_all(&target);
-            } else if target.is_file() {
-                let _ = std::fs::remove_file(&target);
+    {
+        let my_pid = std::process::id();
+        if let Some(local) = dirs::data_local_dir() {
+            let root = local.join("Cael").join("CaelMark");
+            if let Ok(entries) = std::fs::read_dir(&root) {
+                for entry in entries.flatten() {
+                    let name = entry.file_name();
+                    let name_str = name.to_string_lossy();
+                    if !name_str.starts_with("WebView2") {
+                        continue;
+                    }
+                    let Some((_, pid_str)) = name_str.rsplit_once("-ephemeral-") else {
+                        continue;
+                    };
+                    let Ok(pid) = pid_str.parse::<u32>() else {
+                        continue;
+                    };
+                    if pid == my_pid || is_windows_process_alive(pid) {
+                        continue;
+                    }
+                    let _ = std::fs::remove_dir_all(entry.path());
+                }
             }
         }
     }
@@ -521,6 +825,7 @@ pub struct TabState {
     pub editor_scroll_top: i32,
     pub editor_sel_start: usize,
     pub editor_sel_end: usize,
+    pub last_active_seq: u64,
 }
 
 impl TabState {
@@ -549,7 +854,26 @@ impl TabState {
             editor_scroll_top: 0,
             editor_sel_start: 0,
             editor_sel_end: 0,
+            last_active_seq: 0,
         }
+    }
+
+    pub fn cached_memory_bytes(&self) -> usize {
+        self.raw_markdown.len()
+            + self.saved_markdown_lf.as_ref().map_or(0, String::len)
+            + self.rendered.as_ref().map_or(0, |d| d.html_body.len())
+    }
+
+    /// Releases cached rendered HTML and raw Markdown for a clean file-backed tab so it can
+    /// re-hydrate lazily from disk on return (never called on dirty or untitled tabs).
+    pub fn evict_cached_render(&mut self) {
+        if self.dirty || self.is_untitled || self.current_file.is_none() {
+            return;
+        }
+        self.rendered = None;
+        self.raw_markdown.clear();
+        self.raw_markdown.shrink_to_fit();
+        self.saved_markdown_lf = None;
     }
 
     pub fn display_title(&self) -> String {
@@ -689,9 +1013,9 @@ impl AppDialogSpec {
         Self {
             id: 0,
             level,
-            title: title.into(),
-            message: message.into(),
-            detail,
+            title: util::strip_bidi_controls(&title.into()),
+            message: util::strip_bidi_controls(&message.into()),
+            detail: detail.map(|d| util::strip_bidi_controls(&d)),
             buttons: vec![AppDialogButton {
                 id: "ok".to_string(),
                 label: "OK".to_string(),
@@ -703,12 +1027,13 @@ impl AppDialogSpec {
     }
 
     pub fn unsaved_changes(id: u64, title: &str, closing: bool) -> Self {
+        let safe_title = util::strip_bidi_controls(title);
         let action_verb = if closing { "closing" } else { "continuing" };
         Self {
             id,
             level: "warning",
             title: "Unsaved Changes".to_string(),
-            message: format!("Save changes to \"{title}\" before {action_verb}?"),
+            message: format!("Save changes to \"{safe_title}\" before {action_verb}?"),
             detail: None,
             buttons: vec![
                 AppDialogButton {
@@ -733,12 +1058,13 @@ impl AppDialogSpec {
     }
 
     pub fn confirm_discard_reload(id: u64, title: &str) -> Self {
+        let safe_title = util::strip_bidi_controls(title);
         Self {
             id,
             level: "warning",
             title: "Unsaved Changes".to_string(),
             message: format!(
-                "\"{title}\" has unsaved edits.\n\nDiscard your edits and reload from disk?"
+                "\"{safe_title}\" has unsaved edits.\n\nDiscard your edits and reload from disk?"
             ),
             detail: None,
             buttons: vec![
@@ -759,12 +1085,13 @@ impl AppDialogSpec {
     }
 
     pub fn confirm_overwrite_conflict(id: u64, title: &str) -> Self {
+        let safe_title = util::strip_bidi_controls(title);
         Self {
             id,
             level: "warning",
             title: "File Changed on Disk".to_string(),
             message: format!(
-                "\"{title}\" was modified externally on disk.\n\nOverwrite the file on disk with your edits?"
+                "\"{safe_title}\" was modified externally on disk.\n\nOverwrite the file on disk with your edits?"
             ),
             detail: None,
             buttons: vec![
@@ -785,12 +1112,13 @@ impl AppDialogSpec {
     }
 
     pub fn confirm_lossy_utf8(id: u64, title: &str) -> Self {
+        let safe_title = util::strip_bidi_controls(title);
         Self {
             id,
             level: "warning",
             title: "Encoding Warning".to_string(),
             message: format!(
-                "\"{title}\" contained invalid UTF-8 bytes when opened.\n\nSaving will replace invalid sequences with replacement characters (U+FFFD). Save anyway?"
+                "\"{safe_title}\" contained invalid UTF-8 bytes when opened.\n\nSaving will replace invalid sequences with replacement characters (U+FFFD). Save anyway?"
             ),
             detail: None,
             buttons: vec![
@@ -816,7 +1144,7 @@ impl AppDialogSpec {
             level: "info",
             title: "Open External Link".to_string(),
             message: "Open this external link in your default application?".to_string(),
-            detail: Some(url.to_string()),
+            detail: Some(util::strip_bidi_controls(url)),
             buttons: vec![
                 AppDialogButton {
                     id: "open".to_string(),
@@ -878,6 +1206,7 @@ pub enum PendingDialog {
         after: AfterDirtyPrompt,
     },
     ConfirmDiscardReload {
+        tab_id: u64,
         path: PathBuf,
     },
     ConfirmLossyUtf8(PendingSaveContinuation),
@@ -885,6 +1214,14 @@ pub enum PendingDialog {
     ConfirmExternalLink {
         url: String,
     },
+}
+
+#[derive(Debug, Clone)]
+pub struct PendingDialogEntry {
+    pub id: u64,
+    pub nav_version: u64,
+    pub tab_id: u64,
+    pub kind: PendingDialog,
 }
 
 pub enum SaveTabOutcome {
@@ -902,6 +1239,10 @@ pub struct SharedDocState {
     pub next_tab_id: u64,
     pub next_untitled_num: u64,
     pub doc_version: u64,
+    /// Monotonic counter bumped only on full document navigations / tab switches (never on
+    /// in-place watcher DOM patches), so open interactive modals are not invalidated when a
+    /// clean background file changes on disk while a dialog is visible.
+    pub nav_version: u64,
     pub preview_epoch: Arc<AtomicU64>,
     pub latest_preview_seq: Arc<AtomicU64>,
 }
@@ -1057,7 +1398,11 @@ impl SharedDocState {
             tab.had_invalid_utf8 = false;
             tab.line_ending = line_ending;
             tab.has_bom = has_bom;
-            tab.saved_markdown_lf = Some(content_lf.clone());
+            tab.saved_markdown_lf = if tab.view_mode != ViewMode::Read || still_dirty {
+                Some(content_lf.clone())
+            } else {
+                None
+            };
             if !still_dirty {
                 tab.raw_markdown = content_lf;
             }
@@ -1082,6 +1427,7 @@ impl SharedDocState {
         new_doc: RenderedDocument,
         force_full: bool,
     ) -> DiskChangeOutcome {
+        let block_remote = self.config.block_remote_images;
         let tab = self.active_tab_mut();
         if !force_full && tab.last_disk_fingerprint == Some(loaded.fingerprint) {
             return DiskChangeOutcome::Ignored;
@@ -1092,7 +1438,10 @@ impl SharedDocState {
         }
         let prev_math = tab.rendered.as_ref().is_some_and(|d| d.has_math);
         let prev_mermaid = tab.rendered.as_ref().is_some_and(|d| d.has_mermaid);
+        // If `allow_remote_images_once` relaxed the page's CSP (`img-src ... https:`),
+        // force a full reload so Strict Offline CSP is immediately re-applied on disk change.
         let needs_full_reload = force_full
+            || (block_remote && tab.allow_remote_images_once)
             || (new_doc.has_math && !prev_math && tab.view_mode == ViewMode::Read)
             || (new_doc.has_mermaid && !prev_mermaid && tab.view_mode == ViewMode::Read);
         tab.saved_markdown_lf = if tab.view_mode != ViewMode::Read {
@@ -1110,8 +1459,75 @@ impl SharedDocState {
         tab.allow_remote_images_once = false;
         tab.rendered = Some(new_doc);
         self.doc_version += 1;
+        if needs_full_reload {
+            self.nav_version += 1;
+        }
         self.bump_preview_epoch();
         DiskChangeOutcome::Reloaded { needs_full_reload }
+    }
+
+    pub fn bump_nav(&mut self) -> u64 {
+        self.doc_version += 1;
+        self.nav_version += 1;
+        self.touch_active_tab();
+        self.evict_inactive_tab_renders();
+        self.doc_version
+    }
+
+    pub fn touch_active_tab(&mut self) {
+        let seq = self.nav_version.max(self.doc_version);
+        self.active_tab_mut().last_active_seq = seq;
+    }
+
+    /// Reclaims Rust RAM from inactive clean file-backed tabs according to
+    /// `config.inactive_tab_eviction` (`Off` / `Auto` / `Aggressive`). Never evicts the active
+    /// tab, dirty tabs, or untitled tabs.
+    pub fn evict_inactive_tab_renders(&mut self) {
+        const AUTO_KEEP_RECENT_INACTIVE: usize = 4; // + 1 active = 5 tabs total
+        const AUTO_MAX_INACTIVE_BYTES: usize = 64 * 1024 * 1024;
+
+        let policy = self.config.inactive_tab_eviction;
+        if policy == InactiveTabEviction::Off {
+            return;
+        }
+        let active_id = self.active_tab_id;
+        if policy == InactiveTabEviction::Aggressive {
+            for tab in &mut self.tabs {
+                if tab.id != active_id {
+                    tab.evict_cached_render();
+                }
+            }
+            return;
+        }
+
+        // Auto policy: keep the most recently active inactive tabs within count and byte budgets.
+        let mut candidates: Vec<(usize, u64, usize)> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| {
+                t.id != active_id
+                    && !t.dirty
+                    && !t.is_untitled
+                    && t.current_file.is_some()
+                    && (t.rendered.is_some() || !t.raw_markdown.is_empty())
+            })
+            .map(|(idx, t)| (idx, t.last_active_seq, t.cached_memory_bytes()))
+            .collect();
+        // Most recently active first.
+        candidates.sort_by_key(|a| std::cmp::Reverse(a.1));
+        let mut kept_count = 0usize;
+        let mut kept_bytes = 0usize;
+        for (idx, _seq, bytes) in candidates {
+            if kept_count < AUTO_KEEP_RECENT_INACTIVE
+                && kept_bytes.saturating_add(bytes) <= AUTO_MAX_INACTIVE_BYTES
+            {
+                kept_count += 1;
+                kept_bytes = kept_bytes.saturating_add(bytes);
+            } else {
+                self.tabs[idx].evict_cached_render();
+            }
+        }
     }
 
     pub fn clear_all_tab_histories(&mut self) {
@@ -1172,7 +1588,7 @@ pub fn write_state(shared: &Arc<RwLock<SharedDocState>>) -> RwLockWriteGuard<'_,
 
 #[derive(Serialize)]
 pub struct LiveReloadPayload<'a> {
-    pub raw_markdown: &'a str,
+    pub raw_markdown: Option<&'a str>,
     pub html_body: &'a str,
     pub toc: &'a [markdown::TocEntry],
     pub frontmatter: &'a [markdown::FrontmatterEntry],
@@ -1261,7 +1677,6 @@ pub struct PreparedTabDoc {
     pub git_root: Option<PathBuf>,
     pub loaded: LoadedFile,
     pub rendered: RenderedDocument,
-    pub updated_cfg: Option<AppConfig>,
 }
 
 pub fn effective_dark(theme: ThemeMode, system_dark: bool) -> bool {
@@ -1321,10 +1736,77 @@ pub fn show_unc_blocked_dialog(webview: &wry::WebView, path: &Path) {
 }
 
 /// Validates a path received from an external source (single-instance pipe or UI IPC).
-/// Rejects UNC/device paths before canonicalization and rejects non-Markdown extensions.
+/// Rejects UNC/device paths and symlinks before canonicalization, and rejects non-Markdown extensions.
 pub fn validate_external_open_path(path: &Path) -> Option<PathBuf> {
-    let clean = util::canonical_local_path(path).ok()?;
+    let clean = util::canonical_local_regular_file(path).ok()?;
     if !protocol::is_markdown_path(&clean) {
+        return None;
+    }
+    Some(clean)
+}
+
+/// Resolves and validates a local regular document file without following symlinks or
+/// disallowed reparse points, showing an appropriate themed notice on failure.
+pub fn resolve_open_document_path(
+    webview: &wry::WebView,
+    path: &Path,
+    require_markdown: bool,
+) -> Option<PathBuf> {
+    let clean = match util::canonical_local_regular_file(path) {
+        Ok(p) => p,
+        Err(util::LocalFileError::UncBlocked(blocked)) => {
+            show_unc_blocked_dialog(webview, &blocked);
+            return None;
+        }
+        Err(util::LocalFileError::SymlinkBlocked(p)) => {
+            show_app_notice(
+                webview,
+                "warning",
+                "Symbolic Link Blocked",
+                "For security, opening symbolic links or disallowed reparse points is blocked.",
+                Some(p.display().to_string()),
+            );
+            return None;
+        }
+        Err(util::LocalFileError::NotFound(p)) => {
+            show_app_notice(
+                webview,
+                "error",
+                "Unable to Open File",
+                "File not found.",
+                Some(p.display().to_string()),
+            );
+            return None;
+        }
+        Err(util::LocalFileError::NotAFile(p)) => {
+            show_app_notice(
+                webview,
+                "error",
+                "Unable to Open File",
+                "Path is not a regular file.",
+                Some(p.display().to_string()),
+            );
+            return None;
+        }
+        Err(util::LocalFileError::Io(msg)) => {
+            show_app_notice(
+                webview,
+                "error",
+                "Unable to Open File",
+                msg,
+                Some(path.display().to_string()),
+            );
+            return None;
+        }
+    };
+    if require_markdown && !protocol::is_markdown_path(&clean) {
+        show_app_notice(
+            webview,
+            "warning",
+            "Unsupported File Type",
+            "Only Markdown files can be opened.",
+            Some(clean.display().to_string()),
+        );
         return None;
     }
     Some(clean)
@@ -1346,14 +1828,56 @@ pub fn apply_window_appearance(hwnd: isize, cfg: &AppConfig, system_dark: bool) 
     bg_rgb
 }
 
-pub fn save_window_geometry(
+/// Atomically writes session tabs, scroll positions, and window geometry in ONE synchronous
+/// `config::update_at` call on window close, after flushing any pending debounced saves.
+pub fn save_exit_state(
     config_path: &Path,
+    shared: &Arc<RwLock<SharedDocState>>,
     window: &tao::window::Window,
     last_logical_size: Option<(u32, u32)>,
     last_phys_pos: Option<(i32, i32)>,
 ) {
+    config::flush_pending_saves();
+    let (restore_session, remember_scroll, tab_paths, active_idx, active_file_scroll) = {
+        let st = read_state(shared);
+        let mut paths = Vec::new();
+        let mut active_index = 0usize;
+        for tab in &st.tabs {
+            if let Some(ref p) = tab.current_file {
+                let s = util::strip_verbatim_str(p);
+                if !s.trim().is_empty() && !protocol::is_unc_path_str(&s) {
+                    if tab.id == st.active_tab_id {
+                        active_index = paths.len();
+                    }
+                    paths.push(s);
+                }
+            }
+        }
+        let active_tab = st.active_tab();
+        let active_scroll = active_tab
+            .current_file
+            .as_ref()
+            .map(|p| (p.clone(), active_tab.scroll_y));
+        (
+            st.config.restore_session,
+            st.config.remember_scroll_position,
+            paths,
+            active_index,
+            active_scroll,
+        )
+    };
     let is_max = window.is_maximized();
     let _ = config::update_at(config_path, |cfg| {
+        if restore_session {
+            cfg.set_session(tab_paths, active_idx);
+        } else {
+            cfg.clear_session();
+        }
+        if remember_scroll {
+            if let Some((ref file, scroll_y)) = active_file_scroll {
+                cfg.set_scroll_position(file, scroll_y);
+            }
+        }
         cfg.window_maximized = is_max;
         if let Some((w, h)) = last_logical_size {
             cfg.window_width = Some(w);
@@ -1644,16 +2168,8 @@ pub fn continue_save_tab_to_disk(
         }
     };
 
-    let updated_cfg = config::update_at(config_path, |cfg| {
-        cfg.push_recent_file(&written_path);
-    })
-    .ok();
-
     let (is_active, still_dirty, tabs_summary, file_name, win_title) = {
         let mut st = write_state(shared);
-        if let Some(cfg) = updated_cfg {
-            st.config = cfg;
-        }
         st.mark_tab_saved(
             cont.tab_id,
             written_path.clone(),
@@ -1675,7 +2191,7 @@ pub fn continue_save_tab_to_disk(
         )
     };
 
-    save_session_state(config_path, shared);
+    save_session_state_with(config_path, shared, Some(&written_path), None);
     if is_active {
         sync_window_for_active_tab(shared, watcher, window);
     } else {
@@ -1867,13 +2383,7 @@ pub fn load_document_into_state(
     path: &Path,
     opts: LoadDocOptions,
 ) -> Option<String> {
-    let clean_path = match util::canonical_local_path(path) {
-        Ok(p) => p,
-        Err(blocked) => {
-            show_unc_blocked_dialog(webview, &blocked);
-            return None;
-        }
-    };
+    let clean_path = resolve_open_document_path(webview, path, true)?;
 
     let loaded = match storage::read_markdown_file_detailed(
         &clean_path,
@@ -1906,17 +2416,9 @@ pub fn load_document_into_state(
     let doc_dir = clean_path.parent().map(Path::to_path_buf);
     let git_root = protocol::find_git_root(&clean_path);
 
-    let updated_cfg = config::update_at(config_path, |cfg| {
-        cfg.push_recent_file(&clean_path);
-    })
-    .ok();
-
     let resolved_scroll = opts.scroll_y;
     let effective_scroll = {
         let mut st = write_state(shared);
-        if let Some(cfg) = updated_cfg {
-            st.config = cfg;
-        }
         let has_fragment = opts.fragment.as_deref().is_some_and(|f| !f.is_empty());
         let saved_scroll = if has_fragment {
             None
@@ -1940,13 +2442,13 @@ pub fn load_document_into_state(
                     .push(HistoryEntry::new(clean_path.clone(), opts.fragment.clone()));
             }
         }
-        st.doc_version += 1;
+        let version = st.bump_nav();
         st.bump_preview_epoch();
-        (st.doc_version, saved_scroll)
+        (version, saved_scroll)
     };
     let (version, saved_scroll) = effective_scroll;
 
-    save_session_state(config_path, shared);
+    save_session_state_with(config_path, shared, Some(&clean_path), None);
     sync_window_for_active_tab(shared, watcher, window);
 
     let mdapp = protocol::MDAPP_ORIGIN;
@@ -1961,8 +2463,21 @@ pub fn load_document_into_state(
 }
 
 pub fn save_session_state(config_path: &Path, shared: &Arc<RwLock<SharedDocState>>) {
+    save_session_state_with(config_path, shared, None, None);
+}
+
+/// Updates in-memory session/scroll/recent state immediately and schedules an off-thread
+/// debounced atomic `config.toml` write so tab switches and opens never stall the UI thread.
+pub fn save_session_state_with(
+    config_path: &Path,
+    shared: &Arc<RwLock<SharedDocState>>,
+    push_recent: Option<&Path>,
+    extra_scroll: Option<(&Path, i32)>,
+) {
+    let recent_owned = push_recent.map(Path::to_path_buf);
+    let extra_owned = extra_scroll.map(|(p, y)| (p.to_path_buf(), y));
     let (restore_session, remember_scroll, tab_paths, active_idx, active_file_scroll) = {
-        let st = read_state(shared);
+        let mut st = write_state(shared);
         let mut paths = Vec::new();
         let mut active_index = 0usize;
         for tab in &st.tabs {
@@ -1981,29 +2496,51 @@ pub fn save_session_state(config_path: &Path, shared: &Arc<RwLock<SharedDocState
             .current_file
             .as_ref()
             .map(|p| (p.clone(), active_tab.scroll_y));
+        let restore_session = st.config.restore_session;
+        let remember_scroll = st.config.remember_scroll_position;
+        if let Some(ref recent) = recent_owned {
+            st.config.push_recent_file(recent);
+        }
+        if restore_session {
+            st.config.set_session(paths.clone(), active_index);
+        } else {
+            st.config.clear_session();
+        }
+        if remember_scroll {
+            if let Some((ref file, scroll_y)) = extra_owned {
+                st.config.set_scroll_position(file, scroll_y);
+            }
+            if let Some((ref file, scroll_y)) = active_scroll {
+                st.config.set_scroll_position(file, scroll_y);
+            }
+        }
         (
-            st.config.restore_session,
-            st.config.remember_scroll_position,
+            restore_session,
+            remember_scroll,
             paths,
             active_index,
             active_scroll,
         )
     };
 
-    if let Ok(updated) = config::update_at(config_path, |cfg| {
+    config::schedule_update_at(config_path, move |cfg| {
+        if let Some(ref recent) = recent_owned {
+            cfg.push_recent_file(recent);
+        }
         if restore_session {
             cfg.set_session(tab_paths, active_idx);
         } else {
             cfg.clear_session();
         }
         if remember_scroll {
+            if let Some((ref file, scroll_y)) = extra_owned {
+                cfg.set_scroll_position(file, scroll_y);
+            }
             if let Some((ref file, scroll_y)) = active_file_scroll {
                 cfg.set_scroll_position(file, scroll_y);
             }
         }
-    }) {
-        write_state(shared).config = updated;
-    }
+    });
 }
 
 pub fn hydrate_active_tab_if_needed(shared: &Arc<RwLock<SharedDocState>>) -> bool {
@@ -2157,21 +2694,17 @@ pub fn open_path_in_new_or_existing_tab(
     path: &Path,
     fragment: Option<String>,
 ) {
-    let clean_path = match util::canonical_local_path(path) {
-        Ok(p) => p,
-        Err(blocked) => {
-            show_unc_blocked_dialog(webview, &blocked);
-            return;
-        }
+    let Some(clean_path) = resolve_open_document_path(webview, path, true) else {
+        return;
     };
     let existing = {
         let mut st = write_state(shared);
         if let Some(tab_id) = st.find_tab_by_path(&clean_path) {
             st.active_tab_id = tab_id;
-            st.doc_version += 1;
+            let version = st.bump_nav();
             st.bump_preview_epoch();
             let scroll = st.active_tab().scroll_y;
-            Some((st.doc_version, scroll))
+            Some((version, scroll))
         } else {
             None
         }
@@ -2224,29 +2757,12 @@ pub fn open_path_in_new_or_existing_tab(
 }
 
 pub fn prepare_tab_document(
-    config_path: &Path,
     webview: &wry::WebView,
     path: &Path,
     default_view_mode: ViewMode,
     enable_wikilinks: bool,
 ) -> Option<PreparedTabDoc> {
-    let clean_path = match util::canonical_local_path(path) {
-        Ok(p) => p,
-        Err(blocked) => {
-            show_unc_blocked_dialog(webview, &blocked);
-            return None;
-        }
-    };
-    if !clean_path.is_file() {
-        show_app_notice(
-            webview,
-            "error",
-            "Unable to Open File",
-            "File not found.",
-            Some(clean_path.display().to_string()),
-        );
-        return None;
-    }
+    let clean_path = resolve_open_document_path(webview, path, true)?;
 
     let loaded = match storage::read_markdown_file_detailed(
         &clean_path,
@@ -2274,10 +2790,6 @@ pub fn prepare_tab_document(
     );
     let doc_dir = clean_path.parent().map(Path::to_path_buf);
     let git_root = protocol::find_git_root(&clean_path);
-    let updated_cfg = config::update_at(config_path, |cfg| {
-        cfg.push_recent_file(&clean_path);
-    })
-    .ok();
 
     Some(PreparedTabDoc {
         clean_path,
@@ -2285,7 +2797,6 @@ pub fn prepare_tab_document(
         git_root,
         loaded,
         rendered,
-        updated_cfg,
     })
 }
 
@@ -2302,26 +2813,23 @@ pub fn open_path_in_new_tab(
         let st = read_state(shared);
         (st.config.view_mode, st.config.enable_wikilinks)
     };
-    let Some(doc) =
-        prepare_tab_document(config_path, webview, path, default_mode, enable_wikilinks)
-    else {
+    let Some(doc) = prepare_tab_document(webview, path, default_mode, enable_wikilinks) else {
         return;
     };
 
+    let clean_path_for_recent = doc.clean_path.clone();
     let (version, saved_scroll) = {
         let mut st = write_state(shared);
-        if let Some(cfg) = doc.updated_cfg {
-            st.config = cfg;
-        }
         if let Some(y) = opts.scroll_y {
             st.active_tab_mut().scroll_y = y;
         }
         let has_fragment = opts.fragment.as_deref().is_some_and(|f| !f.is_empty());
+        // `opts.scroll_y` is the departing tab's scroll position (saved above); look up the
+        // *new* tab's saved scroll position by its own path instead of copying the departing scroll.
         let saved_scroll = if has_fragment {
             None
         } else {
-            opts.scroll_y
-                .or_else(|| st.config.get_scroll_position(&doc.clean_path))
+            st.config.get_scroll_position(&doc.clean_path)
         };
         let id = st.add_empty_tab();
         let cfg_mode = st.config.view_mode;
@@ -2339,12 +2847,12 @@ pub fn open_path_in_new_tab(
         tab.pending_fragment = None;
         tab.history
             .push(HistoryEntry::new(clean_path, opts.fragment.clone()));
-        st.doc_version += 1;
+        let version = st.bump_nav();
         st.bump_preview_epoch();
-        (st.doc_version, saved_scroll)
+        (version, saved_scroll)
     };
 
-    save_session_state(config_path, shared);
+    save_session_state_with(config_path, shared, Some(&clean_path_for_recent), None);
     sync_window_for_active_tab(shared, watcher, window);
     let mdapp = protocol::MDAPP_ORIGIN;
     let url = match opts.fragment.filter(|f| !f.is_empty()) {
@@ -2362,6 +2870,23 @@ pub fn spawn_workspace_folder_scan(
     webview: &wry::WebView,
     dir_path: &Path,
 ) {
+    if protocol::is_unc_path_str(&dir_path.to_string_lossy()) || util::symlink_targets_unc(dir_path)
+    {
+        show_unc_blocked_dialog(webview, dir_path);
+        return;
+    }
+    if std::fs::symlink_metadata(dir_path)
+        .is_ok_and(|m| util::is_symlink_or_reparse_path(dir_path, &m))
+    {
+        show_app_notice(
+            webview,
+            "warning",
+            "Symbolic Link Blocked",
+            "For security, opening symbolic links or disallowed reparse points is blocked.",
+            Some(dir_path.display().to_string()),
+        );
+        return;
+    }
     let clean_dir = match util::canonical_local_path(dir_path) {
         Ok(p) => p,
         Err(blocked) => {
@@ -2409,12 +2934,15 @@ pub fn finish_open_workspace_folder(
         return;
     };
 
-    if let Ok(updated) = config::update_at(config_path, |cfg| {
+    {
+        let mut st = write_state(shared);
+        st.config.toc_open = true;
+        st.config.sidebar_tab = config::SidebarTab::Files;
+    }
+    config::schedule_update_at(config_path, |cfg| {
         cfg.toc_open = true;
         cfg.sidebar_tab = config::SidebarTab::Files;
-    }) {
-        write_state(shared).config = updated;
-    }
+    });
 
     open_path_in_new_or_existing_tab(
         shared,
@@ -2426,18 +2954,12 @@ pub fn finish_open_workspace_folder(
         None,
     );
 
-    let needs_folder_reload = {
+    {
         let mut st = write_state(shared);
         let tab = st.active_tab_mut();
         if tab.git_root.is_none() {
             tab.git_root = Some(clean_dir);
-            true
-        } else {
-            false
         }
-    };
-    if needs_folder_reload {
-        save_session_state(config_path, shared);
     }
 }
 
@@ -2448,47 +2970,141 @@ pub fn open_path_in_background_tab(
     path: &Path,
     fragment: Option<String>,
 ) {
-    let (default_mode, enable_wikilinks) = {
-        let st = read_state(shared);
-        (st.config.view_mode, st.config.enable_wikilinks)
-    };
-    let Some(doc) =
-        prepare_tab_document(config_path, webview, path, default_mode, enable_wikilinks)
-    else {
+    let Some(clean_path) = resolve_open_document_path(webview, path, true) else {
         return;
     };
+    match std::fs::metadata(&clean_path) {
+        Ok(meta) if meta.len() > markdown::MAX_MARKDOWN_FILE_BYTES => {
+            show_app_notice(
+                webview,
+                "error",
+                "File Too Large",
+                "This file exceeds the 25 MB limit and cannot be opened.",
+                Some(clean_path.display().to_string()),
+            );
+            return;
+        }
+        Err(e) => {
+            show_app_notice(
+                webview,
+                "error",
+                "Unable to Open File",
+                "Could not read file metadata.",
+                Some(format!("{}\n\n{e}", clean_path.display())),
+            );
+            return;
+        }
+        Ok(_) => {}
+    }
 
+    // Create background tab lazily (zero synchronous Comrak/Syntect/Ammonia render on the UI
+    // thread); full parsing/rendering hydrates when the user switches to this tab.
     let tabs_summary = {
         let mut st = write_state(shared);
-        if let Some(cfg) = doc.updated_cfg {
-            st.config = cfg;
-        }
         let id = st.next_tab_id;
         st.next_tab_id += 1;
-        let mut new_tab = TabState::empty(id);
         let cfg_mode = st.config.view_mode;
-        let clean_path = doc.clean_path.clone();
-        new_tab.apply_loaded_file(
-            clean_path.clone(),
-            doc.doc_dir,
-            doc.git_root,
-            doc.loaded,
-            doc.rendered,
-            cfg_mode,
-        );
+        let has_fragment = fragment.as_deref().is_some_and(|f| !f.is_empty());
+        let saved_scroll = if has_fragment {
+            0
+        } else {
+            st.config.get_scroll_position(&clean_path).unwrap_or(0)
+        };
+        let mut new_tab =
+            TabState::deferred_session(id, clean_path.clone(), saved_scroll, cfg_mode);
         new_tab.pending_fragment = fragment.clone().filter(|f| !f.is_empty());
+        new_tab.history = History::new();
         new_tab
             .history
-            .push(HistoryEntry::new(clean_path, fragment));
+            .push(HistoryEntry::new(clean_path.clone(), fragment));
         st.tabs.push(new_tab);
         st.tab_summaries()
     };
 
-    save_session_state(config_path, shared);
+    save_session_state_with(config_path, shared, Some(&clean_path), None);
     let json = template::safe_json_for_script_tag(&tabs_summary);
     let _ = webview.evaluate_script(&format!(
         "window.__caelmarkTabsUpdated && window.__caelmarkTabsUpdated({json});"
     ));
+}
+
+pub fn commit_disk_reload(
+    shared: &Arc<RwLock<SharedDocState>>,
+    window: &tao::window::Window,
+    webview: &wry::WebView,
+    path: &Path,
+    force_full: bool,
+    loaded: LoadedFile,
+    new_doc: RenderedDocument,
+) {
+    let (outcome, version, win_title) = {
+        let mut st = write_state(shared);
+        let still_matches = st
+            .active_tab()
+            .current_file
+            .as_ref()
+            .is_some_and(|cur| util::paths_equal(cur, path));
+        if !still_matches {
+            return;
+        }
+        let outcome = st.apply_disk_change_to_active(loaded, new_doc, force_full);
+        let win_title = format_window_title(st.active_tab(), st.config.title_bar_path);
+        (outcome, st.doc_version, win_title)
+    };
+
+    match outcome {
+        DiskChangeOutcome::Ignored => {}
+        DiskChangeOutcome::Conflict => {
+            let _ = webview.evaluate_script(
+                "window.__caelmarkExternalConflict && window.__caelmarkExternalConflict(true);",
+            );
+        }
+        DiskChangeOutcome::Reloaded { needs_full_reload } => {
+            window.set_title(&win_title);
+            if needs_full_reload {
+                let reloaded_param = if force_full { "&reloaded=1" } else { "" };
+                let mdapp = protocol::MDAPP_ORIGIN;
+                let _ = webview.load_url(&format!(
+                    "{mdapp}/doc?v={version}&preserve=1{reloaded_param}"
+                ));
+            } else {
+                // Omit `raw_markdown` in Read mode (matching lazy initial boot) to avoid
+                // serializing/evaluating multi-MB raw text through WebView JS unnecessarily.
+                let json = {
+                    let st = read_state(shared);
+                    let tab = st.active_tab();
+                    tab.rendered.as_ref().map(|doc| {
+                        let raw_opt =
+                            (tab.view_mode != ViewMode::Read).then_some(tab.raw_markdown.as_str());
+                        let payload = LiveReloadPayload {
+                            raw_markdown: raw_opt,
+                            html_body: &doc.html_body,
+                            toc: &doc.toc,
+                            frontmatter: &doc.frontmatter,
+                            has_math: doc.has_math,
+                            has_mermaid: doc.has_mermaid,
+                            remote_image_count: doc.remote_image_count,
+                            word_count: doc.word_count,
+                            reading_minutes: doc.reading_minutes,
+                            file_bytes: tab.raw_markdown.len(),
+                            render_time_us: doc.render_time_us,
+                            dirty: tab.dirty,
+                            external_conflict: tab.external_conflict,
+                            line_ending: tab.line_ending,
+                            has_bom: tab.has_bom,
+                            force_update_editor: tab.view_mode != ViewMode::Read,
+                        };
+                        template::safe_json_for_script_tag(&payload)
+                    })
+                };
+                if let Some(json) = json {
+                    let _ = webview.evaluate_script(&format!(
+                        "window.__caelmarkLiveReload && window.__caelmarkLiveReload({json});"
+                    ));
+                }
+            }
+        }
+    }
 }
 
 pub fn reload_current_file(
@@ -2514,13 +3130,34 @@ pub fn reload_current_file(
             return;
         }
     };
+
+    // Cheap early-out BEFORE expensive Comrak + Syntect + Ammonia rendering: verify target still
+    // matches the active tab, skip unchanged self-saves, and flag dirty conflicts immediately.
     let (in_editor, enable_wikilinks) = {
-        let st = read_state(shared);
-        (
-            st.active_tab().view_mode != ViewMode::Read,
-            st.config.enable_wikilinks,
-        )
+        let mut st = write_state(shared);
+        let enable_wikilinks = st.config.enable_wikilinks;
+        let tab = st.active_tab_mut();
+        let matches_active = tab
+            .current_file
+            .as_ref()
+            .is_some_and(|cur| util::paths_equal(cur, path));
+        if !matches_active {
+            return;
+        }
+        if !force_full && tab.last_disk_fingerprint == Some(loaded.fingerprint) {
+            return;
+        }
+        if !force_full && tab.dirty {
+            tab.external_conflict = true;
+            drop(st);
+            let _ = webview.evaluate_script(
+                "window.__caelmarkExternalConflict && window.__caelmarkExternalConflict(true);",
+            );
+            return;
+        }
+        (tab.view_mode != ViewMode::Read, enable_wikilinks)
     };
+
     let new_doc = markdown::render_markdown_with_options(
         &loaded.text,
         RenderOptions {
@@ -2529,58 +3166,7 @@ pub fn reload_current_file(
         },
     );
 
-    let (outcome, version, win_title) = {
-        let mut st = write_state(shared);
-        let outcome = st.apply_disk_change_to_active(loaded, new_doc, force_full);
-        let win_title = format_window_title(st.active_tab(), st.config.title_bar_path);
-        (outcome, st.doc_version, win_title)
-    };
-
-    match outcome {
-        DiskChangeOutcome::Ignored => {}
-        DiskChangeOutcome::Conflict => {
-            let _ = webview.evaluate_script(
-                "window.__caelmarkExternalConflict && window.__caelmarkExternalConflict(true);",
-            );
-        }
-        DiskChangeOutcome::Reloaded { needs_full_reload } => {
-            window.set_title(&win_title);
-            if needs_full_reload {
-                let reloaded_param = if force_full { "&reloaded=1" } else { "" };
-                let mdapp = protocol::MDAPP_ORIGIN;
-                let _ = webview.load_url(&format!(
-                    "{mdapp}/doc?v={version}&preserve=1{reloaded_param}"
-                ));
-            } else {
-                let st = read_state(shared);
-                let tab = st.active_tab();
-                if let Some(ref doc) = tab.rendered {
-                    let payload = LiveReloadPayload {
-                        raw_markdown: &tab.raw_markdown,
-                        html_body: &doc.html_body,
-                        toc: &doc.toc,
-                        frontmatter: &doc.frontmatter,
-                        has_math: doc.has_math,
-                        has_mermaid: doc.has_mermaid,
-                        remote_image_count: doc.remote_image_count,
-                        word_count: doc.word_count,
-                        reading_minutes: doc.reading_minutes,
-                        file_bytes: tab.raw_markdown.len(),
-                        render_time_us: doc.render_time_us,
-                        dirty: tab.dirty,
-                        external_conflict: tab.external_conflict,
-                        line_ending: tab.line_ending,
-                        has_bom: tab.has_bom,
-                        force_update_editor: true,
-                    };
-                    let json = template::safe_json_for_script_tag(&payload);
-                    let _ = webview.evaluate_script(&format!(
-                        "window.__caelmarkLiveReload && window.__caelmarkLiveReload({json});"
-                    ));
-                }
-            }
-        }
-    }
+    commit_disk_reload(shared, window, webview, path, force_full, loaded, new_doc);
 }
 
 #[cfg(test)]
@@ -2619,6 +3205,7 @@ mod tests {
             next_tab_id: 2,
             next_untitled_num: 1,
             doc_version: 1,
+            nav_version: 1,
             preview_epoch: Arc::new(AtomicU64::new(0)),
             latest_preview_seq: Arc::new(AtomicU64::new(0)),
         };
@@ -2648,6 +3235,7 @@ mod tests {
             next_tab_id: 4,
             next_untitled_num: 1,
             doc_version: 1,
+            nav_version: 1,
             preview_epoch: Arc::new(AtomicU64::new(0)),
             latest_preview_seq: Arc::new(AtomicU64::new(0)),
         };
@@ -2670,6 +3258,7 @@ mod tests {
             next_tab_id: 2,
             next_untitled_num: 1,
             doc_version: 1,
+            nav_version: 1,
             preview_epoch: Arc::new(AtomicU64::new(0)),
             latest_preview_seq: Arc::new(AtomicU64::new(0)),
         };
@@ -2736,6 +3325,7 @@ mod tests {
             next_tab_id: 2,
             next_untitled_num: 1,
             doc_version: 1,
+            nav_version: 1,
             preview_epoch: Arc::new(AtomicU64::new(0)),
             latest_preview_seq: Arc::new(AtomicU64::new(0)),
         };
@@ -2787,7 +3377,8 @@ mod tests {
         assert!(st.active_tab().external_conflict);
         assert_eq!(st.active_tab().raw_markdown, "# My Local Edit\n");
 
-        // Force manual reload replaces buffer and clears conflict + dirty.
+        // Force manual reload replaces buffer, clears conflict + dirty, and bumps nav_version.
+        let nav_before_in_place = st.nav_version;
         let outcome_force = st.apply_disk_change_to_active(
             ext_file.clone(),
             markdown::render_markdown_with_sourcepos(&ext_file.text, true),
@@ -2799,9 +3390,36 @@ mod tests {
                 needs_full_reload: true
             }
         ));
+        assert!(st.nav_version > nav_before_in_place);
         assert!(!st.active_tab().dirty);
         assert!(!st.active_tab().external_conflict);
         assert_eq!(st.active_tab().raw_markdown, "# External Change\r\n");
+
+        // In-place clean reload in Read mode must bump doc_version without bumping nav_version
+        // so open modals (e.g. CloseWindow or ConfirmExternalLink) remain clickable.
+        st.active_tab_mut().view_mode = ViewMode::Read;
+        let doc_before = st.doc_version;
+        let nav_before = st.nav_version;
+        let ext2 = LoadedFile {
+            text: "# External Change 2\r\n".to_string(),
+            line_ending: LineEnding::CrLf,
+            has_bom: false,
+            had_invalid_utf8: false,
+            fingerprint: storage::compute_fingerprint(b"# External Change 2\r\n"),
+        };
+        let outcome_inplace = st.apply_disk_change_to_active(
+            ext2.clone(),
+            markdown::render_markdown(&ext2.text),
+            false,
+        );
+        assert_eq!(
+            outcome_inplace,
+            DiskChangeOutcome::Reloaded {
+                needs_full_reload: false
+            }
+        );
+        assert!(st.doc_version > doc_before);
+        assert_eq!(st.nav_version, nav_before);
     }
 
     #[test]
@@ -2815,6 +3433,7 @@ mod tests {
             next_tab_id: 2,
             next_untitled_num: 1,
             doc_version: 1,
+            nav_version: 1,
             preview_epoch: Arc::new(AtomicU64::new(0)),
             latest_preview_seq: Arc::new(AtomicU64::new(0)),
         };
@@ -2851,6 +3470,7 @@ mod tests {
             next_tab_id: 2,
             next_untitled_num: 1,
             doc_version: 1,
+            nav_version: 1,
             preview_epoch: Arc::new(AtomicU64::new(0)),
             latest_preview_seq: Arc::new(AtomicU64::new(0)),
         };
@@ -2885,6 +3505,7 @@ mod tests {
             next_tab_id: 2,
             next_untitled_num: 1,
             doc_version: 1,
+            nav_version: 1,
             preview_epoch: Arc::new(AtomicU64::new(0)),
             latest_preview_seq: Arc::new(AtomicU64::new(0)),
         };
@@ -2931,6 +3552,7 @@ mod tests {
             next_tab_id: 2,
             next_untitled_num: 1,
             doc_version: 1,
+            nav_version: 1,
             preview_epoch: Arc::new(AtomicU64::new(0)),
             latest_preview_seq: Arc::new(AtomicU64::new(0)),
         }));
@@ -2957,14 +3579,19 @@ mod tests {
         );
         assert_eq!(format_window_title(&tab, TitleBarPath::Hidden), "CaelMark");
 
-        tab.current_file = Some(PathBuf::from(r"C:\docs\guide.md"));
+        let sample_path = if cfg!(windows) {
+            r"C:\docs\guide.md"
+        } else {
+            "/docs/guide.md"
+        };
+        tab.current_file = Some(PathBuf::from(sample_path));
         assert_eq!(
             format_window_title(&tab, TitleBarPath::Filename),
             "CaelMark - guide.md"
         );
         assert_eq!(
             format_window_title(&tab, TitleBarPath::FullPath),
-            r"CaelMark - C:\docs\guide.md"
+            format!("CaelMark - {sample_path}")
         );
         assert_eq!(format_window_title(&tab, TitleBarPath::Hidden), "CaelMark");
 
@@ -2975,7 +3602,7 @@ mod tests {
         );
         assert_eq!(
             format_window_title(&tab, TitleBarPath::FullPath),
-            r"CaelMark - ● C:\docs\guide.md"
+            format!("CaelMark - ● {sample_path}")
         );
         assert_eq!(
             format_window_title(&tab, TitleBarPath::Hidden),
@@ -3035,6 +3662,7 @@ mod tests {
             next_tab_id: 2,
             next_untitled_num: 1,
             doc_version: 1,
+            nav_version: 1,
             preview_epoch: Arc::new(AtomicU64::new(0)),
             latest_preview_seq: Arc::new(AtomicU64::new(0)),
         }));
@@ -3049,5 +3677,150 @@ mod tests {
                 .map(|e| e.path.clone()),
             Some(PathBuf::from(r"C:\docs\b.md"))
         );
+    }
+
+    #[test]
+    fn test_evict_inactive_tab_renders_policies_protect_active_dirty_untitled() {
+        let make_file_tab = |id: u64, seq: u64, dirty: bool| {
+            let mut t = TabState::empty(id);
+            t.current_file = Some(PathBuf::from(format!(r"C:\docs\f{id}.md")));
+            t.raw_markdown = format!("# File {id}");
+            t.rendered = Some(markdown::render_markdown(&t.raw_markdown));
+            t.last_active_seq = seq;
+            t.dirty = dirty;
+            t
+        };
+
+        // 7 clean file-backed tabs + 1 dirty tab + 1 untitled tab; active is tab 1.
+        let mut untitled = TabState::empty(9);
+        untitled.is_untitled = true;
+        untitled.untitled_label = Some("Untitled-1.md".to_string());
+        untitled.raw_markdown = "# Draft".to_string();
+        untitled.rendered = Some(markdown::render_markdown("# Draft"));
+        untitled.last_active_seq = 1;
+
+        let mut st = SharedDocState {
+            config: AppConfig {
+                inactive_tab_eviction: InactiveTabEviction::Off,
+                ..AppConfig::default()
+            },
+            system_dark: false,
+            is_associated: false,
+            tabs: vec![
+                make_file_tab(1, 100, false), // active
+                make_file_tab(2, 10, false),  // oldest inactive clean
+                make_file_tab(3, 20, false),  // second oldest inactive clean
+                make_file_tab(4, 30, false),
+                make_file_tab(5, 40, false),
+                make_file_tab(6, 50, false),
+                make_file_tab(7, 60, false),
+                make_file_tab(8, 5, true), // oldest but DIRTY -> protected
+                untitled,                  // untitled -> protected
+            ],
+            active_tab_id: 1,
+            next_tab_id: 10,
+            next_untitled_num: 2,
+            doc_version: 100,
+            nav_version: 100,
+            preview_epoch: Arc::new(AtomicU64::new(0)),
+            latest_preview_seq: Arc::new(AtomicU64::new(0)),
+        };
+
+        // Off: nothing evicted.
+        st.evict_inactive_tab_renders();
+        assert!(st.tabs.iter().all(|t| t.rendered.is_some()));
+
+        // Auto: keeps 4 most-recent inactive clean tabs (4,5,6,7) + active (1) + dirty (8) + untitled (9);
+        // evicts the 2 oldest inactive clean tabs (2, 3).
+        st.config.inactive_tab_eviction = InactiveTabEviction::Auto;
+        st.evict_inactive_tab_renders();
+        for id in [1u64, 4, 5, 6, 7, 8, 9] {
+            let tab = st.tabs.iter().find(|t| t.id == id).unwrap();
+            assert!(
+                tab.rendered.is_some(),
+                "tab {id} should remain hydrated under Auto"
+            );
+        }
+        for id in [2u64, 3] {
+            let tab = st.tabs.iter().find(|t| t.id == id).unwrap();
+            assert!(
+                tab.rendered.is_none(),
+                "tab {id} should be evicted under Auto"
+            );
+            assert!(tab.raw_markdown.is_empty());
+        }
+
+        // Aggressive: evicts all remaining inactive clean tabs (4,5,6,7) while still keeping active, dirty, untitled.
+        st.config.inactive_tab_eviction = InactiveTabEviction::Aggressive;
+        st.evict_inactive_tab_renders();
+        for id in [1u64, 8, 9] {
+            let tab = st.tabs.iter().find(|t| t.id == id).unwrap();
+            assert!(tab.rendered.is_some(), "tab {id} must never be evicted");
+        }
+        for id in [2u64, 3, 4, 5, 6, 7] {
+            let tab = st.tabs.iter().find(|t| t.id == id).unwrap();
+            assert!(
+                tab.rendered.is_none(),
+                "tab {id} should be evicted under Aggressive"
+            );
+        }
+    }
+
+    #[test]
+    fn test_apply_disk_change_forces_full_reload_when_remote_images_once_active() {
+        let mut st = SharedDocState {
+            config: AppConfig {
+                block_remote_images: true,
+                ..AppConfig::default()
+            },
+            system_dark: false,
+            is_associated: false,
+            tabs: vec![TabState::empty(1)],
+            active_tab_id: 1,
+            next_tab_id: 2,
+            next_untitled_num: 1,
+            doc_version: 1,
+            nav_version: 1,
+            preview_epoch: Arc::new(AtomicU64::new(0)),
+            latest_preview_seq: Arc::new(AtomicU64::new(0)),
+        };
+        let initial = LoadedFile {
+            text: "# Initial".to_string(),
+            line_ending: LineEnding::Lf,
+            has_bom: false,
+            had_invalid_utf8: false,
+            fingerprint: storage::compute_fingerprint(b"# Initial"),
+        };
+        st.active_tab_mut().apply_loaded_file(
+            PathBuf::from(r"C:\docs\remote.md"),
+            Some(PathBuf::from(r"C:\docs")),
+            None,
+            initial,
+            markdown::render_markdown("# Initial"),
+            ViewMode::Read,
+        );
+        st.active_tab_mut().allow_remote_images_once = true;
+
+        let updated = LoadedFile {
+            text: "# Updated\n![img](https://tracker.example/a.png)".to_string(),
+            line_ending: LineEnding::Lf,
+            has_bom: false,
+            had_invalid_utf8: false,
+            fingerprint: storage::compute_fingerprint(
+                b"# Updated\n![img](https://tracker.example/a.png)",
+            ),
+        };
+        let outcome = st.apply_disk_change_to_active(
+            updated.clone(),
+            markdown::render_markdown(&updated.text),
+            false,
+        );
+        assert_eq!(
+            outcome,
+            DiskChangeOutcome::Reloaded {
+                needs_full_reload: true
+            }
+        );
+        assert!(!st.active_tab().allow_remote_images_once);
     }
 }

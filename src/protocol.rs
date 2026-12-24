@@ -39,6 +39,8 @@ pub struct History {
     index: Option<usize>,
 }
 
+const MAX_HISTORY_ENTRIES: usize = 256;
+
 impl History {
     pub fn new() -> Self {
         Self::default()
@@ -54,6 +56,10 @@ impl History {
             self.entries.truncate(idx + 1);
         }
         self.entries.push(entry);
+        if self.entries.len() > MAX_HISTORY_ENTRIES {
+            let overflow = self.entries.len() - MAX_HISTORY_ENTRIES;
+            self.entries.drain(0..overflow);
+        }
         self.index = Some(self.entries.len() - 1);
     }
 
@@ -139,8 +145,8 @@ pub enum LinkAction {
 
 pub const SAFE_OPEN_EXTENSIONS: &[&str] = &[
     "txt", "log", "pdf", "png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "avif", "tiff", "csv",
-    "tsv", "json", "yaml", "yml", "toml", "xml", "ini", "cfg", "conf", "rst", "adoc", "tex", "mp3",
-    "wav", "ogg", "mp4", "webm",
+    "tsv", "json", "yaml", "yml", "toml", "ini", "cfg", "conf", "rst", "adoc", "tex", "mp3", "wav",
+    "ogg", "mp4", "webm",
 ];
 
 pub const DANGEROUS_EXTENSIONS: &[&str] = &[
@@ -179,8 +185,11 @@ pub const DANGEROUS_EXTENSIONS: &[&str] = &[
     "website",
     "scf",
     "library-ms",
+    "search-ms",
     "searchconnector-ms",
     "settingcontent-ms",
+    "rdp",
+    "vsto",
     "reg",
     "inf",
     "jar",
@@ -195,11 +204,25 @@ pub const DANGEROUS_EXTENSIONS: &[&str] = &[
     "vhd",
     "vhdx",
     "docm",
+    "docb",
     "xlsm",
     "pptm",
     "dotm",
     "xltm",
     "potm",
+    "vsdm",
+    "vstm",
+    "vssm",
+    "ppsm",
+    "sldm",
+    "mdb",
+    "mde",
+    "accdb",
+    "accde",
+    "ade",
+    "adp",
+    "one",
+    "onepkg",
     "appref-ms",
     "application",
     "gadget",
@@ -210,9 +233,17 @@ pub const DANGEROUS_EXTENSIONS: &[&str] = &[
     "pl",
     "php",
     "svg",
+    "svgz",
     "html",
     "htm",
     "xhtml",
+    "xml",
+    "xsl",
+    "xslt",
+    "doc",
+    "xls",
+    "ppt",
+    "rtf",
     "mht",
     "mhtml",
     "desktop",
@@ -301,14 +332,28 @@ pub fn is_safe_open_extension(path: &Path) -> bool {
 }
 
 pub fn find_git_root(start: &Path) -> Option<PathBuf> {
-    let start_dir = if start.is_file() {
+    if is_unc_path_str(&start.to_string_lossy()) || crate::util::symlink_targets_unc(start) {
+        return None;
+    }
+    let start_dir = if std::fs::symlink_metadata(start).is_ok_and(|m| m.file_type().is_file()) {
         start.parent()?
     } else {
         start
     };
+    let home = dirs::home_dir().map(|h| crate::util::strip_verbatim(&h));
     let mut cur = Some(start_dir);
     while let Some(dir) = cur {
-        if dir.join(".git").exists() {
+        // Never treat a dotfiles `$HOME/.git` repository as a document workspace root,
+        // which would otherwise widen `mdfile://` and workspace search across all of `$HOME`.
+        if let Some(ref h) = home {
+            if crate::util::paths_equal(&crate::util::strip_verbatim(dir), h) {
+                break;
+            }
+        }
+        let git_entry = dir.join(".git");
+        if std::fs::symlink_metadata(&git_entry)
+            .is_ok_and(|m| !crate::util::is_symlink_or_reparse_path(&git_entry, &m))
+        {
             return Some(dir.to_path_buf());
         }
         cur = dir.parent();
@@ -425,6 +470,9 @@ fn ascend_without_root(start: &Path, max_levels: usize) -> PathBuf {
         if let Some(p) = base.parent() {
             if !p.as_os_str().is_empty() && p.parent().is_some() {
                 if let Some(ref home) = home_stop {
+                    if crate::util::paths_equal(&crate::util::strip_verbatim(p), home) {
+                        break;
+                    }
                     if let Some(home_parent) = home.parent() {
                         if crate::util::paths_equal(
                             &crate::util::strip_verbatim(p),
@@ -445,20 +493,18 @@ fn ascend_without_root(start: &Path, max_levels: usize) -> PathBuf {
     base
 }
 
-pub fn resolve_mdfile_request(
-    uri_path: &str,
-    doc_dir: &Path,
-    git_root: Option<&Path>,
-) -> Result<MediaResponse, ProtocolError> {
-    resolve_mdfile_request_with_limit(uri_path, doc_dir, git_root, MAX_MDFILE_BYTES)
+pub struct ResolvedMediaMeta {
+    pub path: PathBuf,
+    pub mime: &'static str,
+    pub etag: String,
+    pub len: u64,
 }
 
-pub fn resolve_mdfile_request_with_limit(
+fn resolve_mdfile_meta_inner(
     uri_path: &str,
     doc_dir: &Path,
     git_root: Option<&Path>,
-    max_bytes: u64,
-) -> Result<MediaResponse, ProtocolError> {
+) -> Result<ResolvedMediaMeta, ProtocolError> {
     let path_only = uri_path.split(['?', '#']).next().unwrap_or(uri_path);
 
     let (base, encoded_tail): (Cow<'_, Path>, &str) =
@@ -524,15 +570,18 @@ pub fn resolve_mdfile_request_with_limit(
 
     // Reject symlinks/reparse points BEFORE canonicalize() so an untrusted repo cannot
     // trigger outbound SMB/NTLM handshakes or alias non-image files (e.g. `logo.png -> ../.env`).
-    match std::fs::symlink_metadata(&candidate) {
+    let pre_meta = match std::fs::symlink_metadata(&candidate) {
         Ok(meta) => {
-            if crate::util::is_symlink_or_reparse(&meta) || !meta.file_type().is_file() {
+            if crate::util::is_symlink_or_reparse_path(&candidate, &meta)
+                || !meta.file_type().is_file()
+            {
                 return Err(ProtocolError::Forbidden);
             }
+            meta
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(ProtocolError::NotFound),
         Err(e) => return Err(ProtocolError::Io(e.to_string())),
-    }
+    };
 
     let canonical = match std::fs::canonicalize(&candidate) {
         Ok(p) => p,
@@ -562,17 +611,112 @@ pub fn resolve_mdfile_request_with_limit(
         return Err(ProtocolError::Forbidden);
     }
 
-    let file = std::fs::File::open(&canonical).map_err(|e| {
+    let mtime_nanos = pre_meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let len = pre_meta.len();
+    // Hash canonical path into the ETag so distinct documents with identically sized/dated
+    // assets (e.g., same-second `git checkout` or template icons) never collide across tabs.
+    let mut path_hash: u64 = 0xcbf29ce484222325;
+    for &b in canonical.as_os_str().as_encoded_bytes() {
+        path_hash ^= u64::from(b);
+        path_hash = path_hash.wrapping_mul(0x100000001b3);
+    }
+    let etag = format!("\"{path_hash:016x}-{len:x}-{mtime_nanos:x}\"");
+
+    Ok(ResolvedMediaMeta {
+        path: canonical,
+        mime,
+        etag,
+        len,
+    })
+}
+
+pub fn resolve_mdfile_meta(
+    uri_path: &str,
+    doc_dir: &Path,
+    git_root: Option<&Path>,
+) -> Result<ResolvedMediaMeta, ProtocolError> {
+    resolve_mdfile_meta_inner(uri_path, doc_dir, git_root)
+}
+
+pub fn read_resolved_mdfile(
+    meta: &ResolvedMediaMeta,
+    max_bytes: u64,
+) -> Result<MediaResponse, ProtocolError> {
+    if meta.len > max_bytes {
+        return Err(ProtocolError::PayloadTooLarge);
+    }
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // O_NOFOLLOW closes local symlink-swap TOCTOU between resolve and open.
+        // Constants match each OS/architecture kernel ABI (e.g. Linux ARM64 uses 0o100000,
+        // while x86_64 uses 0o400000 and macOS/BSD use 0x0100).
+        #[cfg(all(
+            target_os = "linux",
+            any(
+                target_arch = "aarch64",
+                target_arch = "arm",
+                target_arch = "powerpc",
+                target_arch = "powerpc64"
+            )
+        ))]
+        const O_NOFOLLOW: i32 = 0o100000;
+        #[cfg(all(
+            target_os = "linux",
+            any(
+                target_arch = "mips",
+                target_arch = "mips64",
+                target_arch = "sparc",
+                target_arch = "sparc64"
+            )
+        ))]
+        const O_NOFOLLOW: i32 = 0x20000;
+        #[cfg(all(
+            target_os = "linux",
+            not(any(
+                target_arch = "aarch64",
+                target_arch = "arm",
+                target_arch = "powerpc",
+                target_arch = "powerpc64",
+                target_arch = "mips",
+                target_arch = "mips64",
+                target_arch = "sparc",
+                target_arch = "sparc64"
+            ))
+        ))]
+        const O_NOFOLLOW: i32 = 0o400000;
+        #[cfg(any(
+            target_os = "macos",
+            target_os = "freebsd",
+            target_os = "openbsd",
+            target_os = "netbsd",
+            target_os = "dragonfly"
+        ))]
+        const O_NOFOLLOW: i32 = 0x0100;
+        opts.custom_flags(O_NOFOLLOW);
+    }
+    let file = opts.open(&meta.path).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             ProtocolError::NotFound
         } else {
             ProtocolError::Io(e.to_string())
         }
     })?;
-    if let Ok(meta) = file.metadata() {
-        if meta.len() > max_bytes {
-            return Err(ProtocolError::PayloadTooLarge);
-        }
+    let file_meta = file
+        .metadata()
+        .map_err(|e| ProtocolError::Io(e.to_string()))?;
+    if !file_meta.file_type().is_file() {
+        return Err(ProtocolError::Forbidden);
+    }
+    if file_meta.len() > max_bytes {
+        return Err(ProtocolError::PayloadTooLarge);
     }
 
     let mut bytes = Vec::new();
@@ -583,7 +727,28 @@ pub fn resolve_mdfile_request_with_limit(
         return Err(ProtocolError::PayloadTooLarge);
     }
 
-    Ok(MediaResponse { bytes, mime })
+    Ok(MediaResponse {
+        bytes,
+        mime: meta.mime,
+    })
+}
+
+pub fn resolve_mdfile_request(
+    uri_path: &str,
+    doc_dir: &Path,
+    git_root: Option<&Path>,
+) -> Result<MediaResponse, ProtocolError> {
+    resolve_mdfile_request_with_limit(uri_path, doc_dir, git_root, MAX_MDFILE_BYTES)
+}
+
+pub fn resolve_mdfile_request_with_limit(
+    uri_path: &str,
+    doc_dir: &Path,
+    git_root: Option<&Path>,
+    max_bytes: u64,
+) -> Result<MediaResponse, ProtocolError> {
+    let meta = resolve_mdfile_meta_inner(uri_path, doc_dir, git_root)?;
+    read_resolved_mdfile(&meta, max_bytes)
 }
 
 pub fn classify_link(href: &str, doc_dir: Option<&Path>, git_root: Option<&Path>) -> LinkAction {
@@ -608,6 +773,9 @@ pub fn classify_link_with_policy(
     let lower = trimmed.to_ascii_lowercase();
     if lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("mailto:")
     {
+        if crate::util::contains_bidi_control(trimmed) {
+            return LinkAction::Blocked(crate::util::strip_bidi_controls(trimmed));
+        }
         return LinkAction::External(trimmed.to_string());
     }
     if lower.starts_with("javascript:")
@@ -631,16 +799,17 @@ pub fn classify_link_with_policy(
         return LinkAction::Blocked(trimmed.to_string());
     }
 
-    // Reject arbitrary scheme prefixes other than Windows drive letters.
+    // Reject arbitrary scheme prefixes and NTFS Alternate Data Streams (`file.exe:stream.txt`),
+    // allowing only a single Windows drive-letter colon at index 1.
     if let Some(colon_idx) = decoded.find(':') {
         let is_drive = colon_idx == 1 && decoded.as_bytes()[0].is_ascii_alphabetic();
-        if !is_drive {
+        if !is_drive || decoded[2..].contains(':') {
             return LinkAction::Blocked(trimmed.to_string());
         }
     }
 
     let resolved = if has_windows_drive_prefix(decoded) {
-        PathBuf::from(decoded)
+        crate::util::lexical_normalize_path(&PathBuf::from(decoded))
     } else if let Some(stripped) = decoded.strip_prefix('/') {
         let Some(base) = git_root.or(doc_dir) else {
             return LinkAction::Blocked(trimmed.to_string());
@@ -661,14 +830,14 @@ pub fn classify_link_with_policy(
     // to a symlink pointing at a UNC/device share never triggers SMB/NTLM traffic.
     let target = match std::fs::symlink_metadata(&resolved) {
         Ok(meta) => {
-            if crate::util::is_symlink_or_reparse(&meta) {
+            if crate::util::is_symlink_or_reparse_path(&resolved, &meta) {
                 match std::fs::read_link(&resolved) {
                     Ok(link_target) if !is_unc_path_str(&link_target.to_string_lossy()) => {}
                     _ => return LinkAction::Blocked(trimmed.to_string()),
                 }
             }
             match std::fs::canonicalize(&resolved) {
-                Ok(c) => c,
+                Ok(c) => crate::util::strip_verbatim(&c),
                 Err(_) => return LinkAction::Blocked(trimmed.to_string()),
             }
         }
@@ -718,7 +887,7 @@ pub struct LinkPreview {
 }
 
 pub fn format_link_preview(action: &LinkAction) -> LinkPreview {
-    match action {
+    let mut preview = match action {
         LinkAction::Anchor(id) => LinkPreview {
             kind: "anchor",
             label: format!("#{id}"),
@@ -765,7 +934,9 @@ pub fn format_link_preview(action: &LinkAction) -> LinkPreview {
             kind: "blocked",
             label: format!("Blocked: {raw}"),
         },
-    }
+    };
+    preview.label = crate::util::strip_bidi_controls(&preview.label);
+    preview
 }
 
 #[cfg(test)]
@@ -1404,5 +1575,105 @@ mod tests {
             );
             assert_eq!(ascend_without_root(Path::new("/"), 2), PathBuf::from("/"));
         }
+    }
+
+    #[test]
+    fn test_xml_legacy_office_blocked_home_confinement_bidi_and_etag() {
+        for ext in ["xml", "xsl", "xslt", "doc", "xls", "ppt", "rtf"] {
+            assert!(is_dangerous_extension(ext), "expected dangerous: {ext}");
+            assert!(!is_safe_open_extension(Path::new(&format!("file.{ext}"))));
+            assert!(sanitize_allowed_extensions(&[ext.to_string()]).is_empty());
+        }
+
+        if let Some(home) = dirs::home_dir() {
+            let downloads = home.join("Downloads");
+            let confined = ascend_without_root(&downloads, 2);
+            assert!(
+                !crate::util::paths_equal(
+                    &crate::util::strip_verbatim(&confined),
+                    &crate::util::strip_verbatim(&home)
+                ),
+                "ascend_without_root must not widen Downloads into home_dir"
+            );
+        }
+
+        let bidi_url = "https://evil.example/\u{202E}gpj.trusted.com";
+        let action = classify_link(bidi_url, None, None);
+        assert!(matches!(action, LinkAction::Blocked(_)));
+        let preview = format_link_preview(&action);
+        assert!(!crate::util::contains_bidi_control(&preview.label));
+
+        let dir = TempDir::new().unwrap();
+        let sub_a = dir.path().join("a");
+        let sub_b = dir.path().join("b");
+        std::fs::create_dir_all(&sub_a).unwrap();
+        std::fs::create_dir_all(&sub_b).unwrap();
+        let img_a = sub_a.join("dot.png");
+        let img_b = sub_b.join("dot.png");
+        std::fs::write(&img_a, b"\x89PNG\r\n\x1a\n").unwrap();
+        std::fs::write(&img_b, b"\x89PNG\r\n\x1a\n").unwrap();
+        let meta_a = resolve_mdfile_meta("/rel/dot.png", &sub_a, None).unwrap();
+        let meta_b = resolve_mdfile_meta("/rel/dot.png", &sub_b, None).unwrap();
+        assert_eq!(meta_a.mime, "image/png");
+        assert!(meta_a.etag.starts_with('"') && meta_a.etag.ends_with('"'));
+        assert_ne!(
+            meta_a.etag, meta_b.etag,
+            "identical assets in different document folders must produce distinct ETags"
+        );
+    }
+
+    #[test]
+    fn test_ntfs_ads_expanded_dangerous_extensions_and_history_cap() {
+        for ext in [
+            "search-ms",
+            "rdp",
+            "vsto",
+            "svgz",
+            "one",
+            "onepkg",
+            "mdb",
+            "mde",
+            "accdb",
+            "accde",
+            "ade",
+            "adp",
+            "vsdm",
+            "vstm",
+            "vssm",
+            "ppsm",
+            "sldm",
+            "docb",
+        ] {
+            assert!(is_dangerous_extension(ext), "expected dangerous: {ext}");
+            assert!(!is_safe_open_extension(Path::new(&format!("doc.{ext}"))));
+            assert!(sanitize_allowed_extensions(&[ext.to_string()]).is_empty());
+        }
+
+        // NTFS Alternate Data Stream second colon must be blocked before filesystem touch.
+        let dir = TempDir::new().unwrap();
+        assert!(matches!(
+            classify_link(r"C:\docs\payload.exe:stream.txt", Some(dir.path()), None),
+            LinkAction::Blocked(_)
+        ));
+        assert!(matches!(
+            classify_link("notes.txt:Zone.Identifier", Some(dir.path()), None),
+            LinkAction::Blocked(_)
+        ));
+
+        // History is capped at 256 entries while preserving the newest navigation state.
+        let mut h = History::new();
+        for i in 0..320 {
+            h.push(HistoryEntry::new(
+                PathBuf::from(format!("doc_{i}.md")),
+                None,
+            ));
+        }
+        assert_eq!(h.current().unwrap().path, PathBuf::from("doc_319.md"));
+        let mut back_steps = 0usize;
+        while h.go_back().is_some() {
+            back_steps += 1;
+        }
+        assert_eq!(back_steps, 255);
+        assert_eq!(h.current().unwrap().path, PathBuf::from("doc_64.md"));
     }
 }

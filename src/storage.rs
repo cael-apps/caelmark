@@ -151,14 +151,14 @@ fn size_limit_error(max_bytes: u64) -> io::Error {
 }
 
 fn open_verified_local_file(path: &Path) -> io::Result<File> {
-    if is_unc_path_str(&path.to_string_lossy()) {
+    if is_unc_path_str(&path.to_string_lossy()) || util::symlink_targets_unc(path) {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "UNC and raw device paths are blocked.",
         ));
     }
     let pre_meta = std::fs::symlink_metadata(path)?;
-    if is_reparse_or_symlink(&pre_meta) {
+    if util::is_symlink_or_reparse_path(path, &pre_meta) {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "Refusing to follow symbolic link or reparse point.",
@@ -177,7 +177,7 @@ fn open_verified_local_file(path: &Path) -> io::Result<File> {
         )
     })?;
     let clean_meta = std::fs::symlink_metadata(&clean)?;
-    if is_reparse_or_symlink(&clean_meta) || !clean_meta.file_type().is_file() {
+    if util::is_symlink_or_reparse_path(&clean, &clean_meta) || !clean_meta.file_type().is_file() {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "Resolved target is not a regular local file.",
@@ -299,21 +299,6 @@ fn paths_equal(a: &Path, b: &Path) -> bool {
     }
 }
 
-fn is_reparse_or_symlink(meta: &std::fs::Metadata) -> bool {
-    if meta.file_type().is_symlink() {
-        return true;
-    }
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::fs::MetadataExt;
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
-        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return true;
-        }
-    }
-    false
-}
-
 /// Normalizes a user-chosen Save As path, appending `.md` if no extension is given
 /// and rejecting non-Markdown extensions, UNC/device paths, and reserved names.
 pub fn normalize_save_as_path(raw: &Path) -> io::Result<PathBuf> {
@@ -367,7 +352,7 @@ pub fn normalize_save_as_path(raw: &Path) -> io::Result<PathBuf> {
 fn check_existing_target_safety(final_target: &Path, canon_parent: &Path) -> io::Result<()> {
     match std::fs::symlink_metadata(final_target) {
         Ok(meta) => {
-            if is_reparse_or_symlink(&meta) {
+            if util::is_symlink_or_reparse_path(final_target, &meta) {
                 return Err(io::Error::new(
                     io::ErrorKind::PermissionDenied,
                     "Refusing to save through a symbolic link or reparse point.",
@@ -451,9 +436,17 @@ pub fn verify_save_target(target: &Path, expected_parent: Option<&Path>) -> io::
         ));
     }
 
+    // Reject multi-hop UNC/device symlinks on target BEFORE symlink_metadata().
+    if util::symlink_targets_unc(target) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "Refusing to save through a symlink pointing to a UNC or device path.",
+        ));
+    }
+
     // Check symlink_metadata on the raw target before canonicalizing parent.
     if let Ok(meta) = std::fs::symlink_metadata(target) {
-        if is_reparse_or_symlink(&meta) {
+        if util::is_symlink_or_reparse_path(target, &meta) {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "Refusing to save through a symbolic link or reparse point.",
@@ -476,7 +469,7 @@ pub fn verify_save_target(target: &Path, expected_parent: Option<&Path>) -> io::
                 "Save path must have a valid parent directory.",
             )
         })?;
-    if is_unc_path_str(&parent.to_string_lossy()) {
+    if is_unc_path_str(&parent.to_string_lossy()) || util::symlink_targets_unc(parent) {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "For security, saving to UNC or raw device paths is blocked.",
@@ -756,7 +749,7 @@ pub fn save_pasted_image(
     let assets_dir = doc_dir.join(&folder);
     match std::fs::symlink_metadata(&assets_dir) {
         Ok(meta) => {
-            if is_reparse_or_symlink(&meta) || !meta.file_type().is_dir() {
+            if util::is_symlink_or_reparse_path(&assets_dir, &meta) || !meta.file_type().is_dir() {
                 return Err(io::Error::new(
                     io::ErrorKind::PermissionDenied,
                     "Assets folder exists as a symlink or non-directory.",
@@ -771,7 +764,9 @@ pub fn save_pasted_image(
 
     // Re-verify assets_dir after creation/lookup to eliminate symlink-swap TOCTOU.
     let recheck_meta = std::fs::symlink_metadata(&assets_dir)?;
-    if is_reparse_or_symlink(&recheck_meta) || !recheck_meta.file_type().is_dir() {
+    if util::is_symlink_or_reparse_path(&assets_dir, &recheck_meta)
+        || !recheck_meta.file_type().is_dir()
+    {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "Assets folder changed into a symlink or non-directory.",

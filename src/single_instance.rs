@@ -26,8 +26,11 @@ mod platform {
     use crate::util::to_wide_null;
     use std::ffi::c_void;
     use std::path::{Path, PathBuf};
+    use std::time::{Duration, Instant};
     use windows::core::PCWSTR;
-    use windows::Win32::Foundation::{CloseHandle, ERROR_PIPE_CONNECTED, GENERIC_ALL, HANDLE};
+    use windows::Win32::Foundation::{
+        CloseHandle, ERROR_IO_PENDING, ERROR_PIPE_CONNECTED, GENERIC_ALL, HANDLE, WAIT_OBJECT_0,
+    };
     use windows::Win32::Security::{
         AddAccessAllowedAce, EqualSid, GetLengthSid, GetTokenInformation, InitializeAcl,
         InitializeSecurityDescriptor, SetSecurityDescriptorDacl, TokenUser, ACE_REVISION, ACL,
@@ -36,8 +39,8 @@ mod platform {
     };
     use windows::Win32::Storage::FileSystem::{
         CreateFileW, FlushFileBuffers, ReadFile, WriteFile, FILE_FLAGS_AND_ATTRIBUTES,
-        FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_GENERIC_WRITE, FILE_SHARE_NONE, OPEN_EXISTING,
-        PIPE_ACCESS_INBOUND, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT,
+        FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, FILE_GENERIC_WRITE, FILE_SHARE_NONE,
+        OPEN_EXISTING, PIPE_ACCESS_INBOUND, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT,
     };
     use windows::Win32::System::Pipes::{
         ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeServerProcessId, WaitNamedPipeW,
@@ -45,8 +48,10 @@ mod platform {
         PIPE_WAIT,
     };
     use windows::Win32::System::Threading::{
-        GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+        CreateEventW, GetCurrentProcess, OpenProcess, OpenProcessToken, ResetEvent,
+        WaitForSingleObject, INFINITE, PROCESS_QUERY_LIMITED_INFORMATION,
     };
+    use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 
     const ACL_REVISION: u32 = 2;
     const SECURITY_DESCRIPTOR_REVISION: u32 = 1;
@@ -302,16 +307,20 @@ mod platform {
                 let Some(mut owner_sec) = OwnerSecurityAttributes::create() else {
                     return;
                 };
+                let Ok(event) = (unsafe { CreateEventW(None, true, false, None) }) else {
+                    return;
+                };
+                let event_guard = HandleGuard(event);
                 let mut first_instance = true;
-                loop {
+                let create_pipe = |owner_sec: &mut OwnerSecurityAttributes, first: &mut bool| {
                     let sa = owner_sec.as_security_attributes();
-                    let open_mode = if first_instance {
-                        first_instance = false;
-                        PIPE_ACCESS_INBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE
+                    let open_mode = if *first {
+                        *first = false;
+                        PIPE_ACCESS_INBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED
                     } else {
-                        PIPE_ACCESS_INBOUND
+                        PIPE_ACCESS_INBOUND | FILE_FLAG_OVERLAPPED
                     };
-                    let handle = unsafe {
+                    let h = unsafe {
                         CreateNamedPipeW(
                             PCWSTR(wide.as_ptr()),
                             open_mode,
@@ -326,30 +335,126 @@ mod platform {
                             Some(&sa),
                         )
                     };
-                    if handle.is_invalid() {
-                        break;
+                    if h.is_invalid() {
+                        None
+                    } else {
+                        Some(HandleGuard(h))
                     }
-                    let guard = HandleGuard(handle);
+                };
+                let mut current_pipe = match create_pipe(&mut owner_sec, &mut first_instance) {
+                    Some(g) => g,
+                    None => return,
+                };
+                loop {
+                    let guard = current_pipe;
 
-                    let connected = unsafe { ConnectNamedPipe(guard.0, None) };
+                    let _ = unsafe { ResetEvent(event_guard.0) };
+                    let mut connect_ov = OVERLAPPED {
+                        hEvent: event_guard.0,
+                        ..Default::default()
+                    };
+                    let connected = unsafe { ConnectNamedPipe(guard.0, Some(&mut connect_ov)) };
                     let ok = match connected {
                         Ok(()) => true,
-                        Err(e) => e.code() == ERROR_PIPE_CONNECTED.to_hresult(),
+                        Err(e) if e.code() == ERROR_PIPE_CONNECTED.to_hresult() => true,
+                        Err(e) if e.code() == ERROR_IO_PENDING.to_hresult() => {
+                            let wait = unsafe { WaitForSingleObject(event_guard.0, INFINITE) };
+                            if wait == WAIT_OBJECT_0 {
+                                let mut transferred = 0u32;
+                                unsafe {
+                                    GetOverlappedResult(
+                                        guard.0,
+                                        &connect_ov,
+                                        &mut transferred,
+                                        false,
+                                    )
+                                }
+                                .is_ok()
+                            } else {
+                                let _ = unsafe { CancelIoEx(guard.0, Some(&connect_ov)) };
+                                let mut ignored = 0u32;
+                                let _ = unsafe {
+                                    GetOverlappedResult(guard.0, &connect_ov, &mut ignored, true)
+                                };
+                                false
+                            }
+                        }
+                        Err(_) => false,
+                    };
+                    // Immediately create the next listening pipe instance before reading from
+                    // this client so simultaneous Explorer opens never hit a no-listener gap.
+                    current_pipe = match create_pipe(&mut owner_sec, &mut first_instance) {
+                        Some(g) => g,
+                        None => break,
                     };
                     if !ok {
                         continue;
                     }
 
+                    // Bound per-client reads to a 1 s total deadline (matching Unix listener)
+                    // so a stalled same-user client cannot wedge single-instance forwarding.
+                    let deadline = Instant::now() + Duration::from_secs(1);
                     let mut buf = Vec::new();
                     let mut chunk = [0u8; 4096];
                     while buf.len() < MAX_MESSAGE_BYTES {
-                        let mut read = 0u32;
-                        let res =
-                            unsafe { ReadFile(guard.0, Some(&mut chunk), Some(&mut read), None) };
-                        if res.is_err() || read == 0 {
+                        let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
+                            break;
+                        };
+                        let rem_ms = rem.as_millis().min(u32::MAX as u128).max(1) as u32;
+                        let _ = unsafe { ResetEvent(event_guard.0) };
+                        let mut read_ov = OVERLAPPED {
+                            hEvent: event_guard.0,
+                            ..Default::default()
+                        };
+                        let res = unsafe {
+                            ReadFile(guard.0, Some(&mut chunk), None, Some(&mut read_ov))
+                        };
+                        let got = match res {
+                            Ok(()) => {
+                                let mut transferred = 0u32;
+                                if unsafe {
+                                    GetOverlappedResult(guard.0, &read_ov, &mut transferred, false)
+                                }
+                                .is_ok()
+                                {
+                                    transferred
+                                } else {
+                                    0
+                                }
+                            }
+                            Err(e) if e.code() == ERROR_IO_PENDING.to_hresult() => {
+                                let wait = unsafe { WaitForSingleObject(event_guard.0, rem_ms) };
+                                if wait == WAIT_OBJECT_0 {
+                                    let mut transferred = 0u32;
+                                    if unsafe {
+                                        GetOverlappedResult(
+                                            guard.0,
+                                            &read_ov,
+                                            &mut transferred,
+                                            false,
+                                        )
+                                    }
+                                    .is_ok()
+                                    {
+                                        transferred
+                                    } else {
+                                        0
+                                    }
+                                } else {
+                                    let _ = unsafe { CancelIoEx(guard.0, Some(&read_ov)) };
+                                    let mut ignored = 0u32;
+                                    let _ = unsafe {
+                                        GetOverlappedResult(guard.0, &read_ov, &mut ignored, true)
+                                    };
+                                    break;
+                                }
+                            }
+                            Err(_) => break,
+                        };
+                        if got == 0 {
                             break;
                         }
-                        let take = (read as usize).min(MAX_MESSAGE_BYTES - buf.len());
+                        let take = (got as usize).min(MAX_MESSAGE_BYTES - buf.len());
                         buf.extend_from_slice(&chunk[..take]);
                     }
 
@@ -465,11 +570,30 @@ mod platform {
             .spawn(move || {
                 let path = PathBuf::from(&socket_path);
                 if let Some(parent) = path.parent() {
-                    if std::fs::create_dir_all(parent).is_err() {
+                    if std::fs::symlink_metadata(parent).is_err()
+                        && std::fs::create_dir_all(parent).is_err()
+                    {
                         return;
                     }
-                    let _ =
-                        std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+                    // Verify parent is a real non-symlink directory owned by current euid
+                    // BEFORE calling `chmod`, because `chmod(2)` follows symlinks.
+                    let Ok(pre_meta) = std::fs::symlink_metadata(parent) else {
+                        return;
+                    };
+                    if !pre_meta.file_type().is_dir() || pre_meta.file_type().is_symlink() {
+                        return;
+                    }
+                    if let Some(uid) = current_euid() {
+                        if pre_meta.uid() != uid {
+                            return;
+                        }
+                    }
+                    if (pre_meta.mode() & 0o077) != 0 {
+                        let _ = std::fs::set_permissions(
+                            parent,
+                            std::fs::Permissions::from_mode(0o700),
+                        );
+                    }
                     if !is_safe_socket_dir(parent) {
                         return;
                     }

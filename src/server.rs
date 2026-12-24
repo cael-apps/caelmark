@@ -6,8 +6,11 @@ use caelmark::template::{self, DocumentPageContext, EmptyPageContext};
 use caelmark::themes;
 use percent_encoding::percent_decode_str;
 use std::borrow::Cow;
-use std::sync::{Arc, RwLock};
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock};
 use wry::http::{Request, Response, StatusCode};
+use wry::RequestAsyncResponder;
 
 fn query_param(query: Option<&str>, key: &str) -> Option<String> {
     let q = query?;
@@ -103,7 +106,7 @@ pub fn handle_mdapp_request(
             "text/html; charset=utf-8",
             Cow::Owned(page.html.into_bytes()),
             Some(&page.csp),
-            false,
+            true,
             false,
         );
     }
@@ -168,32 +171,162 @@ pub fn handle_mdapp_request(
     )
 }
 
-pub fn handle_mdfile_request(
-    state: &Arc<RwLock<SharedDocState>>,
-    req: &Request<Vec<u8>>,
-) -> Response<Cow<'static, [u8]>> {
-    let st = read_state(state);
-    let tab = st.active_tab();
-    let Some(doc_dir) = tab.doc_dir.as_deref() else {
-        return build_http_response(
-            StatusCode::FORBIDDEN,
-            "text/plain; charset=utf-8",
-            Cow::Borrowed(b"No active document"),
-            Some("default-src 'none'"),
-            true,
-            false,
-        );
-    };
+fn if_none_match_matches(header: &str, etag: &str) -> bool {
+    let trimmed = header.trim();
+    if trimmed == "*" {
+        return true;
+    }
+    trimmed.split(',').any(|raw| {
+        let token = raw.trim();
+        let candidate = token.strip_prefix("W/").unwrap_or(token).trim();
+        candidate == etag
+    })
+}
 
-    match protocol::resolve_mdfile_request(req.uri().path(), doc_dir, tab.git_root.as_deref()) {
-        Ok(media) => build_http_response(
-            StatusCode::OK,
-            media.mime,
-            Cow::Owned(media.bytes),
-            Some("default-src 'none'; style-src 'unsafe-inline'"),
-            true,
-            false,
-        ),
+struct MdfileJob {
+    ephemeral_webview: bool,
+    doc_dir: PathBuf,
+    git_root: Option<PathBuf>,
+    uri_path: String,
+    if_none_match: Option<String>,
+    responder: RequestAsyncResponder,
+}
+
+struct MdfilePool {
+    queue: Arc<(Mutex<VecDeque<MdfileJob>>, Condvar)>,
+}
+
+impl MdfilePool {
+    fn new(threads: usize) -> Self {
+        let queue = Arc::new((Mutex::new(VecDeque::<MdfileJob>::new()), Condvar::new()));
+        for i in 0..threads {
+            let q = Arc::clone(&queue);
+            let _ = std::thread::Builder::new()
+                .name(format!("caelmark-mdfile-{i}"))
+                .spawn(move || loop {
+                    let job = {
+                        let (lock, cv) = &*q;
+                        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                        while guard.is_empty() {
+                            guard = cv.wait(guard).unwrap_or_else(|e| e.into_inner());
+                        }
+                        guard.pop_front()
+                    };
+                    if let Some(j) = job {
+                        let resp = serve_mdfile_from_disk(
+                            j.ephemeral_webview,
+                            &j.doc_dir,
+                            j.git_root.as_deref(),
+                            &j.uri_path,
+                            j.if_none_match.as_deref(),
+                        );
+                        j.responder.respond(resp);
+                    }
+                });
+        }
+        Self { queue }
+    }
+
+    fn submit(&self, job: MdfileJob) {
+        let (lock, cv) = &*self.queue;
+        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        guard.push_back(job);
+        cv.notify_one();
+    }
+}
+
+fn mdfile_pool() -> &'static MdfilePool {
+    static POOL: OnceLock<MdfilePool> = OnceLock::new();
+    POOL.get_or_init(|| MdfilePool::new(4))
+}
+
+fn serve_mdfile_from_disk(
+    ephemeral_webview: bool,
+    doc_dir: &std::path::Path,
+    git_root: Option<&std::path::Path>,
+    uri_path: &str,
+    if_none_match: Option<&str>,
+) -> Response<Cow<'static, [u8]>> {
+    match protocol::resolve_mdfile_meta(uri_path, doc_dir, git_root) {
+        Ok(meta) => {
+            if meta.len > protocol::MAX_MDFILE_BYTES {
+                return build_http_response(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "text/plain; charset=utf-8",
+                    Cow::Borrowed(b"Payload Too Large"),
+                    Some("default-src 'none'"),
+                    true,
+                    false,
+                );
+            }
+            if !ephemeral_webview
+                && if_none_match.is_some_and(|hdr| if_none_match_matches(hdr, &meta.etag))
+            {
+                return Response::builder()
+                    .status(StatusCode::NOT_MODIFIED)
+                    .header("ETag", &meta.etag)
+                    .header("Cache-Control", "private, no-cache")
+                    .header("Referrer-Policy", "no-referrer")
+                    .header("X-Content-Type-Options", "nosniff")
+                    .body(Cow::Borrowed(b"" as &[u8]))
+                    .unwrap_or_else(|_| {
+                        build_http_response(
+                            StatusCode::NOT_MODIFIED,
+                            meta.mime,
+                            Cow::Borrowed(b""),
+                            None,
+                            true,
+                            false,
+                        )
+                    });
+            }
+            match protocol::read_resolved_mdfile(&meta, protocol::MAX_MDFILE_BYTES) {
+                Ok(media) => {
+                    let mut builder = Response::builder()
+                        .status(StatusCode::OK)
+                        .header("Content-Type", media.mime)
+                        .header("Referrer-Policy", "no-referrer")
+                        .header(
+                            "Content-Security-Policy",
+                            "default-src 'none'; style-src 'unsafe-inline'",
+                        )
+                        .header("X-Content-Type-Options", "nosniff");
+                    if ephemeral_webview {
+                        builder = builder.header("Cache-Control", "no-store");
+                    } else {
+                        builder = builder
+                            .header("ETag", &meta.etag)
+                            .header("Cache-Control", "private, no-cache");
+                    }
+                    builder.body(Cow::Owned(media.bytes)).unwrap_or_else(|_| {
+                        build_http_response(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            "text/plain; charset=utf-8",
+                            Cow::Borrowed(b"Internal error"),
+                            Some("default-src 'none'"),
+                            true,
+                            false,
+                        )
+                    })
+                }
+                Err(ProtocolError::PayloadTooLarge) => build_http_response(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "text/plain; charset=utf-8",
+                    Cow::Borrowed(b"Payload Too Large"),
+                    Some("default-src 'none'"),
+                    true,
+                    false,
+                ),
+                Err(_) => build_http_response(
+                    StatusCode::NOT_FOUND,
+                    "text/plain; charset=utf-8",
+                    Cow::Borrowed(b"Not Found"),
+                    Some("default-src 'none'"),
+                    true,
+                    false,
+                ),
+            }
+        }
         Err(ProtocolError::Forbidden) => build_http_response(
             StatusCode::FORBIDDEN,
             "text/plain; charset=utf-8",
@@ -218,5 +351,64 @@ pub fn handle_mdfile_request(
             true,
             false,
         ),
+    }
+}
+
+/// Handles `mdfile://` asynchronously off the UI thread: snapshots `(doc_dir, git_root)` under
+/// a brief read lock, releases the lock immediately, and dispatches disk I/O to a lazy 4-thread pool.
+pub fn handle_mdfile_request_async(
+    state: &Arc<RwLock<SharedDocState>>,
+    req: Request<Vec<u8>>,
+    responder: RequestAsyncResponder,
+) {
+    let ctx = {
+        let st = read_state(state);
+        let tab = st.active_tab();
+        tab.doc_dir
+            .clone()
+            .map(|doc_dir| (st.config.ephemeral_webview, doc_dir, tab.git_root.clone()))
+    };
+    let Some((ephemeral_webview, doc_dir, git_root)) = ctx else {
+        responder.respond(build_http_response(
+            StatusCode::FORBIDDEN,
+            "text/plain; charset=utf-8",
+            Cow::Borrowed(b"No active document"),
+            Some("default-src 'none'"),
+            true,
+            false,
+        ));
+        return;
+    };
+    let uri_path = req.uri().path().to_string();
+    let if_none_match = req
+        .headers()
+        .get("if-none-match")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().to_string());
+    mdfile_pool().submit(MdfileJob {
+        ephemeral_webview,
+        doc_dir,
+        git_root,
+        uri_path,
+        if_none_match,
+        responder,
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_if_none_match_weak_and_list_matching() {
+        let etag = "\"0123456789abcdef-10-20\"";
+        assert!(if_none_match_matches(etag, etag));
+        assert!(if_none_match_matches("*", etag));
+        assert!(if_none_match_matches("W/\"0123456789abcdef-10-20\"", etag));
+        assert!(if_none_match_matches(
+            "\"other\", W/\"0123456789abcdef-10-20\", \"third\"",
+            etag
+        ));
+        assert!(!if_none_match_matches("\"other\", \"third\"", etag));
     }
 }
