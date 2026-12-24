@@ -771,17 +771,13 @@ fn is_safe_unix_local_open_file(path: &Path) -> bool {
         .trim_start_matches('\u{FEFF}')
         .trim_start()
         .to_ascii_lowercase();
-    if text.starts_with("#!")
+    !(text.starts_with("#!")
         || text.starts_with("[desktop entry]")
         || text.starts_with("<!doctype html")
         || text.starts_with("<html")
         || text.starts_with("<script")
         || text.starts_with("<svg")
-        || text.starts_with("<?xml")
-    {
-        return false;
-    }
-    true
+        || text.starts_with("<?xml"))
 }
 
 pub fn open_local_file_with_policy(
