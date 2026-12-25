@@ -1,6 +1,6 @@
 [package]
 name = "caelmark"
-version = "0.10.0"
+version = "0.11.0"
 edition = "2021"
 description = "Fast, single-binary offline Markdown viewer and editor for Windows and Linux"
 license = "MIT"

@@ -35,7 +35,7 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Setup MSVC environment
-        uses: ilammy/msvc-dev-cmd@v1
+        uses: TheMrMilchmann/setup-msvc-dev@v4
         with:
           arch: ${{ matrix.name }}
 
@@ -153,10 +153,21 @@ jobs:
         with:
           targets: ${{ matrix.target }}
 
-      - name: Install Linux packaging tools
+      - name: Install Linux packaging tools (x64)
+        if: matrix.name == 'x64'
         uses: taiki-e/install-action@v2
         with:
           tool: cargo-deb,cargo-generate-rpm
+
+      - name: Install Linux packaging tools (arm64)
+        if: matrix.name == 'arm64'
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-generate-rpm,cargo-binstall
+
+      - name: Install cargo-deb via cargo-binstall (arm64)
+        if: matrix.name == 'arm64'
+        run: cargo binstall --no-confirm cargo-deb
 
       - name: Cargo cache
         uses: Swatinem/rust-cache@v2
@@ -234,6 +245,26 @@ jobs:
     needs: [build-windows, build-linux]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v7
+
+      - name: Extract release notes from CHANGELOG.md
+        env:
+          TAG_NAME: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag }}
+        run: |
+          VER="${TAG_NAME#v}"
+          VER="${VER#V}"
+          awk -v ver="$VER" '
+            $0 ~ "^## \\[" ver "\\]" { in_sec=1; next }
+            /^## \[/ && in_sec { exit }
+            in_sec { print }
+          ' CHANGELOG.md > release-notes.md
+          python3 -c '
+          from pathlib import Path
+          p = Path("release-notes.md")
+          text = p.read_text(encoding="utf-8").strip()
+          p.write_text(text + "\n" if text else "", encoding="utf-8")
+          '
+
       - name: Download build artifacts
         uses: actions/download-artifact@v8
         with:
@@ -246,6 +277,7 @@ jobs:
           tag_name: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag }}
           name: CaelMark ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag }}
           draft: ${{ github.ref_type != 'tag' }}
+          body_path: release-notes.md
           generate_release_notes: true
           files: |
             dist/caelmark-windows-x64.exe
