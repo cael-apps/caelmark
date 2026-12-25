@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-25
+
 ### Added
 - **Preferences → Performance Tab & Boost UI Contrast (WCAG 2.1 AA):** Added a dedicated **Preferences → Performance** tab consolidating **WebView Hardware Acceleration (GPU)** (off by default), **Modal Backdrop Blur** (off by default to avoid expensive software compositor blur), **Unload Inactive Tab Renders** (`Off` / `Auto` / `Aggressive`, default `Auto` keeping the 5 most recent tabs within a 64 MB Rust cache budget while never evicting active, dirty, or untitled tabs), and **Show Performance Metrics in Status Bar**. Added an opt-in **Boost UI Contrast (WCAG 2.1 AA)** toggle under **Preferences → Appearance** (and Command Palette) that raises focus outlines, borders, muted labels, and toolbar badges to WCAG 2.1 AA contrast across all themes alongside full Windows Forced Colors / High Contrast (`@media (forced-colors: active)`) support.
 - **Themed In-App Confirmation & Error Dialogs:** Replaced unthemed OS message boxes (`rfd::MessageDialog`) for unsaved-changes prompts (`Save` / `Don't Save` / `Cancel`), discard-on-reload, external-change overwrite warnings, lossy UTF-8 save warnings, external-link confirmations, and file/folder/export error notices with accessible, theme-aware in-app modals matching the active Light/Dark/custom color theme.

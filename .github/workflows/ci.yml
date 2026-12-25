@@ -41,7 +41,7 @@ jobs:
       - name: Setup Biome
         uses: biomejs/setup-biome@v2
         with:
-          version: "2.6.11"
+          version: "2.6.12"
 
       - name: Lint frontend assets with Biome
         run: biome lint assets/viewer.js assets/viewer.css themes
