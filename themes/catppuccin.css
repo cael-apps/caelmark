@@ -20,10 +20,10 @@ html[data-theme="light"] {
   --shadow: 0 8px 24px rgba(76, 79, 105, 0.16);
   --find-bg: #df8e1d;
   --find-active-bg: #fe640b;
-  --find-active-fg: #eff1f5;
+  --find-active-fg: #11111b;
   --alert-note: #1659e0;
   --alert-tip: #2f751f;
-  --alert-important: #8839ef;
+  --alert-important: #7b2ce0;
   --alert-warning: #875612;
   --alert-caution: #cc0f37;
   --scrollbar-track: #e6e9ef;

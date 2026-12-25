@@ -554,9 +554,22 @@ fn resolve_mdfile_meta_inner(
 
     let candidate = normalize_join(&base, &decoded);
 
+    let raw_allowed_root = if let Some(root) = git_root {
+        Cow::Borrowed(root)
+    } else {
+        Cow::Owned(ascend_without_root(doc_dir, 2))
+    };
+    let symlink_check_root: &Path = if candidate.starts_with(&base) {
+        &base
+    } else if candidate.starts_with(raw_allowed_root.as_ref()) {
+        raw_allowed_root.as_ref()
+    } else {
+        return Err(ProtocolError::Forbidden);
+    };
+
     if is_unc_path_str(&candidate.to_string_lossy())
         || crate::util::symlink_targets_unc(&candidate)
-        || crate::util::has_relative_symlink_component(&base, &candidate)
+        || crate::util::has_relative_symlink_component(symlink_check_root, &candidate)
     {
         return Err(ProtocolError::Forbidden);
     }
@@ -650,59 +663,7 @@ pub fn read_resolved_mdfile(
     if meta.len > max_bytes {
         return Err(ProtocolError::PayloadTooLarge);
     }
-    let mut opts = std::fs::OpenOptions::new();
-    opts.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        // O_NOFOLLOW closes local symlink-swap TOCTOU between resolve and open.
-        // Constants match each OS/architecture kernel ABI (e.g. Linux ARM64 uses 0o100000,
-        // while x86_64 uses 0o400000 and macOS/BSD use 0x0100).
-        #[cfg(all(
-            target_os = "linux",
-            any(
-                target_arch = "aarch64",
-                target_arch = "arm",
-                target_arch = "powerpc",
-                target_arch = "powerpc64"
-            )
-        ))]
-        const O_NOFOLLOW: i32 = 0o100000;
-        #[cfg(all(
-            target_os = "linux",
-            any(
-                target_arch = "mips",
-                target_arch = "mips64",
-                target_arch = "sparc",
-                target_arch = "sparc64"
-            )
-        ))]
-        const O_NOFOLLOW: i32 = 0x20000;
-        #[cfg(all(
-            target_os = "linux",
-            not(any(
-                target_arch = "aarch64",
-                target_arch = "arm",
-                target_arch = "powerpc",
-                target_arch = "powerpc64",
-                target_arch = "mips",
-                target_arch = "mips64",
-                target_arch = "sparc",
-                target_arch = "sparc64"
-            ))
-        ))]
-        const O_NOFOLLOW: i32 = 0o400000;
-        #[cfg(any(
-            target_os = "macos",
-            target_os = "freebsd",
-            target_os = "openbsd",
-            target_os = "netbsd",
-            target_os = "dragonfly"
-        ))]
-        const O_NOFOLLOW: i32 = 0x0100;
-        opts.custom_flags(O_NOFOLLOW);
-    }
-    let file = opts.open(&meta.path).map_err(|e| {
+    let file = crate::util::open_nofollow(&meta.path).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             ProtocolError::NotFound
         } else {

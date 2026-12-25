@@ -431,8 +431,8 @@ pub fn render_document_page(ctx: &DocumentPageContext<'_>) -> RenderedPage {
   <div id="popover-root"></div>
   <div id="context-menu" class="popover hidden" role="menu" aria-label="Context menu"></div>
   <div id="lightbox" class="hidden" aria-modal="true" role="dialog" aria-label="Image and diagram viewer"></div>
-  <div id="about-modal" class="hidden" aria-modal="true" role="dialog" aria-label="About CaelMark"></div>
-  <div id="prefs-modal" class="hidden" aria-modal="true" role="dialog" aria-label="Preferences"></div>
+  <div id="about-modal" class="hidden" aria-modal="true" role="dialog" aria-labelledby="about-modal-title"></div>
+  <div id="prefs-modal" class="hidden" aria-modal="true" role="dialog" aria-labelledby="prefs-modal-title"></div>
   <div id="palette-modal" class="hidden" aria-modal="true" role="dialog" aria-label="Command Palette"></div>
   <div id="diff-modal" class="hidden" aria-modal="true" role="dialog" aria-labelledby="diff-modal-title"></div>
   <div id="copy-notice-modal" class="hidden" aria-modal="true" role="dialog" aria-labelledby="copy-notice-title"></div>
@@ -546,8 +546,8 @@ pub fn render_empty_state_page(ctx: &EmptyPageContext<'_>) -> RenderedPage {
   <footer id="status-bar" class="hidden" aria-label="Status bar"></footer>
   <div id="popover-root"></div>
   <div id="context-menu" class="popover hidden" role="menu" aria-label="Context menu"></div>
-  <div id="about-modal" class="hidden" aria-modal="true" role="dialog" aria-label="About CaelMark"></div>
-  <div id="prefs-modal" class="hidden" aria-modal="true" role="dialog" aria-label="Preferences"></div>
+  <div id="about-modal" class="hidden" aria-modal="true" role="dialog" aria-labelledby="about-modal-title"></div>
+  <div id="prefs-modal" class="hidden" aria-modal="true" role="dialog" aria-labelledby="prefs-modal-title"></div>
   <div id="palette-modal" class="hidden" aria-modal="true" role="dialog" aria-label="Command Palette"></div>
   <div id="diff-modal" class="hidden" aria-modal="true" role="dialog" aria-labelledby="diff-modal-title"></div>
   <div id="copy-notice-modal" class="hidden" aria-modal="true" role="dialog" aria-labelledby="copy-notice-title"></div>

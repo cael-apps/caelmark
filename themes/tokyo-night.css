@@ -21,9 +21,9 @@ html[data-theme="light"] {
   --find-bg: #e0c482;
   --find-active-bg: #965027;
   --find-active-fg: #e1e2e7;
-  --alert-note: #1b5bbf;
+  --alert-note: #164ea8;
   --alert-tip: #485e30;
-  --alert-important: #7847bd;
+  --alert-important: #6436a6;
   --alert-warning: #744c11;
   --alert-caution: #a03636;
   --scrollbar-track: #d5d6db;

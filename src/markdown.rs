@@ -833,8 +833,27 @@ fn sanitize_html(raw_html: &str, task_nonce: Option<&str>) -> (String, usize) {
             }
             (_, "data-sourcepos") => is_valid_sourcepos(value).then_some(Cow::Borrowed(value)),
             (_, "class") => filter_allowed_classes(value).map(Cow::Owned),
-            (_, "href") => {
+            (_, "href" | "cite") => {
                 if is_unc_path_str(value) {
+                    None
+                } else {
+                    Some(Cow::Borrowed(value))
+                }
+            }
+            (_, "style") => {
+                // Defense-in-depth: even though `filter_style_properties` restricts allowed
+                // properties today, never allow URL-bearing functions inside inline styles.
+                let lower = value.to_ascii_lowercase();
+                let compact: String = lower
+                    .chars()
+                    .filter(|c| !c.is_ascii_whitespace() && *c != '\\')
+                    .collect();
+                if compact.contains("url(")
+                    || compact.contains("image(")
+                    || compact.contains("image-set(")
+                    || compact.contains("src(")
+                    || compact.contains("expression(")
+                {
                     None
                 } else {
                     Some(Cow::Borrowed(value))
@@ -2066,5 +2085,20 @@ $$
         assert!(!doc.html_body.contains("javascript:alert(1)"));
         assert!(doc.html_body.contains("data-math-style=\"inline\""));
         assert!(doc.html_body.contains("data-math-style=\"display\""));
+    }
+
+    #[test]
+    fn test_cite_unc_and_style_url_defense_in_depth() {
+        let md = concat!(
+            r#"<blockquote cite="\\server\share\leak.md">quote</blockquote>"#,
+            "\n",
+            r#"<span style="color:red;background-color:url(https://evil.example/p.png)">s1</span>"#,
+            "\n",
+            r#"<span style="color:red">s2</span>"#,
+        );
+        let doc = render_markdown(md);
+        assert!(!doc.html_body.contains("leak.md"));
+        assert!(!doc.html_body.contains("evil.example"));
+        assert!(doc.html_body.contains("style=\"color:red\""));
     }
 }

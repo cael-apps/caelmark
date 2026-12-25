@@ -9,12 +9,11 @@ use crate::app_state::{
     save_exit_state, save_scroll_for_active_tab, save_session_state, save_session_state_with,
     show_app_dialog, show_app_notice, spawn_workspace_folder_scan, sync_window_for_active_tab,
     validate_external_open_path, write_state, AfterDirtyPrompt, AppDialogSpec, BackgroundWorkers,
-    BacklinksJob, DiffJob, HistoryStatePayload, HtmlExportJob, LinkPreviewPayload, LoadDocOptions,
-    PendingDialog, PendingDialogEntry, PendingExternalAction, PreviewJob, PreviewWorker,
-    SaveTabOutcome, SearchJob, SharedDocState, UserEvent, WorkspaceScanJob,
+    BacklinksJob, DiffJob, ExportedFileKind, HistoryStatePayload, HtmlExportJob,
+    LinkPreviewPayload, LoadDocOptions, PendingDialog, PendingDialogEntry, PendingExternalAction,
+    PreviewJob, PreviewWorker, SaveTabOutcome, SearchJob, SharedDocState, UserEvent,
+    WorkspaceScanJob,
 };
-use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
-use base64::Engine;
 use caelmark::config::{self, ViewMode};
 use caelmark::markdown::{self, RenderOptions};
 use caelmark::protocol::{self, HistoryEntry, LinkAction};
@@ -200,6 +199,7 @@ fn execute_after_dirty_prompt(ctx: &mut IpcContext<'_>, after: AfterDirtyPrompt)
                 .add_filter("All Files", &["*"])
                 .pick_file();
             if let Some(p) = picked {
+                ctx.bg_workers.cancel_workspace_queries();
                 if let Some(url) = load_document_into_state(
                     ctx.shared,
                     ctx.config_path,
@@ -222,6 +222,7 @@ fn execute_after_dirty_prompt(ctx: &mut IpcContext<'_>, after: AfterDirtyPrompt)
             line,
             find_query,
         } => {
+            ctx.bg_workers.cancel_workspace_queries();
             if let Some(mut url) = load_document_into_state(
                 ctx.shared,
                 ctx.config_path,
@@ -251,6 +252,7 @@ fn execute_after_dirty_prompt(ctx: &mut IpcContext<'_>, after: AfterDirtyPrompt)
             fragment,
             from_scroll,
         } => {
+            ctx.bg_workers.cancel_workspace_queries();
             if from_scroll.is_some() {
                 write_state(ctx.shared)
                     .active_tab_mut()
@@ -289,6 +291,7 @@ fn execute_after_dirty_prompt(ctx: &mut IpcContext<'_>, after: AfterDirtyPrompt)
         }
         AfterDirtyPrompt::FilesDropped(paths) => {
             if let Some((first, rest)) = paths.split_first() {
+                ctx.bg_workers.cancel_workspace_queries();
                 if let Some(url) = load_document_into_state(
                     ctx.shared,
                     ctx.config_path,
@@ -1674,51 +1677,43 @@ pub fn handle_ipc_message(msg: &str, ctx: &mut IpcContext<'_>) {
                 "svg" => val
                     .get("utf8")
                     .and_then(|v| v.as_str())
-                    .filter(|s| !s.is_empty() && s.len() <= 10 * 1024 * 1024)
-                    .and_then(|s| themes::sanitize_svg_export_bytes(s.as_bytes()))
-                    .map(|bytes| {
+                    .filter(|s| {
+                        !s.is_empty()
+                            && s.len() <= 10 * 1024 * 1024
+                            && (s.contains("<svg") || s.contains("<SVG"))
+                    })
+                    .map(|s| {
                         (
                             "SVG Image",
                             "svg",
                             sanitize_export_filename(default_raw, "diagram.svg"),
-                            bytes,
+                            ExportedFileKind::Svg(s.to_string()),
                         )
                     }),
                 "png" => val
                     .get("base64")
                     .and_then(|v| v.as_str())
-                    .filter(|s| !s.is_empty() && s.len() <= 28 * 1024 * 1024)
-                    .and_then(|b64| BASE64_STANDARD.decode(b64).ok())
-                    .filter(|bytes| {
-                        bytes.len() <= 20 * 1024 * 1024 && bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+                    .filter(|s| {
+                        !s.is_empty() && s.len() <= 28 * 1024 * 1024 && s.starts_with("iVBORw0KGgo")
                     })
-                    .map(|bytes| {
+                    .map(|s| {
                         (
                             "PNG Image",
                             "png",
                             sanitize_export_filename(default_raw, "diagram.png"),
-                            bytes,
+                            ExportedFileKind::PngBase64(s.to_string()),
                         )
                     }),
                 _ => None,
             };
-            if let Some((filter_label, ext, file_name, bytes)) = parsed {
+            if let Some((filter_label, ext, file_name, export_kind)) = parsed {
                 if let Some(save_path) = rfd::FileDialog::new()
                     .add_filter(filter_label, &[ext])
                     .set_file_name(&file_name)
                     .save_file()
                 {
-                    if let Err(e) =
-                        storage::atomic_write_file(&save_path, None, &bytes, 25 * 1024 * 1024)
-                    {
-                        show_app_notice(
-                            ctx.webview,
-                            "error",
-                            "Export Failed",
-                            e.to_string(),
-                            Some(save_path.display().to_string()),
-                        );
-                    }
+                    ctx.bg_workers
+                        .submit_save_exported_file(export_kind, save_path);
                 }
             }
         }

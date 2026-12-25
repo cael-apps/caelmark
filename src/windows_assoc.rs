@@ -771,6 +771,8 @@ fn is_safe_unix_local_open_file(path: &Path) -> bool {
         .trim_start_matches('\u{FEFF}')
         .trim_start()
         .to_ascii_lowercase();
+    let raw_text = text;
+    let text = strip_leading_html_comments(&raw_text);
     !(text.starts_with("#!")
         || text.starts_with("[desktop entry]")
         || text.starts_with("<!doctype html")
@@ -778,6 +780,19 @@ fn is_safe_unix_local_open_file(path: &Path) -> bool {
         || text.starts_with("<script")
         || text.starts_with("<svg")
         || text.starts_with("<?xml"))
+}
+
+#[cfg(unix)]
+fn strip_leading_html_comments(input: &str) -> &str {
+    let mut s = input.trim_start();
+    while let Some(after_open) = s.strip_prefix("<!--") {
+        let Some(end_idx) = after_open.find("-->") else {
+            // Unclosed leading comment inside the 512-byte sniff window: treat as suspicious HTML/XML.
+            return "<svg";
+        };
+        s = after_open[end_idx + 3..].trim_start();
+    }
+    s
 }
 
 pub fn open_local_file_with_policy(
@@ -954,5 +969,28 @@ mod tests {
         let forced_bad = vec!["bat".to_string(), "txt".to_string()];
         assert!(open_local_file_with_policy(&bat, true, &forced_bad).is_err());
         assert!(open_local_file_with_policy(&txt, false, &forced_bad).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_unix_sniff_strips_leading_html_comments() {
+        assert_eq!(
+            strip_leading_html_comments("<!-- innocuous --><svg xmlns='x'>"),
+            "<svg xmlns='x'>"
+        );
+        assert_eq!(
+            strip_leading_html_comments("<!-- a -->\n<!-- b --><html>"),
+            "<html>"
+        );
+        assert_eq!(strip_leading_html_comments("<!-- unclosed"), "<svg");
+        assert_eq!(
+            strip_leading_html_comments("plain text note"),
+            "plain text note"
+        );
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let disguised = dir.path().join("note.txt");
+        std::fs::write(&disguised, b"<!-- comment --><svg></svg>").unwrap();
+        assert!(!is_safe_unix_local_open_file(&disguised));
     }
 }

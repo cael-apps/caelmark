@@ -771,6 +771,7 @@ struct PendingConfigBatch {
     patches: Vec<(PathBuf, ConfigPatchFn)>,
     flush_requested: bool,
     flushing: bool,
+    first_push: Option<std::time::Instant>,
     last_push: std::time::Instant,
 }
 
@@ -787,6 +788,7 @@ impl DebouncedConfigSaver {
                     patches: Vec::new(),
                     flush_requested: false,
                     flushing: false,
+                    first_push: None,
                     last_push: std::time::Instant::now(),
                 }),
                 std::sync::Condvar::new(),
@@ -795,35 +797,44 @@ impl DebouncedConfigSaver {
         }
     }
 
-    fn ensure_started(&self) {
-        if self.started.swap(true, std::sync::atomic::Ordering::AcqRel) {
-            return;
+    fn ensure_started(&self) -> bool {
+        if self.started.load(std::sync::atomic::Ordering::Acquire) {
+            return true;
         }
         let shared = std::sync::Arc::clone(&self.state);
-        let _ = std::thread::Builder::new()
+        match std::thread::Builder::new()
             .name("caelmark-config-saver".to_string())
             .spawn(move || {
                 const DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(300);
+                const MAX_WAIT: std::time::Duration = std::time::Duration::from_millis(1500);
                 let (lock, cv) = &*shared;
                 loop {
                     let batch = {
                         let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
                         while guard.patches.is_empty() {
                             guard.flush_requested = false;
+                            guard.first_push = None;
                             guard = cv.wait(guard).unwrap_or_else(|e| e.into_inner());
                         }
                         while !guard.flush_requested {
-                            let elapsed = guard.last_push.elapsed();
-                            if elapsed >= DEBOUNCE {
+                            let debounce_elapsed = guard.last_push.elapsed();
+                            let max_elapsed = guard
+                                .first_push
+                                .map(|t| t.elapsed())
+                                .unwrap_or(debounce_elapsed);
+                            if debounce_elapsed >= DEBOUNCE || max_elapsed >= MAX_WAIT {
                                 break;
                             }
+                            let rem_debounce = DEBOUNCE.saturating_sub(debounce_elapsed);
+                            let rem_max = MAX_WAIT.saturating_sub(max_elapsed);
                             let (g, _) = cv
-                                .wait_timeout(guard, DEBOUNCE - elapsed)
+                                .wait_timeout(guard, rem_debounce.min(rem_max))
                                 .unwrap_or_else(|e| e.into_inner());
                             guard = g;
                         }
                         let batch = std::mem::take(&mut guard.patches);
                         guard.flush_requested = false;
+                        guard.first_push = None;
                         guard.flushing = true;
                         batch
                     };
@@ -850,18 +861,32 @@ impl DebouncedConfigSaver {
                     guard.flushing = false;
                     cv.notify_all();
                 }
-            });
+            }) {
+            Ok(_) => {
+                self.started
+                    .store(true, std::sync::atomic::Ordering::Release);
+                true
+            }
+            Err(_) => false,
+        }
     }
 
     fn schedule<F>(&self, path: &Path, f: F)
     where
         F: FnOnce(&mut AppConfig) + Send + 'static,
     {
-        self.ensure_started();
+        if !self.ensure_started() {
+            let _ = update_at_inner(path, f);
+            return;
+        }
+        let now = std::time::Instant::now();
         let (lock, cv) = &*self.state;
         let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.first_push.is_none() {
+            guard.first_push = Some(now);
+        }
         guard.patches.push((path.to_path_buf(), Box::new(f)));
-        guard.last_push = std::time::Instant::now();
+        guard.last_push = now;
         cv.notify_all();
     }
 

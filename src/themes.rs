@@ -1705,7 +1705,11 @@ mod tests {
                 let muted = hex("--text-muted");
                 let accent = hex("--accent");
                 let accent_fg = hex("--accent-fg");
+                let find_active_bg = hex("--find-active-bg");
+                let find_active_fg = hex("--find-active-fg");
+                let alert_note = hex("--alert-note");
                 let alert_tip = hex("--alert-tip");
+                let alert_important = hex("--alert-important");
                 let alert_warn = hex("--alert-warning");
                 let alert_caution = hex("--alert-caution");
 
@@ -1717,8 +1721,12 @@ mod tests {
                     ("text-muted/bg-toolbar", muted, bg_tb),
                     ("accent/bg", accent, bg),
                     ("accent-fg/accent", accent_fg, accent),
+                    ("find-active-fg/bg", find_active_fg, find_active_bg),
+                    ("alert-note/bg-elevated", alert_note, bg_elev),
                     ("alert-warning/bg-toolbar", alert_warn, bg_tb),
+                    ("alert-warning/bg-elevated", alert_warn, bg_elev),
                     ("alert-tip/bg-elevated", alert_tip, bg_elev),
+                    ("alert-important/bg-elevated", alert_important, bg_elev),
                     ("alert-caution/bg-elevated", alert_caution, bg_elev),
                 ] {
                     let ratio = wcag_contrast_ratio(fg_c, bg_c);

@@ -142,6 +142,20 @@ fn scan_dir_recursive(
             continue;
         }
         let entry_path = entry.path();
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::fs::MetadataExt;
+            const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+            if let Ok(meta) = entry.metadata() {
+                if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+                    && crate::util::is_symlink_or_reparse_path(&entry_path, &meta)
+                {
+                    continue;
+                }
+            } else {
+                continue;
+            }
+        }
         if ft.is_dir() {
             if should_skip_dir_name(&name) {
                 continue;

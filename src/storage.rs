@@ -183,7 +183,7 @@ fn open_verified_local_file(path: &Path) -> io::Result<File> {
             "Resolved target is not a regular local file.",
         ));
     }
-    let file = File::open(&clean)?;
+    let file = util::open_nofollow(&clean)?;
     if !file.metadata()?.file_type().is_file() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,

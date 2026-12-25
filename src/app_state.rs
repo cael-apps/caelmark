@@ -46,6 +46,7 @@ pub enum UserEvent {
     MetricsReady(metrics::MemoryMetrics),
     DiffReady(u64, DiffReadyPayload),
     HtmlExportDone(Result<String, String>),
+    ExportedFileSaved(Result<String, (String, PathBuf)>),
     FontsListed(fonts::SystemFonts),
     DiskReloadReady {
         path: PathBuf,
@@ -299,39 +300,88 @@ pub struct HtmlExportJob {
     pub git_root: Option<PathBuf>,
 }
 
-struct ExportQueueState {
-    queue: std::collections::VecDeque<HtmlExportJob>,
+#[derive(Debug)]
+pub enum ExportedFileKind {
+    Svg(String),
+    PngBase64(String),
+}
+
+enum MediaIoJob {
+    PastedImage {
+        tab_id: u64,
+        doc_version: u64,
+        doc_path: PathBuf,
+        assets_folder: String,
+        mime: String,
+        b64: String,
+    },
+    DroppedImages {
+        tab_id: u64,
+        doc_version: u64,
+        doc_path: PathBuf,
+        assets_folder: String,
+        img_paths: Vec<PathBuf>,
+    },
+    MdfileImage {
+        uri_path: String,
+        doc_dir: PathBuf,
+        git_root: Option<PathBuf>,
+        save_path: PathBuf,
+    },
+    ExportedFile {
+        kind: ExportedFileKind,
+        save_path: PathBuf,
+    },
+}
+
+struct FifoQueueState<J> {
+    queue: std::collections::VecDeque<J>,
     shutdown: bool,
 }
 
-struct FifoExportWorker {
+type JobHandler<J> = Arc<dyn Fn(J) + Send + Sync + 'static>;
+
+struct BoundedFifoWorker<J: Send + 'static> {
     name: &'static str,
-    slot: Arc<(Mutex<ExportQueueState>, Condvar)>,
+    max_queue: usize,
+    slot: Arc<(Mutex<FifoQueueState<J>>, Condvar)>,
     started: AtomicBool,
+    handler: JobHandler<J>,
 }
 
-impl FifoExportWorker {
-    fn new(name: &'static str) -> Self {
+impl<J: Send + 'static> BoundedFifoWorker<J> {
+    fn new<F>(name: &'static str, max_queue: usize, handler: F) -> Self
+    where
+        F: Fn(J) + Send + Sync + 'static,
+    {
         Self {
             name,
+            max_queue,
             slot: Arc::new((
-                Mutex::new(ExportQueueState {
+                Mutex::new(FifoQueueState {
                     queue: std::collections::VecDeque::new(),
                     shutdown: false,
                 }),
                 Condvar::new(),
             )),
             started: AtomicBool::new(false),
+            handler: Arc::new(handler),
         }
     }
 
-    fn submit<F>(&self, job: HtmlExportJob, handler: F)
-    where
-        F: Fn(HtmlExportJob) + Send + 'static,
-    {
+    fn try_submit(&self, job: J) -> bool {
+        {
+            let (lock, _) = &*self.slot;
+            let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            if guard.shutdown || guard.queue.len() >= self.max_queue {
+                return false;
+            }
+            guard.queue.push_back(job);
+        }
         if !self.started.swap(true, Ordering::AcqRel) {
             let slot_bg = Arc::clone(&self.slot);
-            let _ = std::thread::Builder::new()
+            let handler_bg = Arc::clone(&self.handler);
+            if std::thread::Builder::new()
                 .name(self.name.to_string())
                 .spawn(move || loop {
                     let next = {
@@ -346,18 +396,26 @@ impl FifoExportWorker {
                         guard.queue.pop_front()
                     };
                     if let Some(j) = next {
-                        handler(j);
+                        handler_bg(j);
                     }
-                });
+                })
+                .is_err()
+            {
+                self.started.store(false, Ordering::Release);
+                let (lock, _) = &*self.slot;
+                let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                let _ = guard.queue.pop_back();
+                return false;
+            }
         }
         let (lock, cv) = &*self.slot;
-        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-        guard.queue.push_back(job);
+        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
         cv.notify_one();
+        true
     }
 }
 
-impl Drop for FifoExportWorker {
+impl<J: Send + 'static> Drop for BoundedFifoWorker<J> {
     fn drop(&mut self) {
         let (lock, cv) = &*self.slot;
         if let Ok(mut guard) = lock.lock() {
@@ -378,12 +436,15 @@ pub struct BackgroundWorkers {
     diff: SingleSlotWorker<DiffJob>,
     disk_reload: SingleSlotWorker<DiskReloadJob>,
     fonts: SingleSlotWorker<()>,
-    html_export: FifoExportWorker,
+    html_export: BoundedFifoWorker<HtmlExportJob>,
+    media_io: BoundedFifoWorker<MediaIoJob>,
     updates_inflight: Arc<AtomicBool>,
 }
 
 impl BackgroundWorkers {
     pub fn new(proxy: tao::event_loop::EventLoopProxy<UserEvent>) -> Self {
+        let export_tx = proxy.clone();
+        let media_tx = proxy.clone();
         Self {
             proxy,
             search: SingleSlotWorker::new("caelmark-search-worker"),
@@ -395,7 +456,12 @@ impl BackgroundWorkers {
             diff: SingleSlotWorker::new("caelmark-diff-worker"),
             disk_reload: SingleSlotWorker::new("caelmark-disk-reload-worker"),
             fonts: SingleSlotWorker::new("caelmark-fonts-worker"),
-            html_export: FifoExportWorker::new("caelmark-export-worker"),
+            html_export: BoundedFifoWorker::new("caelmark-export-worker", 8, move |j| {
+                run_html_export_job(j, &export_tx);
+            }),
+            media_io: BoundedFifoWorker::new("caelmark-media-io-worker", 24, move |j| {
+                run_media_io_job(j, &media_tx);
+            }),
             updates_inflight: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -456,25 +522,23 @@ impl BackgroundWorkers {
         mime: String,
         b64: String,
     ) {
-        use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
-        use base64::Engine;
-        let tx = self.proxy.clone();
-        let _ = std::thread::Builder::new()
-            .name("caelmark-paste-img".to_string())
-            .spawn(move || {
-                let result = match BASE64_STANDARD.decode(&b64) {
-                    Ok(bytes) => {
-                        storage::save_pasted_image(&doc_path, &assets_folder, &mime, &bytes)
-                            .map_err(|e| format!("Image paste failed: {e}"))
-                    }
-                    Err(_) => Err("Invalid clipboard image data.".to_string()),
-                };
-                let _ = tx.send_event(UserEvent::PastedImageSaved {
-                    tab_id,
-                    doc_version,
-                    result,
-                });
+        if !self.media_io.try_submit(MediaIoJob::PastedImage {
+            tab_id,
+            doc_version,
+            doc_path,
+            assets_folder,
+            mime,
+            b64,
+        }) {
+            let _ = self.proxy.send_event(UserEvent::PastedImageSaved {
+                tab_id,
+                doc_version,
+                result: Err(
+                    "Too many image or export operations in progress; please wait a moment."
+                        .to_string(),
+                ),
             });
+        }
     }
 
     pub fn submit_save_dropped_images(
@@ -485,64 +549,25 @@ impl BackgroundWorkers {
         assets_folder: String,
         img_paths: Vec<PathBuf>,
     ) {
-        use std::io::Read;
-        let tx = self.proxy.clone();
-        let _ = std::thread::Builder::new()
-            .name("caelmark-drop-imgs".to_string())
-            .spawn(move || {
-                let mut saved = Vec::new();
-                let mut skipped = 0usize;
-                let mut last_err: Option<String> = None;
-                for img_path in img_paths {
-                    let read_res = (|| -> Option<Vec<u8>> {
-                        if protocol::is_unc_path_str(&img_path.to_string_lossy())
-                            || util::symlink_targets_unc(&img_path)
-                        {
-                            return None;
-                        }
-                        let orig_meta = std::fs::symlink_metadata(&img_path).ok()?;
-                        if util::is_symlink_or_reparse_path(&img_path, &orig_meta)
-                            || !orig_meta.file_type().is_file()
-                        {
-                            return None;
-                        }
-                        let clean = util::canonical_local_path(&img_path).ok()?;
-                        let file = std::fs::File::open(&clean).ok()?;
-                        let fmeta = file.metadata().ok()?;
-                        if !fmeta.file_type().is_file() || fmeta.len() > 15 * 1024 * 1024 {
-                            return None;
-                        }
-                        let mut bytes = Vec::with_capacity(fmeta.len().min(262_144) as usize);
-                        file.take(15 * 1024 * 1024 + 1)
-                            .read_to_end(&mut bytes)
-                            .ok()?;
-                        if bytes.len() > 15 * 1024 * 1024 {
-                            return None;
-                        }
-                        Some(bytes)
-                    })();
-                    match read_res {
-                        Some(bytes) => {
-                            match storage::save_pasted_image(&doc_path, &assets_folder, "", &bytes)
-                            {
-                                Ok(rel_path) => saved.push(rel_path),
-                                Err(e) => {
-                                    skipped += 1;
-                                    last_err = Some(e.to_string());
-                                }
-                            }
-                        }
-                        None => skipped += 1,
-                    }
-                }
-                let _ = tx.send_event(UserEvent::DroppedImagesSaved {
-                    tab_id,
-                    doc_version,
-                    saved,
-                    skipped,
-                    last_err,
-                });
+        let skipped = img_paths.len();
+        if !self.media_io.try_submit(MediaIoJob::DroppedImages {
+            tab_id,
+            doc_version,
+            doc_path,
+            assets_folder,
+            img_paths,
+        }) {
+            let _ = self.proxy.send_event(UserEvent::DroppedImagesSaved {
+                tab_id,
+                doc_version,
+                saved: Vec::new(),
+                skipped,
+                last_err: Some(
+                    "Too many image or export operations in progress; please wait a moment."
+                        .to_string(),
+                ),
             });
+        }
     }
 
     pub fn submit_save_mdfile_image(
@@ -552,27 +577,32 @@ impl BackgroundWorkers {
         git_root: Option<PathBuf>,
         save_path: PathBuf,
     ) {
-        let tx = self.proxy.clone();
-        let _ = std::thread::Builder::new()
-            .name("caelmark-save-img".to_string())
-            .spawn(move || {
-                let res = match protocol::resolve_mdfile_request(
-                    &uri_path,
-                    &doc_dir,
-                    git_root.as_deref(),
-                ) {
-                    Ok(media) => storage::atomic_write_file(
-                        &save_path,
-                        None,
-                        &media.bytes,
-                        protocol::MAX_MDFILE_BYTES,
-                    )
-                    .map(|_| ())
-                    .map_err(|e| (e.to_string(), save_path)),
-                    Err(e) => Err((format!("Unable to read source image ({e:?})."), save_path)),
-                };
-                let _ = tx.send_event(UserEvent::MdfileImageSaved(res));
-            });
+        let err_path = save_path.clone();
+        if !self.media_io.try_submit(MediaIoJob::MdfileImage {
+            uri_path,
+            doc_dir,
+            git_root,
+            save_path,
+        }) {
+            let _ = self.proxy.send_event(UserEvent::MdfileImageSaved(Err((
+                "Too many image or export operations in progress; please wait a moment."
+                    .to_string(),
+                err_path,
+            ))));
+        }
+    }
+
+    pub fn submit_save_exported_file(&self, kind: ExportedFileKind, save_path: PathBuf) {
+        let err_path = save_path.clone();
+        if !self
+            .media_io
+            .try_submit(MediaIoJob::ExportedFile { kind, save_path })
+        {
+            let _ = self.proxy.send_event(UserEvent::ExportedFileSaved(Err((
+                "Too many exports in progress; please wait a moment.".to_string(),
+                err_path,
+            ))));
+        }
     }
 
     pub fn submit_search(&self, job: SearchJob) {
@@ -638,10 +668,11 @@ impl BackgroundWorkers {
     }
 
     pub fn submit_html_export(&self, job: HtmlExportJob) {
-        let tx = self.proxy.clone();
-        self.html_export.submit(job, move |j| {
-            run_html_export_job(j, &tx);
-        });
+        if !self.html_export.try_submit(job) {
+            let _ = self.proxy.send_event(UserEvent::HtmlExportDone(Err(
+                "Too many HTML exports in progress; please wait a moment.".to_string(),
+            )));
+        }
     }
 
     pub fn submit_update_check(&self) {
@@ -659,6 +690,142 @@ impl BackgroundWorkers {
             });
         if res.is_err() {
             self.updates_inflight.store(false, Ordering::Release);
+        }
+    }
+}
+
+fn run_media_io_job(job: MediaIoJob, tx: &tao::event_loop::EventLoopProxy<UserEvent>) {
+    use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+    use base64::Engine;
+    use std::io::Read;
+
+    match job {
+        MediaIoJob::PastedImage {
+            tab_id,
+            doc_version,
+            doc_path,
+            assets_folder,
+            mime,
+            b64,
+        } => {
+            let result = match BASE64_STANDARD.decode(&b64) {
+                Ok(bytes) => storage::save_pasted_image(&doc_path, &assets_folder, &mime, &bytes)
+                    .map_err(|e| format!("Image paste failed: {e}")),
+                Err(_) => Err("Invalid clipboard image data.".to_string()),
+            };
+            let _ = tx.send_event(UserEvent::PastedImageSaved {
+                tab_id,
+                doc_version,
+                result,
+            });
+        }
+        MediaIoJob::DroppedImages {
+            tab_id,
+            doc_version,
+            doc_path,
+            assets_folder,
+            img_paths,
+        } => {
+            let mut saved = Vec::new();
+            let mut skipped = 0usize;
+            let mut last_err: Option<String> = None;
+            for img_path in img_paths {
+                let read_res = (|| -> Option<Vec<u8>> {
+                    if protocol::is_unc_path_str(&img_path.to_string_lossy())
+                        || util::symlink_targets_unc(&img_path)
+                    {
+                        return None;
+                    }
+                    let orig_meta = std::fs::symlink_metadata(&img_path).ok()?;
+                    if util::is_symlink_or_reparse_path(&img_path, &orig_meta)
+                        || !orig_meta.file_type().is_file()
+                    {
+                        return None;
+                    }
+                    let clean = util::canonical_local_path(&img_path).ok()?;
+                    let file = util::open_nofollow(&clean).ok()?;
+                    let fmeta = file.metadata().ok()?;
+                    if !fmeta.file_type().is_file() || fmeta.len() > 15 * 1024 * 1024 {
+                        return None;
+                    }
+                    let mut bytes = Vec::with_capacity(fmeta.len().min(262_144) as usize);
+                    file.take(15 * 1024 * 1024 + 1)
+                        .read_to_end(&mut bytes)
+                        .ok()?;
+                    if bytes.len() > 15 * 1024 * 1024 {
+                        return None;
+                    }
+                    Some(bytes)
+                })();
+                match read_res {
+                    Some(bytes) => {
+                        match storage::save_pasted_image(&doc_path, &assets_folder, "", &bytes) {
+                            Ok(rel_path) => saved.push(rel_path),
+                            Err(e) => {
+                                skipped += 1;
+                                last_err = Some(e.to_string());
+                            }
+                        }
+                    }
+                    None => skipped += 1,
+                }
+            }
+            let _ = tx.send_event(UserEvent::DroppedImagesSaved {
+                tab_id,
+                doc_version,
+                saved,
+                skipped,
+                last_err,
+            });
+        }
+        MediaIoJob::MdfileImage {
+            uri_path,
+            doc_dir,
+            git_root,
+            save_path,
+        } => {
+            let res =
+                match protocol::resolve_mdfile_request(&uri_path, &doc_dir, git_root.as_deref()) {
+                    Ok(media) => storage::atomic_write_file(
+                        &save_path,
+                        None,
+                        &media.bytes,
+                        protocol::MAX_MDFILE_BYTES,
+                    )
+                    .map(|_| ())
+                    .map_err(|e| (e.to_string(), save_path)),
+                    Err(e) => Err((format!("Unable to read source image ({e:?})."), save_path)),
+                };
+            let _ = tx.send_event(UserEvent::MdfileImageSaved(res));
+        }
+        MediaIoJob::ExportedFile { kind, save_path } => {
+            let bytes_res = match kind {
+                ExportedFileKind::Svg(utf8) => themes::sanitize_svg_export_bytes(utf8.as_bytes())
+                    .ok_or_else(|| "Invalid or unsafe SVG content.".to_string()),
+                ExportedFileKind::PngBase64(b64) => BASE64_STANDARD
+                    .decode(&b64)
+                    .ok()
+                    .filter(|bytes| {
+                        bytes.len() <= 20 * 1024 * 1024 && bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+                    })
+                    .ok_or_else(|| "Invalid PNG export data.".to_string()),
+            };
+            let outcome = match bytes_res {
+                Ok(bytes) => {
+                    match storage::atomic_write_file(&save_path, None, &bytes, 25 * 1024 * 1024) {
+                        Ok(_) => {
+                            let name = save_path
+                                .file_name()
+                                .and_then(|s| s.to_str())
+                                .unwrap_or("file");
+                            Ok(format!("Exported {name}"))
+                        }
+                        Err(e) => Err((e.to_string(), save_path)),
+                    }
+                }
+                Err(msg) => Err((msg, save_path)),
+            };
+            let _ = tx.send_event(UserEvent::ExportedFileSaved(outcome));
         }
     }
 }
@@ -3822,5 +3989,58 @@ mod tests {
             }
         );
         assert!(!st.active_tab().allow_remote_images_once);
+    }
+
+    #[test]
+    fn test_bounded_fifo_worker_order_and_backpressure() {
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        let first_started = Arc::new((Mutex::new(false), Condvar::new()));
+        let results = Arc::new((Mutex::new(Vec::<usize>::new()), Condvar::new()));
+
+        let gate_w = Arc::clone(&gate);
+        let started_w = Arc::clone(&first_started);
+        let results_w = Arc::clone(&results);
+        let worker = BoundedFifoWorker::new("caelmark-test-fifo", 2, move |id: usize| {
+            if id == 1 {
+                let (lock, cv) = &*started_w;
+                *lock.lock().unwrap() = true;
+                cv.notify_all();
+                let (glock, gcv) = &*gate_w;
+                let mut open = glock.lock().unwrap();
+                while !*open {
+                    open = gcv.wait(open).unwrap();
+                }
+            }
+            let (rlock, rcv) = &*results_w;
+            rlock.lock().unwrap().push(id);
+            rcv.notify_all();
+        });
+
+        assert!(worker.try_submit(1));
+        {
+            let (lock, cv) = &*first_started;
+            let mut started = lock.lock().unwrap();
+            while !*started {
+                started = cv.wait(started).unwrap();
+            }
+        }
+        // Worker is blocked on job 1, so max_queue=2 permits exactly jobs 2 and 3.
+        assert!(worker.try_submit(2));
+        assert!(worker.try_submit(3));
+        assert!(!worker.try_submit(4), "queue cap should reject overflow");
+
+        {
+            let (glock, gcv) = &*gate;
+            *glock.lock().unwrap() = true;
+            gcv.notify_all();
+        }
+        drop(worker);
+
+        let (rlock, rcv) = &*results;
+        let done = rlock.lock().unwrap();
+        let (done, _) = rcv
+            .wait_timeout_while(done, std::time::Duration::from_secs(5), |v| v.len() < 3)
+            .unwrap();
+        assert_eq!(*done, vec![1, 2, 3]);
     }
 }

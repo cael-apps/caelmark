@@ -149,11 +149,35 @@ mod tests {
         let katex_css = get_asset("/vendor/katex/katex.min.css").expect("katex css missing");
         assert_eq!(katex_css.mime, "text/css; charset=utf-8");
         assert!(!katex_css.bytes.is_empty());
+        let katex_css_text = std::str::from_utf8(&katex_css.bytes).unwrap();
+        assert!(katex_css_text.contains("0.19.1"));
+        // Verify every .woff2 font referenced by katex.min.css is embedded and served.
+        let mut woff2_count = 0usize;
+        let mut search_from = 0usize;
+        while let Some(rel) = katex_css_text[search_from..].find("fonts/") {
+            let start = search_from + rel + "fonts/".len();
+            let Some(end_rel) = katex_css_text[start..].find(')') else {
+                break;
+            };
+            let candidate = &katex_css_text[start..start + end_rel];
+            if let Some(font_file) = candidate.strip_suffix(".woff2") {
+                let full_name = format!("{font_file}.woff2");
+                let asset_path = format!("/vendor/katex/fonts/{full_name}");
+                let f = get_asset(&asset_path)
+                    .unwrap_or_else(|| panic!("missing embedded font {asset_path}"));
+                assert_eq!(f.mime, "font/woff2");
+                assert!(!f.bytes.is_empty());
+                woff2_count += 1;
+            }
+            search_from = start + end_rel + 1;
+        }
+        assert_eq!(woff2_count, 20);
 
         let katex_js = get_asset("/vendor/katex/katex.min.js").expect("katex js missing");
         assert_eq!(katex_js.mime, "application/javascript; charset=utf-8");
         let katex_text = std::str::from_utf8(&katex_js.bytes).unwrap();
         assert!(katex_text.contains("katex"));
+        assert!(katex_text.contains("0.19.1"));
 
         let font = get_asset("/vendor/katex/fonts/KaTeX_Main-Regular.woff2").expect("font missing");
         assert_eq!(font.mime, "font/woff2");
@@ -163,6 +187,7 @@ mod tests {
         assert_eq!(mermaid_js.mime, "application/javascript; charset=utf-8");
         let mermaid_text = std::str::from_utf8(&mermaid_js.bytes).unwrap();
         assert!(mermaid_text.contains("mermaid"));
+        assert!(mermaid_text.contains("11.17.2"));
 
         assert!(get_asset("/nonexistent.txt").is_none());
     }

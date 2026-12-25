@@ -228,8 +228,21 @@ impl MdfilePool {
     }
 
     fn submit(&self, job: MdfileJob) {
+        const MAX_MDFILE_QUEUE: usize = 128;
         let (lock, cv) = &*self.queue;
         let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.len() >= MAX_MDFILE_QUEUE {
+            drop(guard);
+            job.responder.respond(build_http_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "text/plain; charset=utf-8",
+                Cow::Borrowed(b"Too many pending media requests"),
+                Some("default-src 'none'"),
+                true,
+                false,
+            ));
+            return;
+        }
         guard.push_back(job);
         cv.notify_one();
     }

@@ -20,7 +20,7 @@ html[data-theme="light"] {
   --shadow: 0 8px 24px rgba(74, 57, 39, 0.14);
   --find-bg: #f8e3a3;
   --find-active-bg: #d9822b;
-  --find-active-fg: #ffffff;
+  --find-active-fg: #1c1610;
   --alert-note: #2f6f9f;
   --alert-tip: #2c7745;
   --alert-important: #7a4c9e;

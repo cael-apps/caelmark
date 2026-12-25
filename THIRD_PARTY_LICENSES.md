@@ -6,8 +6,8 @@ CaelMark embeds the following offline frontend libraries inside the release bina
 
 | Project | Version | License | Source |
 | --- | --- | --- | --- |
-| **KaTeX** (CSS, JS, WOFF2 fonts) | `0.16.21` | MIT License | https://github.com/KaTeX/KaTeX |
-| **Mermaid** | `11.12.0` | MIT License | https://github.com/mermaid-js/mermaid |
+| **KaTeX** (CSS, JS, WOFF2 fonts) | `0.19.1` | MIT License | https://github.com/KaTeX/KaTeX |
+| **Mermaid** | `11.17.2` | MIT License | https://github.com/mermaid-js/mermaid |
 
 ## Rust Crates (`Cargo.toml`)
 

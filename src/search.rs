@@ -70,7 +70,7 @@ fn read_searchable_text(path: &Path) -> Option<String> {
     if meta.len() > MAX_SEARCH_FILE_BYTES {
         return None;
     }
-    let file = std::fs::File::open(path).ok()?;
+    let file = util::open_nofollow(path).ok()?;
     let mut bytes = Vec::with_capacity(meta.len().min(65536) as usize);
     file.take(MAX_SEARCH_FILE_BYTES + 1)
         .read_to_end(&mut bytes)

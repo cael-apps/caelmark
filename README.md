@@ -13,7 +13,7 @@ Open `.md`, `.markdown`, `.mdown`, and `.mkd` files directly from your file mana
 ## Highlights
 
 - **Single Portable Binary (~7 MB):** Pure Rust backend (`tao`, `wry`, `comrak`, `syntect` + `two-face`, `ammonia`, `notify`, DirectWrite on Windows / Fontconfig on Linux) using WebView2 on Windows and WebKitGTK 4.1 on Linux. Supports x64 and ARM64 on both Windows and Linux.
-- **100% Offline & Zero Telemetry:** KaTeX (`0.16.21`, including WOFF2 fonts) and Mermaid (`11.12.0`) are embedded in the binary and injected lazily only when a document uses math or diagrams. No background network calls.
+- **100% Offline & Zero Telemetry:** KaTeX (`0.19.1`, including WOFF2 fonts) and Mermaid (`11.17.2`) are embedded in the binary and injected lazily only when a document uses math or diagrams. No background network calls.
 - **Full Modern Markdown Fidelity:**
   - CommonMark + GFM tables, read-only task lists, strikethrough, autolinks, footnotes, superscript/subscript, description lists, heading anchors, and YAML frontmatter (collapsible metadata strip).
   - Extended syntax highlighting via `syntect` + `two-face` (`OneHalfLight` / `OneHalfDark`) with instant theme recoloring and hover Copy buttons.
@@ -49,6 +49,7 @@ Opening untrusted READMEs and downloaded `.md` files should be safe by default:
 6. **Strict Offline Mode (Optional):** Enable **Strict Offline Mode** in **Preferences → Security** to strip `https:` from the CSP `img-src` directive so remote images and tracking pixels cannot make network requests.
 7. **External Link Confirmation (Optional):** Enable **Confirm before opening external links** in **Preferences → Security** to prompt with the exact destination URL before opening `http://`, `https://`, or `mailto:` links.
 8. **Safe Atomic Saves & Local-Only Drafts:** Unsaved editor buffers stay strictly in memory (never written to external temp or cache folders). Saving verifies target paths against UNC, device, reserved-name, and symlink/reparse escapes, preserves `CRLF`/`LF` line endings and UTF-8 BOM, enforces size limits, and writes via a same-directory temp file + `sync_all` + atomic rename with automatic cleanup on failure.
+9. **Mermaid Diagram Isolation (Future Worker Migration):** Mermaid (`11.17.2`) renders with `securityLevel: "strict"`, `htmlLabels: false`, nonce-locked CSP, and strict SVG re-sanitization inside a Shadow DOM. Because Mermaid v11 briefly mounts a scratch layout container in the light DOM, migrating diagram rendering into a dedicated offline Web Worker is planned once Mermaid v13's DOM-free core matures (keeping `frame-src 'none'` intact).
 
 ---
 

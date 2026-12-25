@@ -92,6 +92,7 @@
   let scrollSyncTimer = 0;
   let katexLoadPromise = null;
   let mermaidLoadPromise = null;
+  let copyListenerWired = false;
   let activePopover = null;
   let popoverReturnAnchorId = null;
   let popoverReturnFocus = null;
@@ -357,7 +358,7 @@
     if (kind === "katex") {
       if (window.katex) return Promise.resolve();
       if (katexLoadPromise) return katexLoadPromise;
-      if (!document.querySelector('link[data-vendor="katex-css"]')) {
+      if (!document.querySelector('link[href*="/vendor/katex/katex.min.css"]')) {
         const link = document.createElement("link");
         link.rel = "stylesheet";
         link.href = "/vendor/katex/katex.min.css";
@@ -1995,7 +1996,7 @@
         <div class="ed-find-row">
           <input id="ed-find-input" type="search" placeholder="Find…" aria-label="Find in editor">
           <button class="ed-btn" id="ed-find-case" type="button" title="Match case" aria-label="Match case" aria-pressed="false">Aa</button>
-          <span id="ed-find-count" role="status" aria-live="polite">0 / 0</span>
+          <span id="ed-find-count" role="status" aria-atomic="true">0 / 0</span>
           <button class="ed-btn" id="ed-find-prev" type="button" title="Previous match" aria-label="Previous match">↑</button>
           <button class="ed-btn" id="ed-find-next" type="button" title="Next match" aria-label="Next match">↓</button>
           <button class="ed-btn" id="ed-find-close" type="button" title="Close (Esc)" aria-label="Close find and replace">✕</button>
@@ -2767,7 +2768,7 @@
           ? `Close ${escapeHtml(t.title)} (unsaved changes)`
           : `Close ${escapeHtml(t.title)}`;
         return `<div class="tab-wrapper ${t.active ? "active" : ""}" data-wrap-tab-id="${tabId}">
-          <button class="tab-item ${t.active ? "active" : ""}" data-tab-id="${tabId}" type="button" role="tab" aria-selected="${t.active ? "true" : "false"}" aria-controls="${controlsId}" tabindex="${t.active ? "0" : "-1"}" title="${escapeHtml(tooltip)}">
+          <button class="tab-item ${t.active ? "active" : ""}" data-tab-id="${tabId}" type="button" role="tab" aria-selected="${t.active ? "true" : "false"}" aria-controls="${controlsId}" aria-keyshortcuts="Delete Control+W" tabindex="${t.active ? "0" : "-1"}" title="${escapeHtml(tooltip)}">
             ${dirtyDot}<span class="tab-title">${escapeHtml(t.title)}</span>
           </button>
           ${tabs.length >= 2 ? `<button class="tab-close" type="button" tabindex="-1" data-close-id="${tabId}" title="Close Tab (Ctrl+W)" aria-label="${closeLabel}">×</button>` : ""}
@@ -3290,7 +3291,7 @@
         openNewUntitledDocument();
       });
       pop.querySelector("#fm-open")?.addEventListener("click", () => {
-        closePopover();
+        closePopover(true);
         postIpc("open_file_dialog", editorPayloadFields());
       });
       pop.querySelector("#fm-new-tab")?.addEventListener("click", () => {
@@ -3298,32 +3299,32 @@
         postIpc("new_tab", { from_scroll_y: currentScrollY(), ...editorPayloadFields() });
       });
       pop.querySelector("#fm-save")?.addEventListener("click", () => {
-        closePopover();
+        closePopover(true);
         saveCurrentDocument(false);
       });
       pop.querySelector("#fm-save-as")?.addEventListener("click", () => {
-        closePopover();
+        closePopover(true);
         saveCurrentDocument(true);
       });
       pop.querySelector("#fm-close-tab")?.addEventListener("click", () => {
-        closePopover();
+        closePopover(true);
         const active = (state.tabs || []).find((t) => t.active);
         if (active) postIpc("close_tab", { id: active.id, ...editorPayloadFields() });
       });
       pop.querySelector("#fm-reveal")?.addEventListener("click", () => {
-        closePopover();
+        closePopover(true);
         postIpc("reveal_current_file");
       });
       pop.querySelector("#fm-export-html")?.addEventListener("click", () => {
-        closePopover();
+        closePopover(true);
         postIpc("export_html", editorPayloadFields());
       });
       pop.querySelector("#fm-export-portable")?.addEventListener("click", () => {
-        closePopover();
+        closePopover(true);
         postIpc("export_portable_html", editorPayloadFields());
       });
       pop.querySelector("#fm-print")?.addEventListener("click", () => {
-        closePopover();
+        closePopover(true);
         setTimeout(() => triggerPrint(), 30);
       });
       pop.querySelector("#fm-clear-recent")?.addEventListener("click", () => {
@@ -3365,23 +3366,23 @@
 
       pop.querySelector("#em-copy")?.addEventListener("click", () => {
         if (sel) copyText(sel);
-        closePopover();
+        closePopover(true);
       });
       pop.querySelector("#em-copy-md")?.addEventListener("click", () => {
-        closePopover();
+        closePopover(true);
         ensureRawMarkdown(() => copyText(state.raw_markdown || "", null, "Raw Markdown copied to clipboard"));
       });
       pop.querySelector("#em-copy-rich")?.addEventListener("click", () => {
+        closePopover(true);
         copyAsRichText();
-        closePopover();
       });
       pop.querySelector("#em-copy-html")?.addEventListener("click", () => {
+        closePopover(true);
         copyDocumentHtml();
-        closePopover();
       });
       pop.querySelector("#em-copy-path")?.addEventListener("click", () => {
         if (state.file_path) copyText(state.file_path);
-        closePopover();
+        closePopover(true);
       });
       pop.querySelector("#em-find")?.addEventListener("click", () => {
         closePopover(true);
@@ -3483,7 +3484,7 @@
         openCommandPalette();
       });
       pop.querySelector("#vm-mode-read")?.addEventListener("click", () => {
-        closePopover();
+        closePopover(true);
         setViewMode("read");
       });
       pop.querySelector("#vm-mode-split")?.addEventListener("click", () => {
@@ -3499,15 +3500,15 @@
         requestDiffModal("unsaved");
       });
       pop.querySelector("#vm-source")?.addEventListener("click", () => {
-        closePopover();
+        closePopover(true);
         toggleSourceView();
       });
       pop.querySelector("#vm-toc")?.addEventListener("click", () => {
-        closePopover();
+        closePopover(true);
         toggleToc();
       });
       pop.querySelector("#vm-files")?.addEventListener("click", () => {
-        closePopover();
+        closePopover(true);
         toggleFilesSidebar();
       });
       pop.querySelector("#vm-search")?.addEventListener("click", () => {
@@ -3515,7 +3516,7 @@
         openWorkspaceSearch();
       });
       pop.querySelector("#vm-zen")?.addEventListener("click", () => {
-        closePopover();
+        closePopover(true);
         toggleZenMode();
       });
       const refreshMenuZoomLabel = () => {
@@ -3556,11 +3557,11 @@
         openPopover("menu_view", anchorId, "vm-pin");
       });
       pop.querySelector("#vm-fullscreen")?.addEventListener("click", () => {
-        closePopover();
+        closePopover(true);
         postIpc("toggle_fullscreen");
       });
       pop.querySelector("#vm-toolbar")?.addEventListener("click", () => {
-        closePopover();
+        closePopover(true);
         updateConfig({ toolbar_visible: !state.config.toolbar_visible });
         announce(state.config.toolbar_visible ? "Toolbar shown" : "Toolbar hidden");
       });
@@ -5110,7 +5111,9 @@
           displayMode,
           throwOnError: false,
           trust: false,
+          strict: "ignore",
           maxSize: 20,
+          maxExpand: 1000,
         });
         el.dataset.katexDone = "1";
       } catch (_) {}
@@ -5181,8 +5184,11 @@
     const vb = svgEl.viewBox?.baseVal;
     const width = Math.max(1, Math.ceil((vb && vb.width > 0 ? vb.width : rect.width) || 600));
     const height = Math.max(1, Math.ceil((vb && vb.height > 0 ? vb.height : rect.height) || 400));
-    // Clamp proportionally so wide or tall diagrams never distort aspect ratio.
-    const scale = Math.min(2, 8192 / width, 8192 / height);
+    // Clamp proportionally by both axis length (8192 px) and total pixel area (16 MP)
+    // so large square diagrams never allocate ~268 MB transient RGBA bitmaps.
+    const maxPixels = 16 * 1024 * 1024;
+    const pixelScale = Math.sqrt(maxPixels / (width * height));
+    const scale = Math.min(2, 8192 / width, 8192 / height, pixelScale);
     const outW = Math.max(1, Math.round(width * scale));
     const outH = Math.max(1, Math.round(height * scale));
     const bytes = new TextEncoder().encode(svgText);
@@ -5218,32 +5224,43 @@
   }
 
   function mermaidAccessibleLabel(svg, idx) {
-    if (!svg) return `Mermaid diagram ${idx + 1}, open zoomed view`;
+    if (!svg) return `Mermaid diagram ${idx + 1}`;
     const titleText = svg.querySelector("title")?.textContent?.trim() || "";
     const descText = svg.querySelector("desc")?.textContent?.trim() || "";
     if (titleText && descText) {
-      return `Mermaid diagram: ${titleText} — ${descText} (open zoomed view)`;
+      return `Mermaid diagram: ${titleText} — ${descText}`;
     }
-    if (titleText) return `Mermaid diagram: ${titleText} (open zoomed view)`;
-    if (descText) return `Mermaid diagram: ${descText} (open zoomed view)`;
-    return `Mermaid diagram ${idx + 1}, open zoomed view`;
+    if (titleText) return `Mermaid diagram: ${titleText}`;
+    if (descText) return `Mermaid diagram: ${descText}`;
+    return `Mermaid diagram ${idx + 1}`;
   }
 
   function decorateMermaidBlock(el, svg, idx) {
-    // Keep the interactive stage button and export actions as siblings (never nested inside a
-    // `role="button"` container) for strict ARIA 1.2 compliance.
+    // Use `role="group"` (never `role="button"`) on the diagram stage so screen readers can
+    // traverse the Shadow DOM SVG `<title>`, `<desc>`, and node/edge labels; expose zoom as
+    // a sibling button inside `.mermaid-actions`.
     el.removeAttribute("tabindex");
     el.removeAttribute("role");
     el.removeAttribute("aria-label");
     const stage = el.querySelector(".mermaid-stage");
     if (stage) {
-      stage.setAttribute("role", "button");
-      stage.setAttribute("tabindex", "0");
+      stage.removeAttribute("tabindex");
+      stage.setAttribute("role", "group");
       stage.setAttribute("aria-label", mermaidAccessibleLabel(svg, idx));
     }
     const baseName = exportBaseName(`diagram-${idx + 1}`);
     const actions = document.createElement("div");
     actions.className = "mermaid-actions";
+    const btnZoom = document.createElement("button");
+    btnZoom.type = "button";
+    btnZoom.className = "mermaid-action-btn";
+    btnZoom.textContent = "Zoom";
+    btnZoom.title = "Open zoomed diagram viewer";
+    btnZoom.setAttribute("aria-label", `Zoom Mermaid diagram ${idx + 1}`);
+    btnZoom.addEventListener("click", (e) => {
+      e.stopPropagation();
+      openLightboxFromMermaid(el);
+    });
     const btnSvg = document.createElement("button");
     btnSvg.type = "button";
     btnSvg.className = "mermaid-action-btn";
@@ -5262,6 +5279,7 @@
       e.stopPropagation();
       exportMermaidPng(svg, baseName);
     });
+    actions.appendChild(btnZoom);
     actions.appendChild(btnSvg);
     actions.appendChild(btnPng);
     el.appendChild(actions);
@@ -5417,9 +5435,8 @@
         }
       }
     } catch (_) {}
-    const tpl = document.createElement("template");
-    tpl.innerHTML = String(svgMarkup || "");
-    return tpl.content.querySelector("svg");
+    // Fail closed on XML parser errors — never fall back to HTML5 `<template>.innerHTML`.
+    return null;
   }
 
   function mountMermaidSvg(el, svg) {
@@ -5486,12 +5503,17 @@
       secure: MERMAID_SECURE_KEYS,
       themeCSS: "",
       htmlLabels: false,
-      flowchart: { htmlLabels: false },
     });
 
-    // Render each diagram individually into a detached string via `mermaid.render()` and
-    // sanitize BEFORE attaching to the document, so a syntax error in one diagram never causes
-    // other diagrams to bypass sanitization or leak into the light DOM.
+    // Note (Mermaid 11.17.2): `mermaid.render()` temporarily attaches a scratch container
+    // (`#d${renderId}`) to the light DOM (`document.body`) for layout measurement before
+    // returning SVG markup (orphans are removed in `catch`). Today this is mitigated by
+    // `securityLevel: "strict"`, `secure: MERMAID_SECURE_KEYS`, `htmlLabels: false`,
+    // nonce-locked `script-src`, `connect-src 'none'`, `frame-src 'none'`, and Strict Offline
+    // Mode, followed by fail-closed `parseDetachedSvg` + `sanitizeMermaidSvg` + Shadow DOM mount.
+    // TODO(mermaid-v13): Migrate Mermaid rendering into a dedicated offline Web Worker once
+    // Mermaid v13's DOM-free core matures into a single-file bundle, removing the transient
+    // light-DOM mount without weakening `frame-src 'none'`.
     return (async () => {
       for (const { el, idx, src, cacheKey } of uncached) {
         if (!el.isConnected) continue;
@@ -6122,7 +6144,8 @@
       }
 
       const img = e.target.closest("img");
-      if (img && !img.closest("a[href]")) {
+      const isDecorative = img && img.hasAttribute("alt") && img.getAttribute("alt") === "";
+      if (img && !isDecorative && !img.closest("a[href]")) {
         openLightboxFromImage(img);
         return;
       }
@@ -6135,8 +6158,8 @@
       }
     });
 
-    if (!document._caelmarkCopyWired) {
-      document._caelmarkCopyWired = true;
+    if (!copyListenerWired) {
+      copyListenerWired = true;
       document.addEventListener("copy", (e) => {
         const active = document.activeElement;
         if (
@@ -6144,7 +6167,7 @@
           (active.id === "editor-textarea" ||
             active.tagName === "INPUT" ||
             active.tagName === "TEXTAREA" ||
-            active.closest("#source-view, .modal-backdrop:not(.hidden), #lightbox:not(.hidden)"))
+            active.closest('#source-view, [aria-modal="true"]:not(.hidden), #lightbox:not(.hidden)'))
         ) {
           return;
         }
@@ -6240,9 +6263,9 @@
     queryElementsInScope("img", scopeNodes).forEach((img) => {
       const inLink = !!img.closest("a[href]");
       const isDecorative = img.hasAttribute("alt") && img.getAttribute("alt") === "";
-      const zoomable = !inLink;
+      const zoomable = !inLink && !isDecorative;
       img.classList.toggle("zoomable", zoomable);
-      if (zoomable && !isDecorative) {
+      if (zoomable) {
         if (!img.parentElement?.classList.contains("img-zoom-btn")) {
           const btn = document.createElement("button");
           btn.type = "button";
@@ -6251,6 +6274,10 @@
           img.parentNode?.insertBefore(btn, img);
           btn.appendChild(img);
         }
+      } else if (img.parentElement?.classList.contains("img-zoom-btn")) {
+        const btn = img.parentElement;
+        btn.parentNode?.insertBefore(img, btn);
+        btn.remove();
       }
       img.removeAttribute("tabindex");
       img.removeAttribute("role");
@@ -6615,7 +6642,7 @@
         btn.addEventListener("click", (ev) => {
           ev.stopPropagation();
           const idx = Number(btn.getAttribute("data-cm-idx"));
-          closeContextMenu();
+          closeContextMenu(true);
           items[idx]?.fn?.();
         });
       });
@@ -6874,7 +6901,7 @@
           <label class="prefs-row-label" for="pref-assets-folder"><span>Pasted Image Folder</span></label>
           <input class="ws-filter-input" id="pref-assets-folder" type="text" value="${escapeHtml(cfg.image_assets_folder || "assets")}" maxlength="48" spellcheck="false">
           <div class="prefs-desc">Single relative subfolder name next to the current Markdown file (letters, digits, <code>-</code>, <code>_</code>, <code>.</code>; no slashes).</div>
-          <div class="prefs-notice" id="pref-assets-feedback" role="status" aria-live="polite"></div>
+          <div class="prefs-notice" id="pref-assets-feedback" role="status" aria-atomic="true"></div>
         </div>
         <div class="prefs-row">
           <label class="pop-check">
@@ -6963,7 +6990,7 @@
             <button class="about-btn about-btn-primary" id="pref-save-exts" type="button" ${openSafe ? "" : "disabled"}>Apply Extensions</button>
             <button class="about-btn" id="pref-reset-exts" type="button" ${openSafe ? "" : "disabled"}>Reset to Defaults</button>
           </div>
-          <div class="prefs-notice" id="pref-ext-feedback" role="status" aria-live="polite"></div>
+          <div class="prefs-notice" id="pref-ext-feedback" role="status" aria-atomic="true"></div>
         </div>
       `;
     } else if (prefsTab === "print") {
@@ -7020,7 +7047,7 @@
     modal.innerHTML = `
       <div class="prefs-card">
         <div class="prefs-header">
-          <h2>Preferences</h2>
+          <h2 id="prefs-modal-title">Preferences</h2>
           <button class="tb-btn" id="prefs-close" title="Close (Esc)" aria-label="Close preferences" type="button">✕</button>
         </div>
         <div class="prefs-body">
@@ -7055,17 +7082,21 @@
     // Appearance events
     modal.querySelectorAll("[data-theme-mode]").forEach((btn) => {
       btn.addEventListener("click", () => {
+        const label = btn.textContent?.trim() || "";
         updateConfig({ theme: btn.getAttribute("data-theme-mode") });
         renderPrefsModal();
+        announce(`Theme mode: ${label}`);
       });
     });
     modal.querySelector("#pref-color-theme")?.addEventListener("change", (e) => {
       const themeId = e.target.value;
+      const label = e.target.selectedOptions?.[0]?.textContent?.trim() || themeId;
       const themeLink = document.getElementById("theme-css");
       if (themeLink) {
         themeLink.href = `/theme.css?id=${encodeURIComponent(themeId)}&v=${Date.now()}`;
       }
       updateConfig({ color_theme: themeId });
+      announce(`Color theme: ${label}`);
       if (state.has_mermaid) {
         setTimeout(() => renderMermaid(), 60);
       }
@@ -7131,8 +7162,16 @@
     });
     modal.querySelectorAll("[data-pref-width]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        updateConfig({ reading_width: btn.getAttribute("data-pref-width") });
+        const width = btn.getAttribute("data-pref-width");
+        const labels = {
+          narrow: "Narrow",
+          standard: "Standard",
+          wide: "Wide",
+          full: "Full",
+        };
+        updateConfig({ reading_width: width });
         renderPrefsModal();
+        announce(`Reading width: ${labels[width] || width || ""}`);
       });
     });
     modal.querySelector("#pref-source-wrap")?.addEventListener("change", (e) => {
@@ -7157,8 +7196,10 @@
     // Behavior events
     modal.querySelectorAll("[data-pref-view-mode]").forEach((btn) => {
       btn.addEventListener("click", () => {
+        const label = btn.textContent?.trim() || "";
         updateConfig({ view_mode: btn.getAttribute("data-pref-view-mode") });
         renderPrefsModal();
+        announce(`Default view mode: ${label}`);
       });
     });
     modal.querySelector("#pref-open-tabs")?.addEventListener("change", (e) => {
@@ -7178,8 +7219,10 @@
     });
     modal.querySelectorAll("[data-pref-tb-path]").forEach((btn) => {
       btn.addEventListener("click", () => {
+        const label = btn.textContent?.trim() || "";
         updateConfig({ title_bar_path: btn.getAttribute("data-pref-tb-path") });
         renderPrefsModal();
+        announce(`Title bar file path: ${label}`);
       });
     });
     modal.querySelector("#pref-show-metrics")?.addEventListener("change", (e) => {
@@ -7193,8 +7236,10 @@
     });
     modal.querySelectorAll("[data-pref-tab-eviction]").forEach((btn) => {
       btn.addEventListener("click", () => {
+        const label = btn.textContent?.trim() || "";
         updateConfig({ inactive_tab_eviction: btn.getAttribute("data-pref-tab-eviction") });
         renderPrefsModal();
+        announce(`Unload inactive tab renders: ${label}`);
       });
     });
     modal.querySelector("#pref-typewriter")?.addEventListener("change", (e) => {
@@ -7227,12 +7272,10 @@
           const msg = `Adjusted invalid folder name to "${sanitized}" (single subfolder without slashes or reserved names).`;
           fb.className = "prefs-notice warn";
           fb.textContent = msg;
-          announce(msg);
         } else {
           const msg = `Saved image folder "${sanitized}".`;
           fb.className = "prefs-notice";
           fb.textContent = msg;
-          announce(msg);
         }
       }
     });
@@ -7298,12 +7341,10 @@
           const msg = `${notes.join(" ")} Saved ${cleaned.length} allowed extension(s).`;
           fb.className = "prefs-notice warn";
           fb.textContent = msg;
-          announce(msg);
         } else {
           const msg = `Saved ${cleaned.length} allowed extension(s).`;
           fb.className = "prefs-notice";
           fb.textContent = msg;
-          announce(msg);
         }
       }
     });
@@ -7318,7 +7359,6 @@
         fb.className = "prefs-notice";
         fb.textContent = msg;
       }
-      announce(msg);
     });
 
     // Print events
@@ -7350,8 +7390,10 @@
     });
     modal.querySelectorAll("[data-pref-margin]").forEach((btn) => {
       btn.addEventListener("click", () => {
+        const label = btn.textContent?.trim() || "";
         updateConfig({ print: { margins: btn.getAttribute("data-pref-margin") } });
         renderPrefsModal();
+        announce(`Print page margins: ${label}`);
       });
     });
 
@@ -7394,7 +7436,7 @@
       <div class="about-card">
         <div class="about-header">
           <div class="about-title-row">
-            <h2 class="about-title">CaelMark</h2>
+            <h2 class="about-title" id="about-modal-title">CaelMark</h2>
             <span class="about-version">v${ver}</span>
           </div>
           <button class="tb-btn" id="about-close" type="button" title="Close (Esc)" aria-label="Close about dialog">✕</button>
@@ -7404,7 +7446,7 @@
           <button class="about-btn about-btn-primary" id="btn-check-updates" type="button">Check for Updates…</button>
           <button class="about-btn" id="btn-about-repo" type="button">GitHub Repository</button>
         </div>
-        <div class="about-update-status hidden" id="about-update-status" role="status" aria-live="polite"></div>
+        <div class="about-update-status hidden" id="about-update-status" role="status" aria-atomic="true"></div>
         <div class="about-credits">
           Licensed under MIT. Built with Rust, tao/wry (${isWindows ? "WebView2" : "WebKitGTK"}), comrak, syntect/two-face, ammonia, KaTeX, and Mermaid.
         </div>
@@ -7731,7 +7773,6 @@
               editorEscArmed = false;
               const msg = editorTabMovesFocus ? "Tab key moves focus" : "Tab key indents text";
               showToast(msg);
-              announce(msg);
             },
           },
           {
@@ -8213,7 +8254,6 @@
         editorEscArmed = false;
         const msg = editorTabMovesFocus ? "Tab key moves focus" : "Tab key indents text";
         showToast(msg);
-        announce(msg);
         return;
       }
       if (ctrl && !e.shiftKey && key === "n") {

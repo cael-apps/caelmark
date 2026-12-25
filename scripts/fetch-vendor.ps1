@@ -1,7 +1,7 @@
 $ErrorActionPreference = "Stop"
 
-$katexVer = "0.16.21"
-$mermaidVer = "11.12.0"
+$katexVer = "0.19.1"
+$mermaidVer = "11.17.2"
 
 $katexDir = Join-Path $PSScriptRoot "..\assets\vendor\katex"
 $fontsDir = Join-Path $katexDir "fonts"

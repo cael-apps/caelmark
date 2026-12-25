@@ -957,17 +957,36 @@ fn main() {
             .spawn(move || {
                 cleanup_stale_ephemeral_profiles();
                 let mut probe = read_state(&prune_shared).config.clone();
+                let orig_recent: std::collections::HashSet<String> =
+                    probe.recent_files.iter().cloned().collect();
+                let orig_scroll: std::collections::HashSet<String> = probe
+                    .scroll_positions
+                    .iter()
+                    .map(|e| e.path.clone())
+                    .collect();
                 if probe.prune_missing_recent_files() {
-                    let kept_recent = probe.recent_files.clone();
-                    let kept_scroll = probe.scroll_positions.clone();
-                    {
-                        let mut st = write_state(&prune_shared);
-                        st.config.recent_files = kept_recent;
-                        st.config.scroll_positions = kept_scroll;
+                    let kept_recent: std::collections::HashSet<String> =
+                        probe.recent_files.into_iter().collect();
+                    let kept_scroll: std::collections::HashSet<String> =
+                        probe.scroll_positions.into_iter().map(|e| e.path).collect();
+                    let removed_recent: std::collections::HashSet<String> =
+                        orig_recent.difference(&kept_recent).cloned().collect();
+                    let removed_scroll: std::collections::HashSet<String> =
+                        orig_scroll.difference(&kept_scroll).cloned().collect();
+                    if !removed_recent.is_empty() || !removed_scroll.is_empty() {
+                        {
+                            let mut st = write_state(&prune_shared);
+                            st.config
+                                .recent_files
+                                .retain(|p| !removed_recent.contains(p));
+                            st.config
+                                .scroll_positions
+                                .retain(|e| !removed_scroll.contains(&e.path));
+                        }
+                        config::schedule_update_at(&prune_cfg_path, |cfg| {
+                            cfg.prune_missing_recent_files();
+                        });
                     }
-                    config::schedule_update_at(&prune_cfg_path, |cfg| {
-                        cfg.prune_missing_recent_files();
-                    });
                 }
             });
     }
@@ -982,8 +1001,34 @@ fn main() {
     let mut next_dialog_id: u64 = 1;
     let mut last_update_release_url: Option<String> = None;
 
+    let mut webview = Some(webview);
+    let mut web_context = Some(web_context);
+
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
+
+        if let Event::LoopDestroyed = event {
+            config::flush_pending_saves();
+            drop(webview.take());
+            drop(web_context.take());
+            if let Some(ref dir) = ephemeral_dir_to_clean {
+                // WebView2's child processes release directory locks asynchronously right
+                // after the controller drops; retry briefly and rely on
+                // `cleanup_stale_ephemeral_profiles()` for any rare leftover/crash recovery.
+                for attempt in 0..4 {
+                    if std::fs::remove_dir_all(dir).is_ok() || !dir.exists() {
+                        break;
+                    }
+                    if attempt < 3 {
+                        std::thread::sleep(std::time::Duration::from_millis(50));
+                    }
+                }
+            }
+            return;
+        }
+        let Some(webview) = webview.as_ref() else {
+            return;
+        };
 
         match event {
             Event::WindowEvent {
@@ -1133,7 +1178,7 @@ fn main() {
                         config_path: &config_path,
                         watcher: &mut watcher,
                         window: &window,
-                        webview: &webview,
+                        webview,
                         hwnd,
                         proxy: &proxy,
                         pipe_name: &pipe_name,
@@ -1181,7 +1226,7 @@ fn main() {
                         config_path: &config_path,
                         watcher: &mut watcher,
                         window: &window,
-                        webview: &webview,
+                        webview,
                         hwnd,
                         proxy: &proxy,
                         pipe_name: &pipe_name,
@@ -1243,7 +1288,7 @@ fn main() {
                             config_path: &config_path,
                             watcher: &mut watcher,
                             window: &window,
-                            webview: &webview,
+                            webview,
                             hwnd,
                             proxy: &proxy,
                             pipe_name: &pipe_name,
@@ -1278,7 +1323,7 @@ fn main() {
                         config_path: &config_path,
                         watcher: &mut watcher,
                         window: &window,
-                        webview: &webview,
+                        webview,
                         hwnd,
                         proxy: &proxy,
                         pipe_name: &pipe_name,
@@ -1410,7 +1455,24 @@ fn main() {
                     ));
                 }
                 Err(err_desc) => {
-                    show_app_notice(&webview, "error", "Export Failed", err_desc, None);
+                    show_app_notice(webview, "error", "Export Failed", err_desc, None);
+                }
+            },
+            Event::UserEvent(UserEvent::ExportedFileSaved(result)) => match result {
+                Ok(msg) => {
+                    let json = template::safe_json_for_script_tag(&msg);
+                    let _ = webview.evaluate_script(&format!(
+                        "window.__caelmarkToast && window.__caelmarkToast({json});"
+                    ));
+                }
+                Err((err_desc, save_path)) => {
+                    show_app_notice(
+                        webview,
+                        "error",
+                        "Export Failed",
+                        err_desc,
+                        Some(save_path.display().to_string()),
+                    );
                 }
             },
             Event::UserEvent(UserEvent::FontsListed(list)) => {
@@ -1478,7 +1540,7 @@ fn main() {
             }
             Event::UserEvent(UserEvent::MdfileImageSaved(Err((msg, save_path)))) => {
                 show_app_notice(
-                    &webview,
+                    webview,
                     "error",
                     "Save Image Failed",
                     msg,
@@ -1494,7 +1556,7 @@ fn main() {
                 DiskReloadWorkerOutcome::ReadFailed(err) => {
                     if force_full {
                         show_app_notice(
-                            &webview,
+                            webview,
                             "error",
                             "Unable to Reload File",
                             err,
@@ -1519,7 +1581,7 @@ fn main() {
                     }
                 }
                 DiskReloadWorkerOutcome::Rendered { loaded, doc } => {
-                    commit_disk_reload(&shared, &window, &webview, &path, force_full, loaded, doc);
+                    commit_disk_reload(&shared, &window, webview, &path, force_full, loaded, doc);
                 }
             },
             Event::UserEvent(UserEvent::ImageFilesDropped(img_paths)) => {
@@ -1552,7 +1614,7 @@ fn main() {
                     &config_path,
                     &mut watcher,
                     &window,
-                    &webview,
+                    webview,
                     clean_dir,
                     entry_file,
                 );
@@ -1583,19 +1645,13 @@ fn main() {
                     bg_workers.submit_disk_reload(job);
                 }
             }
-            Event::LoopDestroyed => {
-                config::flush_pending_saves();
-                if let Some(ref dir) = ephemeral_dir_to_clean {
-                    let _ = std::fs::remove_dir_all(dir);
-                }
-            }
             Event::UserEvent(UserEvent::IpcMessage(msg)) => {
                 let mut ctx = IpcContext {
                     shared: &shared,
                     config_path: &config_path,
                     watcher: &mut watcher,
                     window: &window,
-                    webview: &webview,
+                    webview,
                     hwnd,
                     proxy: &proxy,
                     pipe_name: &pipe_name,

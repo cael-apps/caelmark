@@ -292,9 +292,84 @@ fn path_components_target_unc(path: &Path, remaining_hops: &mut usize) -> bool {
         if path_components_target_unc(&resolved, remaining_hops) {
             return true;
         }
+        // Also check the lexically normalized form of non-verbatim symlink targets so a
+        // target like `nonexistent\..\unc_junction` cannot bypass the check before Win32
+        // collapses `..` internally.
+        let resolved_raw = resolved.to_string_lossy();
+        if !resolved_raw.starts_with(r"\\?\")
+            && resolved.components().any(|c| {
+                matches!(
+                    c,
+                    std::path::Component::ParentDir | std::path::Component::CurDir
+                )
+            })
+        {
+            let norm_resolved = lexical_normalize_path(&resolved);
+            if norm_resolved != resolved
+                && path_components_target_unc(&norm_resolved, remaining_hops)
+            {
+                return true;
+            }
+        }
         prefix = resolved;
     }
     false
+}
+
+/// Opens a local file for reading without following a trailing symbolic link on Unix
+/// (`O_NOFOLLOW` with architecture-exact kernel constants), closing symlink-swap TOCTOU
+/// windows between `symlink_metadata()` and `open()`.
+pub fn open_nofollow(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        #[cfg(all(
+            target_os = "linux",
+            any(
+                target_arch = "aarch64",
+                target_arch = "arm",
+                target_arch = "powerpc",
+                target_arch = "powerpc64"
+            )
+        ))]
+        const O_NOFOLLOW: i32 = 0o100000;
+        #[cfg(all(
+            target_os = "linux",
+            any(
+                target_arch = "mips",
+                target_arch = "mips64",
+                target_arch = "sparc",
+                target_arch = "sparc64"
+            )
+        ))]
+        const O_NOFOLLOW: i32 = 0x20000;
+        #[cfg(all(
+            target_os = "linux",
+            not(any(
+                target_arch = "aarch64",
+                target_arch = "arm",
+                target_arch = "powerpc",
+                target_arch = "powerpc64",
+                target_arch = "mips",
+                target_arch = "mips64",
+                target_arch = "sparc",
+                target_arch = "sparc64"
+            ))
+        ))]
+        const O_NOFOLLOW: i32 = 0o400000;
+        #[cfg(any(
+            target_os = "macos",
+            target_os = "freebsd",
+            target_os = "openbsd",
+            target_os = "netbsd",
+            target_os = "dragonfly"
+        ))]
+        const O_NOFOLLOW: i32 = 0x0100;
+        opts.custom_flags(O_NOFOLLOW);
+    }
+    opts.open(path)
 }
 
 /// Checks whether any path component strictly below `base` down to `target` is a symlink or
@@ -513,5 +588,17 @@ mod tests {
             let collapsed = lexical_normalize_path(Path::new("/docs/nonexistent/../junction/a.md"));
             assert_eq!(collapsed, PathBuf::from("/docs/junction/a.md"));
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_open_nofollow_rejects_symlink() {
+        let dir = TempDir::new().unwrap();
+        let real = dir.path().join("real.txt");
+        let link = dir.path().join("link.txt");
+        std::fs::write(&real, b"ok").unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert!(open_nofollow(&real).is_ok());
+        assert!(open_nofollow(&link).is_err());
     }
 }
