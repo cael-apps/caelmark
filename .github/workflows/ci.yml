@@ -20,6 +20,8 @@ jobs:
 
       - name: Setup MSVC environment
         uses: TheMrMilchmann/setup-msvc-dev@v4
+        with:
+          arch: x64
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
