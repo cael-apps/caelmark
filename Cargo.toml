@@ -52,6 +52,12 @@ gtk = "0.19"
 [dev-dependencies]
 tempfile = "3"
 
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 [profile.release]
 opt-level = "s"
 lto = "thin"

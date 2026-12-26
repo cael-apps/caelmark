@@ -39,6 +39,17 @@ If you installed the standalone Biome binary:
 biome lint assets/viewer.js assets/viewer.css themes
 ```
 
+### Keeping `target/` Tidy
+
+Run `scripts/tidy_builds.py` after the last commit of a ticket or task to keep only the newest 4 builds and incremental caches per package (add `--look` to preview, or `--test` to run its self-tests):
+
+```powershell
+python scripts/tidy_builds.py --look
+python scripts/tidy_builds.py
+```
+
+Do not run it while a build is active on Linux. When running Linux builds from WSL2, set a separate `CARGO_TARGET_DIR` (for example under `~/.cache/caelmark-target`) so Linux artifacts in `target/debug/deps` do not mix into the Windows `target/` folder.
+
 ## Pull Request Guidelines
 
 - Keep changes focused and add unit or integration tests for new behavior and bug fixes.
