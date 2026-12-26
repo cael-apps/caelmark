@@ -16,6 +16,10 @@
       : "http://mdfile.localhost";
   const mdfileBaseUrl = new URL(mdfileOrigin);
   let sourceMode = false;
+  let isExportPdfMode = false;
+  try {
+    isExportPdfMode = new URLSearchParams(window.location.search).get("export_pdf") === "1";
+  } catch (_) {}
   let rawMarkdownLoaded = state.raw_markdown_loaded !== false;
   let rawMarkdownReqSeq = 0;
   const rawMarkdownCallbacks = [];
@@ -130,6 +134,7 @@
   ];
   const MODAL_IDS = [
     "lightbox",
+    "slide-deck",
     "about-modal",
     "prefs-modal",
     "palette-modal",
@@ -514,68 +519,191 @@
     });
   }
 
-  function requestDiffModal(mode = "unsaved") {
+  let diffRequestId = 0;
+  const diffState = {
+    baselineKind: "unsaved",
+    viewKind: "raw",
+    swap: false,
+    compareTabId: null,
+    compareFilePath: "",
+    compareFileName: "",
+  };
+
+  function requestDiffModal(mode = "unsaved", opts = {}) {
     if (state.is_empty) return;
-    postIpc("compute_diff", { mode, ...editorPayloadFields() });
+    const reqId = ++diffRequestId;
+    if (opts.baselineKind !== undefined) diffState.baselineKind = opts.baselineKind;
+    else if (mode === "conflict") diffState.baselineKind = "conflict";
+    else if (!opts.preserve) diffState.baselineKind = "unsaved";
+    if (opts.viewKind !== undefined) diffState.viewKind = opts.viewKind;
+    else if (!opts.preserve) diffState.viewKind = "raw";
+    if (opts.swap !== undefined) diffState.swap = !!opts.swap;
+    else if (!opts.preserve) diffState.swap = false;
+    if (opts.compareTabId !== undefined) diffState.compareTabId = opts.compareTabId;
+    if (opts.compareFilePath !== undefined) diffState.compareFilePath = opts.compareFilePath;
+    if (opts.compareFileName !== undefined) diffState.compareFileName = opts.compareFileName;
+
+    postIpc("compute_diff", {
+      request_id: reqId,
+      mode,
+      baseline_kind: diffState.baselineKind,
+      view_kind: diffState.viewKind,
+      swap: diffState.swap,
+      compare_tab_id: diffState.compareTabId,
+      compare_file_path: diffState.compareFilePath,
+      ...editorPayloadFields(),
+    });
   }
 
   function closeDiffModal() {
     const modal = document.getElementById("diff-modal");
     if (!modal || modal.classList.contains("hidden")) return;
+    diffRequestId++;
     modal.classList.add("hidden");
     modal.innerHTML = "";
     deactivateModal(modal, true);
   }
 
+  function renderProseDiffHtml(prose) {
+    if (!prose || typeof prose.html !== "string" || !prose.html.trim()) {
+      return `<div class="diff-empty">No differences found.</div>`;
+    }
+    return `<div class="diff-prose markdown-body">${prose.html}</div>`;
+  }
+
   function openDiffModal(payload) {
     const modal = document.getElementById("diff-modal");
     if (!modal || !payload) return;
+    if (
+      typeof payload.request_id === "number" &&
+      payload.request_id > 0 &&
+      payload.request_id < diffRequestId
+    ) {
+      return;
+    }
+    // Sync diffState if launched externally (e.g. CLI --diff)
+    if (payload.mode === "compare" && typeof payload.request_id === "number") {
+      diffRequestId = Math.max(diffRequestId, payload.request_id);
+      diffState.baselineKind = payload.baseline_kind || "file";
+      diffState.viewKind = payload.view_kind === "prose" ? "prose" : "raw";
+      diffState.swap = !!payload.swap;
+      if (payload.baseline_kind === "file" && payload.left_label && !diffState.compareFileName) {
+        diffState.compareFileName = payload.left_label;
+      }
+    }
     closePopover();
     closeContextMenu();
     hideLinkPreview();
 
-    const mode = payload.mode === "conflict" ? "conflict" : "unsaved";
+    const mode = payload.mode === "conflict" ? "conflict" : "compare";
+    const baselineKind = payload.baseline_kind || diffState.baselineKind || "unsaved";
+    const viewKind = payload.view_kind === "prose" ? "prose" : "raw";
+    const swapped = !!payload.swap;
     const summary = payload.summary || { added: 0, removed: 0, truncated: false, lines: [] };
-    const titleText =
-      mode === "conflict"
-        ? `External Changes Diff — ${payload.title || state.file_name}`
-        : `Unsaved Changes — ${payload.title || state.file_name}`;
+    const prose = payload.prose || null;
+    const leftLabel = payload.left_label || "Baseline";
+    const rightLabel = payload.right_label || payload.title || state.file_name || "Current";
+    const otherTabs = (state.tabs || []).filter((t) => !t.active);
+
+    let titleText = `Compare — ${payload.title || state.file_name}`;
+    if (mode === "conflict") {
+      titleText = `External Changes Diff — ${payload.title || state.file_name}`;
+    }
+
     const subtitleText =
       mode === "conflict" && payload.disk_missing
-        ? "This file was deleted on disk. Comparing empty file (−) against your in-memory buffer (+)."
-        : mode === "conflict"
-          ? "Comparing current file on disk (−) against your in-memory edits (+)."
-          : "Comparing last saved version (−) against your current unsaved buffer (+).";
+        ? "File was deleted on disk. Comparing empty (−) against your in-memory edits (+)."
+        : `${leftLabel} (−)  →  ${rightLabel} (+)`;
 
-    const lines = Array.isArray(summary.lines) ? summary.lines : [];
-    const bodyHtml =
-      lines.length === 0
-        ? `<div class="diff-empty">No differences found.</div>`
-        : `<table class="diff-table"><tbody>${lines
-            .map((l) => {
-              if (l.kind === "separator") {
-                return `<tr class="diff-row diff-sep"><td class="diff-ln" colspan="2">⋯</td><td class="diff-sign"></td><td class="diff-code">${escapeHtml(l.text || "…")}</td></tr>`;
-              }
-              const cls =
-                l.kind === "add" ? "diff-add" : l.kind === "remove" ? "diff-rem" : "diff-ctx";
-              const sign = l.kind === "add" ? "+" : l.kind === "remove" ? "−" : " ";
-              const oldLn = typeof l.old_line === "number" ? String(l.old_line) : "";
-              const newLn = typeof l.new_line === "number" ? String(l.new_line) : "";
-              return `<tr class="diff-row ${cls}"><td class="diff-ln">${oldLn}</td><td class="diff-ln">${newLn}</td><td class="diff-sign">${sign}</td><td class="diff-code">${escapeHtml(l.text || "") || " "}</td></tr>`;
-            })
-            .join("")}</tbody></table>`;
+    let statHtml = `<span class="diff-stat-pill"><span class="diff-stat-add">+${safeInt(summary.added, 0)}</span> / <span class="diff-stat-rem">−${safeInt(summary.removed, 0)}</span>${summary.truncated ? " (truncated)" : ""}</span>`;
+    if (viewKind === "prose" && prose) {
+      statHtml = `<span class="diff-stat-pill"><span class="diff-stat-add">+${safeInt(prose.added_words, 0)}w</span> / <span class="diff-stat-rem">−${safeInt(prose.removed_words, 0)}w</span>${prose.truncated ? " (truncated)" : ""}</span>`;
+    }
+
+    let bodyHtml = "";
+    if (payload.error) {
+      bodyHtml = `<div class="diff-empty diff-error">${escapeHtml(payload.error)}</div>`;
+    } else if (viewKind === "prose") {
+      bodyHtml = renderProseDiffHtml(prose);
+    } else {
+      const lines = Array.isArray(summary.lines) ? summary.lines : [];
+      bodyHtml =
+        lines.length === 0
+          ? `<div class="diff-empty">No differences found.</div>`
+          : `<table class="diff-table"><tbody>${lines
+              .map((l) => {
+                if (l.kind === "separator") {
+                  return `<tr class="diff-row diff-sep"><td class="diff-ln" colspan="2">⋯</td><td class="diff-sign"></td><td class="diff-code">${escapeHtml(l.text || "…")}</td></tr>`;
+                }
+                const cls =
+                  l.kind === "add" ? "diff-add" : l.kind === "remove" ? "diff-rem" : "diff-ctx";
+                const sign = l.kind === "add" ? "+" : l.kind === "remove" ? "−" : " ";
+                const oldLn = typeof l.old_line === "number" ? String(l.old_line) : "";
+                const newLn = typeof l.new_line === "number" ? String(l.new_line) : "";
+                return `<tr class="diff-row ${cls}"><td class="diff-ln">${oldLn}</td><td class="diff-ln">${newLn}</td><td class="diff-sign">${sign}</td><td class="diff-code">${escapeHtml(l.text || "") || " "}</td></tr>`;
+              })
+              .join("")}</tbody></table>`;
+    }
+
+    const tabSelectHtml =
+      baselineKind === "tab"
+        ? `<select class="diff-select" id="diff-tab-select" aria-label="Select open tab to compare">
+            ${
+              otherTabs.length === 0
+                ? `<option value="">No other open tabs</option>`
+                : otherTabs
+                    .map(
+                      (t) =>
+                        `<option value="${t.id}" ${Number(diffState.compareTabId) === Number(t.id) ? "selected" : ""}>${escapeHtml(t.title || "Untitled")}</option>`
+                    )
+                    .join("")
+            }
+          </select>`
+        : "";
+
+    const filePickHtml =
+      baselineKind === "file"
+        ? `<button class="about-btn diff-pick-btn" id="diff-pick-file-btn" type="button">${escapeHtml(diffState.compareFileName || "Choose File…")}</button>`
+        : "";
+
+    const wasOpen = !modal.classList.contains("hidden");
+    const prevFocusId =
+      wasOpen && document.activeElement instanceof HTMLElement && modal.contains(document.activeElement)
+        ? document.activeElement.id
+        : null;
 
     modal.innerHTML = `
-      <div class="diff-card">
+      <div class="diff-card diff-compare-card">
         <div class="diff-header">
-          <div>
+          <div class="diff-title-block">
             <h2 id="diff-modal-title">${escapeHtml(titleText)}</h2>
-            <div class="diff-subtitle">${escapeHtml(subtitleText)} <span class="diff-stat-add">+${safeInt(summary.added, 0)}</span> / <span class="diff-stat-rem">−${safeInt(summary.removed, 0)}</span>${summary.truncated ? " (truncated)" : ""}</div>
+            <div class="diff-subtitle">${escapeHtml(subtitleText)} ${statHtml}</div>
           </div>
           <div class="diff-header-actions">
             ${mode === "conflict" && !payload.disk_missing ? '<button class="about-btn" id="diff-reload-btn" type="button">Reload from disk</button>' : ""}
             ${state.dirty ? '<button class="about-btn about-btn-primary" id="diff-save-btn" type="button">Save</button>' : ""}
-            <button class="tb-btn" id="diff-close-btn" type="button" title="Close (Esc)" aria-label="Close diff">✕</button>
+            <button class="tb-btn" id="diff-close-btn" type="button" title="Close (Esc)" aria-label="Close compare overlay">✕</button>
+          </div>
+        </div>
+        <div class="diff-toolbar" role="toolbar" aria-label="Compare controls">
+          <div class="diff-toolbar-group">
+            <label class="sr-only" for="diff-baseline-select">Compare baseline</label>
+            <select class="diff-select" id="diff-baseline-select" aria-label="Compare baseline">
+              <option value="unsaved" ${baselineKind === "unsaved" ? "selected" : ""}>Unsaved vs. Saved</option>
+              <option value="git_head" ${baselineKind === "git_head" ? "selected" : ""}>Current vs. Git HEAD</option>
+              <option value="tab" ${baselineKind === "tab" ? "selected" : ""}>Compare with Open Tab…</option>
+              <option value="file" ${baselineKind === "file" ? "selected" : ""}>Compare with File…</option>
+              ${mode === "conflict" ? `<option value="conflict" ${baselineKind === "conflict" ? "selected" : ""}>On Disk vs. Unsaved</option>` : ""}
+            </select>
+            ${tabSelectHtml}
+            ${filePickHtml}
+            <button class="about-btn diff-swap-btn" id="diff-swap-btn" type="button" title="Swap left and right sides" aria-label="Swap comparison sides" aria-pressed="${swapped ? "true" : "false"}">⇄ Swap</button>
+          </div>
+          <div class="diff-toolbar-group">
+            <div class="seg-group" role="group" aria-label="Diff view mode">
+              <button class="seg-btn ${viewKind === "raw" ? "active" : ""}" id="diff-view-raw" type="button" aria-pressed="${viewKind === "raw" ? "true" : "false"}">Raw Line Diff</button>
+              <button class="seg-btn ${viewKind === "prose" ? "active" : ""}" id="diff-view-prose" type="button" aria-pressed="${viewKind === "prose" ? "true" : "false"}">Rendered Prose Diff</button>
+            </div>
           </div>
         </div>
         <div class="diff-body" tabindex="0" aria-label="Diff contents">${bodyHtml}</div>
@@ -594,7 +722,62 @@
       closeDiffModal();
       postIpc("resolve_conflict", { resolution: "reload" });
     });
-    activateModal(modal, "#diff-close-btn");
+    modal.querySelector("#diff-baseline-select")?.addEventListener("change", (e) => {
+      const next = e.target.value;
+      if (next === "tab") {
+        const firstOther = otherTabs[0];
+        requestDiffModal(mode, {
+          preserve: true,
+          baselineKind: "tab",
+          compareTabId: firstOther ? firstOther.id : null,
+        });
+      } else if (next === "file") {
+        if (diffState.compareFilePath) {
+          requestDiffModal(mode, { preserve: true, baselineKind: "file" });
+        } else {
+          diffState.baselineKind = "file";
+          postIpc("pick_diff_file");
+        }
+      } else {
+        requestDiffModal(mode, { preserve: true, baselineKind: next });
+      }
+    });
+    modal.querySelector("#diff-tab-select")?.addEventListener("change", (e) => {
+      const tabId = Number(e.target.value);
+      if (tabId > 0) {
+        requestDiffModal(mode, { preserve: true, baselineKind: "tab", compareTabId: tabId });
+      }
+    });
+    modal.querySelector("#diff-pick-file-btn")?.addEventListener("click", () => {
+      postIpc("pick_diff_file");
+    });
+    modal.querySelector("#diff-swap-btn")?.addEventListener("click", () => {
+      requestDiffModal(mode, { preserve: true, swap: !swapped });
+    });
+    modal.querySelector("#diff-view-raw")?.addEventListener("click", () => {
+      if (viewKind !== "raw") requestDiffModal(mode, { preserve: true, viewKind: "raw" });
+    });
+    modal.querySelector("#diff-view-prose")?.addEventListener("click", () => {
+      if (viewKind !== "prose") requestDiffModal(mode, { preserve: true, viewKind: "prose" });
+    });
+
+    if (wasOpen && prevFocusId) {
+      modal.querySelector(`#${prevFocusId}`)?.focus({ preventScroll: true });
+    } else {
+      activateModal(modal, "#diff-close-btn");
+    }
+
+    if (payload.error) {
+      announce(`Compare error: ${payload.error}`);
+    } else if (viewKind === "prose" && prose) {
+      announce(
+        `Rendered prose diff ready: plus ${safeInt(prose.added_words, 0)} words, minus ${safeInt(prose.removed_words, 0)} words`
+      );
+    } else {
+      announce(
+        `Diff ready: plus ${safeInt(summary.added, 0)} lines, minus ${safeInt(summary.removed, 0)} lines`
+      );
+    }
   }
 
   function setZenMode(enabled) {
@@ -1864,6 +2047,648 @@
     return true;
   }
 
+  function findTableBoundsAtCursor() {
+    if (!editorTextarea) return null;
+    const text = editorTextarea.value;
+    const lines = text.split("\n");
+    const pos = editorTextarea.selectionStart || 0;
+    const { line } = computeLineCol(text, pos);
+    const curIdx = Math.max(0, Math.min(lines.length - 1, line - 1));
+    const isTableRow = (s) => {
+      const t = s.trim();
+      return t.length >= 2 && hasUnescapedPipe(t);
+    };
+    const isSepRow = (cells) => cells.length > 0 && cells.every((c) => /^:?-{1,}:?$/.test(c));
+    if (!isTableRow(lines[curIdx])) return null;
+
+    let first = curIdx;
+    while (first > 0 && isTableRow(lines[first - 1])) first--;
+    let last = curIdx;
+    while (last + 1 < lines.length && isTableRow(lines[last + 1])) last++;
+    let headerIdx = -1;
+    for (let i = first + 1; i <= last; i++) {
+      if (isSepRow(splitMarkdownTableCells(lines[i]))) {
+        headerIdx = i - 1;
+        break;
+      }
+    }
+    if (headerIdx < 0 || curIdx < headerIdx) return null;
+    first = headerIdx;
+    const parsed = [];
+    for (let i = first; i <= last; i++) parsed.push(splitMarkdownTableCells(lines[i]));
+    if (parsed.length < 2 || !isSepRow(parsed[1])) return null;
+
+    let blockStart = 0;
+    for (let i = 0; i < first; i++) blockStart += lines[i].length + 1;
+    let blockEnd = blockStart;
+    for (let i = first; i <= last; i++) blockEnd += lines[i].length + (i < last ? 1 : 0);
+
+    let lineStart = blockStart;
+    for (let i = first; i < curIdx; i++) lineStart += lines[i].length + 1;
+    const relColOffset = Math.max(0, pos - lineStart);
+    return {
+      text,
+      lines,
+      first,
+      last,
+      curIdx,
+      rowIdx: curIdx - first,
+      parsed,
+      blockStart,
+      blockEnd,
+      lineStart,
+      relColOffset,
+    };
+  }
+
+  function formatParsedTableRows(parsed) {
+    const colCount = Math.max(1, ...parsed.map((r) => r.length));
+    const aligns = [];
+    for (let c = 0; c < colCount; c++) {
+      const sep = parsed[1]?.[c] || "---";
+      const left = sep.startsWith(":");
+      const right = sep.endsWith(":");
+      aligns.push(left && right ? "center" : right ? "right" : left ? "left" : "none");
+    }
+    const widths = new Array(colCount).fill(3);
+    for (let r = 0; r < parsed.length; r++) {
+      if (r === 1) continue;
+      for (let c = 0; c < colCount; c++) {
+        widths[c] = Math.max(widths[c], stringDisplayWidth(parsed[r][c] || ""));
+      }
+    }
+    return parsed.map((cells, r) => {
+      const cols = [];
+      for (let c = 0; c < colCount; c++) {
+        const w = widths[c];
+        if (r === 1) {
+          const a = aligns[c];
+          if (a === "center") cols.push(`:${"-".repeat(Math.max(1, w - 2))}:`);
+          else if (a === "right") cols.push(`${"-".repeat(Math.max(2, w - 1))}:`);
+          else if (a === "left") cols.push(`:${"-".repeat(Math.max(2, w - 1))}`);
+          else cols.push("-".repeat(w));
+        } else {
+          const val = cells[c] || "";
+          cols.push(val + " ".repeat(Math.max(0, w - stringDisplayWidth(val))));
+        }
+      }
+      return `| ${cols.join(" | ")} |`;
+    });
+  }
+
+  function getTableCellRanges(rowLine) {
+    const ranges = [];
+    let inBackticks = 0;
+    let cellStart = -1;
+    for (let i = 0; i < rowLine.length; i++) {
+      const ch = rowLine[i];
+      if (ch === "\\" && inBackticks === 0 && i + 1 < rowLine.length) {
+        i++;
+        continue;
+      }
+      if (ch === "`") {
+        let j = i;
+        while (j < rowLine.length && rowLine[j] === "`") j++;
+        const len = j - i;
+        if (inBackticks === 0) inBackticks = len;
+        else if (inBackticks === len) inBackticks = 0;
+        i = j - 1;
+        continue;
+      }
+      if (ch === "|" && inBackticks === 0) {
+        if (cellStart >= 0) {
+          let s = cellStart;
+          let e = i;
+          while (s < e && rowLine[s] === " ") s++;
+          while (e > s && rowLine[e - 1] === " ") e--;
+          ranges.push([s, e]);
+        }
+        cellStart = i + 1;
+      }
+    }
+    return ranges;
+  }
+
+  function getCurrentTableCellIndex(rowLine, relOffset) {
+    let inBackticks = 0;
+    let pipesBefore = 0;
+    for (let i = 0; i < Math.min(relOffset, rowLine.length); i++) {
+      const ch = rowLine[i];
+      if (ch === "\\" && inBackticks === 0 && i + 1 < rowLine.length) {
+        i++;
+        continue;
+      }
+      if (ch === "`") {
+        let j = i;
+        while (j < rowLine.length && rowLine[j] === "`") j++;
+        const len = j - i;
+        if (inBackticks === 0) inBackticks = len;
+        else if (inBackticks === len) inBackticks = 0;
+        i = j - 1;
+        continue;
+      }
+      if (ch === "|" && inBackticks === 0) pipesBefore++;
+    }
+    const offset = rowLine.trimStart().startsWith("|") ? 1 : 0;
+    return Math.max(0, pipesBefore - offset);
+  }
+
+  function navigateEditorTableCell(reverse) {
+    const info = findTableBoundsAtCursor();
+    if (!info || !editorTextarea) return false;
+    const colCount = Math.max(1, ...info.parsed.map((r) => r.length));
+    const curRowLine = info.lines[info.curIdx] || "";
+    const colIdx = Math.min(colCount - 1, getCurrentTableCellIndex(curRowLine, info.relColOffset));
+    let nextRow = info.rowIdx;
+    let nextCol = colIdx + (reverse ? -1 : 1);
+    if (nextCol >= colCount) {
+      nextCol = 0;
+      nextRow++;
+      if (nextRow === 1) nextRow = 2;
+      if (nextRow >= info.parsed.length) {
+        // Append a new empty row on Tab past last cell.
+        const newRow = new Array(colCount).fill("");
+        info.parsed.push(newRow);
+        const formatted = formatParsedTableRows(info.parsed);
+        const outText = formatted.join("\n");
+        let rowStart = info.blockStart;
+        for (let i = 0; i < nextRow; i++) rowStart += formatted[i].length + 1;
+        const ranges = getTableCellRanges(formatted[nextRow] || "");
+        const [cs, ce] = ranges[0] || [2, 2];
+        replaceEditorRange(info.blockStart, info.blockEnd, outText, rowStart + cs, rowStart + ce);
+        return true;
+      }
+    } else if (nextCol < 0) {
+      nextCol = colCount - 1;
+      nextRow--;
+      if (nextRow === 1) nextRow = 0;
+      if (nextRow < 0) return false;
+    }
+
+    const targetLineIdx = info.first + nextRow;
+    let rowStart = 0;
+    for (let i = 0; i < targetLineIdx; i++) rowStart += info.lines[i].length + 1;
+    const ranges = getTableCellRanges(info.lines[targetLineIdx] || "");
+    const target = ranges[nextCol];
+    if (target) {
+      editorTextarea.setSelectionRange(rowStart + target[0], rowStart + target[1]);
+      scheduleEditorStatusUpdate();
+      return true;
+    }
+    editorTextarea.setSelectionRange(rowStart, rowStart);
+    return true;
+  }
+
+  function mutateTableAtCursor(op) {
+    const info = findTableBoundsAtCursor();
+    if (!info || !editorTextarea) {
+      showToast("Place the cursor inside a Markdown table first.");
+      return false;
+    }
+    const colCount = Math.max(1, ...info.parsed.map((r) => r.length));
+    for (const row of info.parsed) {
+      while (row.length < colCount) row.push("");
+    }
+    const curCol = Math.min(
+      colCount - 1,
+      getCurrentTableCellIndex(info.lines[info.curIdx] || "", info.relColOffset)
+    );
+    let focusRow = info.rowIdx;
+    if (op === "add_row") {
+      const insertAt = Math.max(2, info.rowIdx + 1);
+      info.parsed.splice(insertAt, 0, new Array(colCount).fill(""));
+      focusRow = insertAt;
+    } else if (op === "del_row") {
+      if (info.rowIdx <= 1 || info.parsed.length <= 2) {
+        showToast("Cannot delete the header or separator row.");
+        return false;
+      }
+      info.parsed.splice(info.rowIdx, 1);
+      focusRow = Math.min(info.rowIdx, info.parsed.length - 1);
+    } else if (op === "add_col") {
+      const insertCol = curCol + 1;
+      for (let r = 0; r < info.parsed.length; r++) {
+        info.parsed[r].splice(insertCol, 0, r === 1 ? "---" : r === 0 ? "Column" : "");
+      }
+    } else if (op === "del_col") {
+      if (colCount <= 1) {
+        showToast("Cannot delete the only remaining column.");
+        return false;
+      }
+      for (let r = 0; r < info.parsed.length; r++) {
+        info.parsed[r].splice(curCol, 1);
+      }
+    } else {
+      return false;
+    }
+    const formatted = formatParsedTableRows(info.parsed);
+    const outText = formatted.join("\n");
+    let rowStart = info.blockStart;
+    for (let i = 0; i < focusRow; i++) rowStart += formatted[i].length + 1;
+    replaceEditorRange(info.blockStart, info.blockEnd, outText, rowStart, rowStart);
+    return true;
+  }
+
+  function formatEntireMarkdownDocument() {
+    if (!editorTextarea) return false;
+    const text = editorTextarea.value;
+    const lines = text.split("\n");
+    const isTableRow = (s) => {
+      const t = s.trim();
+      return t.length >= 2 && hasUnescapedPipe(t);
+    };
+    const isSepRow = (cells) => cells.length > 0 && cells.every((c) => /^:?-{1,}:?$/.test(c));
+    const isHeading = (s) => /^#{1,6}[ \t]+\S/.test(s);
+    const isListItem = (s) => /^[ \t]*(?:[-*+]|\d+[.)])[ \t]+/.test(s);
+    const isFenceLine = (s) => {
+      const t = s.trimStart();
+      if (t.startsWith("```")) return { ch: "`", len: t.length - t.replace(/^`+/, "").length };
+      if (t.startsWith("~~~")) return { ch: "~", len: t.length - t.replace(/^~+/, "").length };
+      return null;
+    };
+
+    const out = [];
+    let i = 0;
+    // Preserve leading YAML frontmatter verbatim.
+    if (lines[0] === "---") {
+      out.push(lines[0]);
+      i = 1;
+      while (i < lines.length) {
+        out.push(lines[i]);
+        if (lines[i] === "---") {
+          i++;
+          break;
+        }
+        i++;
+      }
+    }
+
+    let fence = null;
+    let blankRun = 0;
+    while (i < lines.length) {
+      const rawLine = lines[i];
+      const f = isFenceLine(rawLine);
+      if (fence) {
+        out.push(rawLine);
+        if (f && f.ch === fence.ch && f.len >= fence.len && rawLine.trim().length === f.len) {
+          fence = null;
+        }
+        i++;
+        continue;
+      }
+      if (f && f.len >= 3) {
+        fence = f;
+        blankRun = 0;
+        out.push(rawLine);
+        i++;
+        continue;
+      }
+
+      // Align GFM tables in-place.
+      if (
+        isTableRow(rawLine) &&
+        i + 1 < lines.length &&
+        isTableRow(lines[i + 1]) &&
+        isSepRow(splitMarkdownTableCells(lines[i + 1]))
+      ) {
+        let j = i;
+        const tblParsed = [];
+        while (j < lines.length && isTableRow(lines[j])) {
+          tblParsed.push(splitMarkdownTableCells(lines[j]));
+          j++;
+        }
+        const fmtRows = formatParsedTableRows(tblParsed);
+        if (out.length > 0 && out[out.length - 1] !== "") out.push("");
+        for (const r of fmtRows) out.push(r);
+        blankRun = 0;
+        i = j;
+        continue;
+      }
+
+      // Strip trailing whitespace (preserve intentional two-space hard break).
+      let line = rawLine;
+      if (!rawLine.endsWith("  ") || rawLine.trim().length === 0) {
+        let end = rawLine.length;
+        while (end > 0 && (rawLine[end - 1] === " " || rawLine[end - 1] === "\t")) end--;
+        line = rawLine.slice(0, end);
+      }
+
+      if (line.length === 0) {
+        if (blankRun < 1 && out.length > 0) {
+          out.push("");
+        }
+        blankRun++;
+        i++;
+        continue;
+      }
+
+      if (isHeading(line)) {
+        if (out.length > 0 && out[out.length - 1] !== "") out.push("");
+        out.push(line);
+        if (i + 1 < lines.length && lines[i + 1].trim().length > 0 && !isHeading(lines[i + 1])) {
+          out.push("");
+          blankRun = 1;
+        } else {
+          blankRun = 0;
+        }
+        i++;
+        continue;
+      }
+
+      if (isListItem(line) && out.length > 0) {
+        const prev = out[out.length - 1];
+        if (prev !== "" && !isListItem(prev) && !prev.startsWith("  ") && !prev.startsWith("\t")) {
+          out.push("");
+        }
+      }
+      blankRun = 0;
+      out.push(line);
+      i++;
+    }
+
+    while (out.length > 0 && out[out.length - 1] === "") out.pop();
+    const formatted = out.join("\n") + (text.endsWith("\n") && out.length > 0 ? "\n" : "");
+    if (formatted === text) {
+      showToast("Markdown is already formatted.");
+      return false;
+    }
+    const prevSel = Math.min(editorTextarea.selectionStart || 0, formatted.length);
+    replaceEditorRange(0, text.length, formatted, prevSel, prevSel);
+    showToast("Formatted Markdown document");
+    return true;
+  }
+
+  function moveEditorLines(delta) {
+    if (!editorTextarea) return;
+    const text = editorTextarea.value;
+    const start = editorTextarea.selectionStart;
+    const end = editorTextarea.selectionEnd;
+    const blockStart = text.lastIndexOf("\n", start - 1) + 1;
+    const adjEnd = end > start && text[end - 1] === "\n" ? end - 1 : end;
+    const nextNl = text.indexOf("\n", adjEnd);
+    const blockEnd = nextNl === -1 ? text.length : nextNl;
+    const block = text.slice(blockStart, blockEnd);
+
+    if (delta < 0) {
+      if (blockStart === 0) return;
+      const prevStart = text.lastIndexOf("\n", blockStart - 2) + 1;
+      const prevLine = text.slice(prevStart, blockStart - 1);
+      const replaced = `${block}\n${prevLine}`;
+      const shift = prevLine.length + 1;
+      replaceEditorRange(prevStart, blockEnd, replaced, start - shift, end - shift);
+    } else {
+      if (blockEnd >= text.length) return;
+      const afterNl = text.indexOf("\n", blockEnd + 1);
+      const nextEnd = afterNl === -1 ? text.length : afterNl;
+      const nextLine = text.slice(blockEnd + 1, nextEnd);
+      const replaced = `${nextLine}\n${block}`;
+      const shift = nextLine.length + 1;
+      replaceEditorRange(blockStart, nextEnd, replaced, start + shift, end + shift);
+    }
+  }
+
+  function duplicateEditorLinesOrSelection() {
+    if (!editorTextarea) return;
+    const text = editorTextarea.value;
+    const start = editorTextarea.selectionStart;
+    const end = editorTextarea.selectionEnd;
+    if (start !== end) {
+      const sel = text.slice(start, end);
+      replaceEditorRange(end, end, sel, end, end + sel.length);
+      return;
+    }
+    const lineStart = text.lastIndexOf("\n", start - 1) + 1;
+    const nextNl = text.indexOf("\n", start);
+    const lineEnd = nextNl === -1 ? text.length : nextNl;
+    const line = text.slice(lineStart, lineEnd);
+    const insert = `\n${line}`;
+    replaceEditorRange(lineEnd, lineEnd, insert, start + insert.length, start + insert.length);
+  }
+
+  function toggleEditorHtmlComment() {
+    if (!editorTextarea) return;
+    const text = editorTextarea.value;
+    let start = editorTextarea.selectionStart;
+    let end = editorTextarea.selectionEnd;
+    if (start === end) {
+      start = text.lastIndexOf("\n", start - 1) + 1;
+      const nextNl = text.indexOf("\n", end);
+      end = nextNl === -1 ? text.length : nextNl;
+    }
+    const sel = text.slice(start, end);
+    const trimmed = sel.trim();
+    if (trimmed.startsWith("<!--") && trimmed.endsWith("-->") && trimmed.length >= 7) {
+      const innerStart = sel.indexOf("<!--") + 4;
+      const innerEnd = sel.lastIndexOf("-->");
+      const inner = sel.slice(innerStart, innerEnd).trim();
+      replaceEditorRange(start, end, inner, start, start + inner.length);
+    } else {
+      const wrapped = `<!-- ${sel} -->`;
+      replaceEditorRange(start, end, wrapped, start + 5, start + 5 + sel.length);
+    }
+  }
+
+  // Lazy Vault-Free Inline Autocomplete (zero Read-mode DOM/listeners)
+  let acPopupEl = null;
+  let acItems = [];
+  let acIndex = 0;
+  let acContext = null;
+  let acTargetsLoaded = false;
+  let acTargetsLoading = false;
+  let acTargets = { files: [], images: [] };
+  let acHeadingSeq = 0;
+  let acHeadingTimer = 0;
+  const acHeadingCache = new Map();
+
+  function ensureAutocompletePopup() {
+    if (!acPopupEl && editorPaneEl) {
+      acPopupEl = document.createElement("div");
+      acPopupEl.id = "editor-autocomplete";
+      acPopupEl.className = "editor-autocomplete hidden";
+      acPopupEl.setAttribute("role", "listbox");
+      acPopupEl.setAttribute("aria-label", "Inline completion suggestions");
+      editorPaneEl.appendChild(acPopupEl);
+    }
+    return acPopupEl;
+  }
+
+  function hideAutocomplete() {
+    acContext = null;
+    acItems = [];
+    acIndex = 0;
+    if (acPopupEl) {
+      acPopupEl.classList.add("hidden");
+      acPopupEl.innerHTML = "";
+    }
+    editorTextarea?.removeAttribute("aria-activedescendant");
+    editorTextarea?.removeAttribute("aria-controls");
+  }
+
+  function requestCompletionTargetsIfNeeded() {
+    if (acTargetsLoaded || acTargetsLoading) return;
+    acTargetsLoading = true;
+    postIpc("list_completion_targets");
+  }
+
+  function encodeMarkdownLinkTarget(relPath) {
+    return relPath
+      .split("/")
+      .map((seg) => encodeURIComponent(seg).replace(/\(/g, "%28").replace(/\)/g, "%29"))
+      .join("/");
+  }
+
+  function detectAutocompleteContext() {
+    if (!editorTextarea) return null;
+    const pos = editorTextarea.selectionStart;
+    if (pos !== editorTextarea.selectionEnd) return null;
+    const text = editorTextarea.value;
+    const lineStart = text.lastIndexOf("\n", pos - 1) + 1;
+    const before = text.slice(lineStart, pos);
+
+    // 1. Image link: ![](query
+    const imgIdx = before.lastIndexOf("![](");
+    const mdIdx = before.lastIndexOf("](");
+    const wikiIdx = before.lastIndexOf("[[");
+
+    if (imgIdx >= 0 && imgIdx >= mdIdx - 1 && imgIdx >= wikiIdx) {
+      const q = before.slice(imgIdx + 4);
+      if (!q.includes(")") && !q.startsWith("http:") && !q.startsWith("https:")) {
+        return { kind: "image", query: q, replaceStart: lineStart + imgIdx + 4, replaceEnd: pos };
+      }
+    }
+    if (mdIdx >= 0 && mdIdx > wikiIdx) {
+      const q = before.slice(mdIdx + 2);
+      if (!q.includes(")") && !q.startsWith("http:") && !q.startsWith("https:")) {
+        const hashIdx = q.indexOf("#");
+        if (hashIdx >= 0) {
+          return {
+            kind: "anchor",
+            filePart: q.slice(0, hashIdx),
+            query: q.slice(hashIdx + 1),
+            replaceStart: lineStart + mdIdx + 2 + hashIdx + 1,
+            replaceEnd: pos,
+            isWiki: false,
+          };
+        }
+        return { kind: "file", query: q, replaceStart: lineStart + mdIdx + 2, replaceEnd: pos, isWiki: false };
+      }
+    }
+    if (wikiIdx >= 0) {
+      const q = before.slice(wikiIdx + 2);
+      if (!q.includes("]") && !q.includes("|")) {
+        const hashIdx = q.indexOf("#");
+        if (hashIdx >= 0) {
+          return {
+            kind: "anchor",
+            filePart: q.slice(0, hashIdx),
+            query: q.slice(hashIdx + 1),
+            replaceStart: lineStart + wikiIdx + 2 + hashIdx + 1,
+            replaceEnd: pos,
+            isWiki: true,
+          };
+        }
+        return { kind: "file", query: q, replaceStart: lineStart + wikiIdx + 2, replaceEnd: pos, isWiki: true };
+      }
+    }
+    return null;
+  }
+
+  function renderAutocompletePopup() {
+    if (!acContext || acItems.length === 0) {
+      hideAutocomplete();
+      return;
+    }
+    const popup = ensureAutocompletePopup();
+    if (!popup || !editorTextarea) return;
+    if (acIndex >= acItems.length) acIndex = 0;
+    popup.innerHTML = acItems
+      .map((item, idx) => {
+        const sel = idx === acIndex;
+        return `<button class="ac-item ${sel ? "selected" : ""}" id="ac-opt-${idx}" type="button" role="option" tabindex="-1" aria-selected="${sel ? "true" : "false"}" data-ac-idx="${idx}">
+          <span class="ac-label">${escapeHtml(item.label)}</span>
+          ${item.sub ? `<span class="ac-sub">${escapeHtml(item.sub)}</span>` : ""}
+        </button>`;
+      })
+      .join("");
+    popup.classList.remove("hidden");
+    editorTextarea.setAttribute("aria-controls", popup.id);
+    editorTextarea.setAttribute("aria-activedescendant", `ac-opt-${acIndex}`);
+    popup.querySelectorAll(".ac-item").forEach((btn) => {
+      btn.addEventListener("mousedown", (e) => {
+        e.preventDefault();
+        const idx = Number(btn.getAttribute("data-ac-idx"));
+        acceptAutocompleteItem(idx);
+      });
+    });
+  }
+
+  function acceptAutocompleteItem(idx) {
+    const item = acItems[idx];
+    if (!item || !acContext || !editorTextarea) return;
+    const { replaceStart, replaceEnd } = acContext;
+    const val = item.insertText;
+    hideAutocomplete();
+    replaceEditorRange(replaceStart, replaceEnd, val, replaceStart + val.length, replaceStart + val.length);
+  }
+
+  function refreshAutocomplete() {
+    const ctx = detectAutocompleteContext();
+    if (!ctx) {
+      hideAutocomplete();
+      return;
+    }
+    acContext = ctx;
+    const ql = ctx.query.toLowerCase();
+
+    if (ctx.kind === "file" || ctx.kind === "image") {
+      requestCompletionTargetsIfNeeded();
+      const pool = ctx.kind === "image" ? acTargets.images : acTargets.files;
+      const matches = [];
+      for (const rel of pool) {
+        if (rel.startsWith("\\\\") || rel.startsWith("//")) continue;
+        if (!ql || rel.toLowerCase().includes(ql)) {
+          const insertText = ctx.isWiki ? rel.replace(/\.(md|markdown|mdown|mkd)$/i, "") : encodeMarkdownLinkTarget(rel);
+          matches.push({ label: rel, sub: ctx.kind === "image" ? "image" : "file", insertText });
+          if (matches.length >= 25) break;
+        }
+      }
+      acItems = matches;
+      acIndex = 0;
+      renderAutocompletePopup();
+      return;
+    }
+
+    if (ctx.kind === "anchor") {
+      const targetFile = (ctx.filePart || "").trim();
+      if (!targetFile) {
+        const toc = Array.isArray(state.toc) ? state.toc : [];
+        acItems = toc
+          .filter((h) => !ql || (h.id || "").toLowerCase().includes(ql) || (h.text || "").toLowerCase().includes(ql))
+          .slice(0, 25)
+          .map((h) => ({ label: h.text || h.id, sub: `#${h.id}`, insertText: h.id }));
+        acIndex = 0;
+        renderAutocompletePopup();
+        return;
+      }
+      const cached = acHeadingCache.get(targetFile);
+      if (cached) {
+        acItems = cached
+          .filter((h) => !ql || (h.id || "").toLowerCase().includes(ql) || (h.text || "").toLowerCase().includes(ql))
+          .slice(0, 25)
+          .map((h) => ({ label: h.text || h.id, sub: `#${h.id}`, insertText: h.id }));
+        acIndex = 0;
+        renderAutocompletePopup();
+        return;
+      }
+      if (acHeadingTimer) clearTimeout(acHeadingTimer);
+      acHeadingTimer = setTimeout(() => {
+        acHeadingTimer = 0;
+        const seq = ++acHeadingSeq;
+        postIpc("get_file_headings", { seq, target_path: targetFile });
+      }, 150);
+    }
+  }
+
   function handleEditorAutoPair(e) {
     if (!editorTextarea || e.ctrlKey || e.altKey || e.metaKey) return false;
     const pairs = {
@@ -1904,8 +2729,19 @@
     return true;
   }
 
+  let htmlPasteSeq = 0;
+  let pendingHtmlPaste = null;
+  let forcePlainPaste = false;
+  let forcePlainPasteTimer = 0;
+
   function handleEditorPaste(e) {
     if (!editorTextarea || !e.clipboardData) return;
+    const pastePlainOnly = forcePlainPaste;
+    forcePlainPaste = false;
+    if (forcePlainPasteTimer) {
+      clearTimeout(forcePlainPasteTimer);
+      forcePlainPasteTimer = 0;
+    }
 
     // 1. Clipboard image paste -> save safely via Rust into ./assets/ and insert Markdown image.
     const items = Array.from(e.clipboardData.items || []);
@@ -1936,8 +2772,9 @@
     // 2. Smart URL paste: pasting http(s):// over selected text wraps it as [selected](url).
     const start = editorTextarea.selectionStart;
     const end = editorTextarea.selectionEnd;
+    const plainText = e.clipboardData.getData("text/plain") || "";
     if (start !== end) {
-      const pasted = (e.clipboardData.getData("text/plain") || "").trim();
+      const pasted = plainText.trim();
       const fullText = editorTextarea.value;
       const selected = fullText.slice(start, end);
       const lineStart = fullText.lastIndexOf("\n", start - 1) + 1;
@@ -1956,7 +2793,32 @@
         const dest = /[()<>]/.test(pasted) ? `<${pasted}>` : pasted;
         const wrapped = `[${selected}](${dest})`;
         replaceEditorRange(start, end, wrapped, start + wrapped.length, start + wrapped.length);
+        return;
       }
+    }
+
+    // 3. Smart HTML-to-Markdown paste (unless Ctrl+Shift+V or disabled in Preferences -> Editor).
+    if (!pastePlainOnly && state.config.smart_html_paste !== false) {
+      const htmlData = e.clipboardData.getData("text/html") || "";
+      if (htmlData.length > 0 && htmlData.includes("<") && htmlData.includes(">")) {
+        e.preventDefault();
+        const seq = ++htmlPasteSeq;
+        pendingHtmlPaste = {
+          seq,
+          start,
+          end,
+          snapshot: editorTextarea.value,
+          plainFallback: plainText,
+        };
+        postIpc("convert_html_paste", { seq, html: htmlData });
+        return;
+      }
+    }
+
+    // 4. Plain text fallback (explicitly intercept only for Ctrl+Shift+V so native undo works).
+    if (pastePlainOnly && plainText) {
+      e.preventDefault();
+      replaceEditorRange(start, end, plainText, start + plainText.length, start + plainText.length);
     }
   }
 
@@ -1984,7 +2846,10 @@
           <button class="ed-btn" id="ed-btn-quote" type="button" title="Blockquote" aria-label="Blockquote">&gt; Quote</button>
           <button class="ed-btn" id="ed-btn-alert" type="button" title="Insert GitHub Alert ([!NOTE])" aria-label="Insert alert">! Alert</button>
           <button class="ed-btn" id="ed-btn-table" type="button" title="Insert GFM Table" aria-label="Insert table">Table</button>
+          <button class="ed-btn" id="ed-btn-tbl-add-row" type="button" title="Add table row" aria-label="Add table row">+Row</button>
+          <button class="ed-btn" id="ed-btn-tbl-add-col" type="button" title="Add table column" aria-label="Add table column">+Col</button>
           <button class="ed-btn" id="ed-btn-fmt-table" type="button" title="Format Table at Cursor (Alt+Shift+F)" aria-label="Format table">Align</button>
+          <button class="ed-btn" id="ed-btn-fmt-doc" type="button" title="Format Markdown Document" aria-label="Format Markdown document">Format</button>
           <button class="ed-btn" id="ed-btn-hr" type="button" title="Horizontal rule" aria-label="Horizontal rule">—</button>
         </div>
         <div class="ed-tb-group">
@@ -2061,7 +2926,10 @@
     bind("#ed-btn-quote", () => prefixEditorLines("> "));
     bind("#ed-btn-alert", () => insertEditorAlert("NOTE"));
     bind("#ed-btn-table", () => insertEditorTable());
+    bind("#ed-btn-tbl-add-row", () => mutateTableAtCursor("add_row"));
+    bind("#ed-btn-tbl-add-col", () => mutateTableAtCursor("add_col"));
     bind("#ed-btn-fmt-table", () => formatMarkdownTableAtCursor());
+    bind("#ed-btn-fmt-doc", () => formatEntireMarkdownDocument());
     bind("#ed-btn-hr", () => insertEditorBlock("---"));
     bind("#ed-btn-wrap", () => toggleEditorWrap());
     bind("#ed-btn-find", () => openEditorFindBar(true));
@@ -2118,7 +2986,10 @@
       replaceAllEditorMatches();
     });
 
-    editorTextarea.addEventListener("input", () => onEditorInput());
+    editorTextarea.addEventListener("input", () => {
+      onEditorInput();
+      refreshAutocomplete();
+    });
     editorTextarea.addEventListener("keyup", (e) => {
       const navKeys = [
         "ArrowUp",
@@ -2176,9 +3047,54 @@
 
     editorTextarea.addEventListener("blur", () => {
       editorEscArmed = false;
+      hideAutocomplete();
     });
     editorTextarea.addEventListener("paste", (e) => handleEditorPaste(e));
     editorTextarea.addEventListener("keydown", (e) => {
+      if (acContext && acItems.length > 0) {
+        if (e.key === "ArrowDown") {
+          e.preventDefault();
+          acIndex = (acIndex + 1) % acItems.length;
+          renderAutocompletePopup();
+          return;
+        }
+        if (e.key === "ArrowUp") {
+          e.preventDefault();
+          acIndex = (acIndex - 1 + acItems.length) % acItems.length;
+          renderAutocompletePopup();
+          return;
+        }
+        if ((e.key === "Enter" || e.key === "Tab") && !e.ctrlKey && !e.altKey && !e.metaKey) {
+          e.preventDefault();
+          acceptAutocompleteItem(acIndex);
+          return;
+        }
+        if (e.key === "Escape") {
+          e.preventDefault();
+          hideAutocomplete();
+          return;
+        }
+      }
+      if (e.altKey && !e.ctrlKey && !e.shiftKey && !e.metaKey && e.key === "ArrowUp") {
+        e.preventDefault();
+        moveEditorLines(-1);
+        return;
+      }
+      if (e.altKey && !e.ctrlKey && !e.shiftKey && !e.metaKey && e.key === "ArrowDown") {
+        e.preventDefault();
+        moveEditorLines(1);
+        return;
+      }
+      if (e.ctrlKey && e.shiftKey && !e.altKey && e.key.toLowerCase() === "d") {
+        e.preventDefault();
+        duplicateEditorLinesOrSelection();
+        return;
+      }
+      if (e.ctrlKey && !e.shiftKey && !e.altKey && e.key === "/") {
+        e.preventDefault();
+        toggleEditorHtmlComment();
+        return;
+      }
       if (e.key === "Escape" && !e.ctrlKey && !e.altKey && !e.metaKey) {
         const findBarEl = document.getElementById("find-bar");
         const ctxMenuEl = document.getElementById("context-menu");
@@ -2201,7 +3117,9 @@
           return;
         }
         e.preventDefault();
-        handleEditorIndent(e.shiftKey);
+        if (!navigateEditorTableCell(e.shiftKey)) {
+          handleEditorIndent(e.shiftKey);
+        }
         return;
       }
       editorEscArmed = false;
@@ -2462,6 +3380,8 @@
     html.setAttribute("data-print-force-light", String(print.force_light !== false));
     html.setAttribute("data-print-wrap-code", String(print.wrap_code !== false));
     html.setAttribute("data-print-frontmatter", String(!!print.include_frontmatter));
+    html.setAttribute("data-print-cover", String(!!print.frontmatter_cover));
+    html.setAttribute("data-print-page-numbers", String(!!print.page_numbers));
 
     html.style.setProperty("--body-font", bodyFontCss(cfg.body_font));
     html.style.setProperty("--code-font", codeFontCss(cfg.code_font));
@@ -2478,7 +3398,10 @@
       pageStyle.id = "print-page-style";
       document.head.appendChild(pageStyle);
     }
-    pageStyle.textContent = `@page { margin: ${marginCss(print.margins)}; }`;
+    const mCss = marginCss(print.margins);
+    pageStyle.textContent = print.page_numbers
+      ? `@page { margin: ${mCss}; @bottom-center { content: counter(page) " / " counter(pages); font-size: 9pt; color: #59636e; } }`
+      : `@page { margin: ${mCss}; }`;
 
     document.body.classList.toggle("toolbar-hidden", !cfg.toolbar_visible);
 
@@ -2523,7 +3446,9 @@
         ? state.config.view_mode
         : "read";
     state.config.sidebar_tab =
-      state.config.sidebar_tab === "files" || state.config.sidebar_tab === "search"
+      state.config.sidebar_tab === "files" ||
+      state.config.sidebar_tab === "search" ||
+      state.config.sidebar_tab === "links"
         ? state.config.sidebar_tab
         : "outline";
     if (state.config.print) {
@@ -2584,6 +3509,7 @@
       <button class="tb-btn tb-menu-btn ${activePopover?.kind === "menu_file" ? "active" : ""}" id="btn-menu-file" type="button" aria-haspopup="menu" aria-expanded="${activePopover?.kind === "menu_file" ? "true" : "false"}">File</button>
       <button class="tb-btn tb-menu-btn ${activePopover?.kind === "menu_edit" ? "active" : ""}" id="btn-menu-edit" type="button" aria-haspopup="menu" aria-expanded="${activePopover?.kind === "menu_edit" ? "true" : "false"}">Edit</button>
       <button class="tb-btn tb-menu-btn ${activePopover?.kind === "menu_view" ? "active" : ""}" id="btn-menu-view" type="button" aria-haspopup="menu" aria-expanded="${activePopover?.kind === "menu_view" ? "true" : "false"}">View</button>
+      <button class="tb-btn tb-menu-btn" id="btn-menu-commands" type="button" title="Command Palette (Ctrl+K)" aria-haspopup="dialog">Commands</button>
       <button class="tb-btn tb-menu-btn" id="btn-menu-about" type="button" aria-haspopup="dialog">About</button>
     `;
 
@@ -2647,6 +3573,7 @@
     wireMenuBtn("btn-menu-file", "menu_file");
     wireMenuBtn("btn-menu-edit", "menu_edit");
     wireMenuBtn("btn-menu-view", "menu_view");
+    on("btn-menu-commands", () => openCommandPalette());
     on("btn-menu-about", () => openAboutModal());
 
     on("btn-back", () => navigateHistory("back"));
@@ -3017,7 +3944,9 @@
   function toggleSidebarTab(tabName) {
     if (state.is_empty) return;
     const curTab =
-      state.config.sidebar_tab === "files" || state.config.sidebar_tab === "search"
+      state.config.sidebar_tab === "files" ||
+      state.config.sidebar_tab === "search" ||
+      state.config.sidebar_tab === "links"
         ? state.config.sidebar_tab
         : "outline";
     if (!state.config.toc_open || curTab !== tabName) {
@@ -3027,6 +3956,8 @@
         announce("Workspace files shown");
       } else if (tabName === "search") {
         announce("Workspace search shown");
+      } else if (tabName === "links") {
+        announce("Links audit shown");
       } else {
         announce("Outline shown");
       }
@@ -3037,7 +3968,9 @@
           ? "Workspace files hidden"
           : tabName === "search"
             ? "Workspace search hidden"
-            : "Outline hidden"
+            : tabName === "links"
+              ? "Links audit hidden"
+              : "Outline hidden"
       );
     }
   }
@@ -3399,12 +4332,15 @@
       const cfg = state.config;
       const zoomPercent = safeInt(cfg.zoom_percent, 100);
       const curSbTab =
-        cfg.sidebar_tab === "files" || cfg.sidebar_tab === "search"
+        cfg.sidebar_tab === "files" ||
+        cfg.sidebar_tab === "search" ||
+        cfg.sidebar_tab === "links"
           ? cfg.sidebar_tab
           : "outline";
       const outlineOn = cfg.toc_open && curSbTab === "outline";
       const filesOn = cfg.toc_open && curSbTab === "files";
       const searchOn = cfg.toc_open && curSbTab === "search";
+      const linksOn = cfg.toc_open && curSbTab === "links";
       const modeLabel =
         cfg.theme === "light" ? "Light" : cfg.theme === "dark" ? "Dark" : "System";
       pop.innerHTML = `
@@ -3430,7 +4366,11 @@
             <span>Edit Mode</span>
             <span class="menu-shortcut" aria-hidden="true">${viewMode === "edit" ? "Active ✓" : ""}</span>
           </button>
-          ${state.dirty ? `<button class="menu-item" id="vm-diff" type="button" role="menuitem"><span>View Unsaved Changes Diff…</span></button>` : ""}
+          <button class="menu-item" id="vm-diff" type="button" role="menuitem"><span>Compare…</span></button>
+          <button class="menu-item" id="vm-slides" type="button" role="menuitem" aria-keyshortcuts="Shift+F5">
+            <span>Present as Slides</span>
+            <span class="menu-shortcut" aria-hidden="true">Shift+F5</span>
+          </button>
           <div class="menu-divider" role="separator"></div>
           <button class="menu-item" id="vm-source" type="button" role="menuitemcheckbox" aria-checked="${sourceMode ? "true" : "false"}" aria-keyshortcuts="Control+U">
             <span>${sourceMode ? "View Rendered ✓" : "View Source"}</span>
@@ -3447,6 +4387,10 @@
           <button class="menu-item" id="vm-search" type="button" role="menuitemcheckbox" aria-checked="${searchOn ? "true" : "false"}" aria-keyshortcuts="Control+Shift+F">
             <span>Workspace Search</span>
             <span class="menu-shortcut" aria-hidden="true">${searchOn ? "On ✓" : "Ctrl+Shift+F"}</span>
+          </button>
+          <button class="menu-item" id="vm-links" type="button" role="menuitemcheckbox" aria-checked="${linksOn ? "true" : "false"}" aria-keyshortcuts="Control+Shift+L">
+            <span>Check Links &amp; Images</span>
+            <span class="menu-shortcut" aria-hidden="true">${linksOn ? "On ✓" : "Ctrl+Shift+L"}</span>
           </button>
           <button class="menu-item" id="vm-zen" type="button" role="menuitemcheckbox" aria-checked="${zenMode ? "true" : "false"}" aria-keyshortcuts="Control+Alt+Z">
             <span>Focus / Zen Mode</span>
@@ -3499,6 +4443,10 @@
         closePopover();
         requestDiffModal("unsaved");
       });
+      pop.querySelector("#vm-slides")?.addEventListener("click", () => {
+        closePopover();
+        openSlideDeck();
+      });
       pop.querySelector("#vm-source")?.addEventListener("click", () => {
         closePopover(true);
         toggleSourceView();
@@ -3514,6 +4462,10 @@
       pop.querySelector("#vm-search")?.addEventListener("click", () => {
         closePopover();
         openWorkspaceSearch();
+      });
+      pop.querySelector("#vm-links")?.addEventListener("click", () => {
+        closePopover();
+        openLinksAudit();
       });
       pop.querySelector("#vm-zen")?.addEventListener("click", () => {
         closePopover(true);
@@ -4158,6 +5110,137 @@
     });
   }
 
+  let linkAuditReqId = 0;
+  let linkAuditScope = "current_file";
+  let linkAuditLoading = false;
+  let linkAuditReport = null;
+
+  function requestLinkAudit(force = false) {
+    if (state.is_empty) return;
+    if (!force && linkAuditLoading) return;
+    linkAuditLoading = true;
+    const reqId = ++linkAuditReqId;
+    postIpc("run_link_audit", {
+      request_id: reqId,
+      scope: linkAuditScope,
+      ...editorPayloadFields(),
+    });
+    const box = document.getElementById("links-audit-results");
+    if (box) renderLinkAuditResults(box);
+  }
+
+  function renderLinkAuditResults(box) {
+    if (!box) return;
+    if (linkAuditLoading && !linkAuditReport) {
+      box.innerHTML = `<div class="ws-empty">Scanning links and images offline…</div>`;
+      return;
+    }
+    if (!linkAuditReport) {
+      box.innerHTML = `<div class="ws-empty">Click Refresh to audit links, #anchors, [[wiki-links]], and local images offline.</div>`;
+      return;
+    }
+    const r = linkAuditReport;
+    const findings = Array.isArray(r.findings) ? r.findings : [];
+    const extCount = safeInt(r.external_skipped, 0);
+    const meta = `<div class="audit-meta">${safeInt(r.files_scanned, 0)} ${r.files_scanned === 1 ? "file" : "files"} · ${safeInt(r.links_checked, 0)} links · ${safeInt(r.images_checked, 0)} images · ${extCount} external skipped${r.truncated ? " (truncated)" : ""}</div>`;
+    if (findings.length === 0) {
+      box.innerHTML = `${meta}<div class="ws-empty audit-clean">No broken links or missing images found.</div>`;
+      return;
+    }
+
+    const groups = [
+      { key: "broken_file_link", title: "Broken File Links", items: [] },
+      { key: "missing_anchor", title: "Missing #Anchors", items: [] },
+      { key: "broken_wikilink", title: "Broken [[Wiki-Links]]", items: [] },
+      { key: "missing_image", title: "Missing Local Images", items: [] },
+    ];
+    const byKey = new Map(groups.map((g) => [g.key, g]));
+    for (const f of findings) {
+      const grp = byKey.get(f.kind) || groups[0];
+      grp.items.push(f);
+    }
+
+    const groupsHtml = groups
+      .filter((g) => g.items.length > 0)
+      .map(
+        (g) => `
+        <section class="audit-group" aria-label="${escapeHtml(g.title)}">
+          <div class="audit-group-title">${escapeHtml(g.title)} <span class="audit-count">${g.items.length}</span></div>
+          ${g.items
+            .map(
+              (item) => `
+            <button class="ws-search-hit audit-hit" type="button" data-audit-path="${escapeHtml(item.source_path || "")}" data-audit-line="${safeInt(item.line, 1)}" title="${escapeHtml(item.detail || item.target || "")}">
+              <span class="ws-search-hit-file">${escapeHtml(item.source_name || state.file_name)} <span class="ws-search-ln">:${safeInt(item.line, 1)}</span></span>
+              <span class="ws-search-hit-snip audit-target">${escapeHtml(item.target || "")}</span>
+              <span class="audit-detail">${escapeHtml(item.detail || "")}</span>
+            </button>`
+            )
+            .join("")}
+        </section>`
+      )
+      .join("");
+
+    box.innerHTML = `${meta}<div class="audit-groups">${groupsHtml}</div>`;
+    box.querySelectorAll(".audit-hit").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const path = btn.getAttribute("data-audit-path") || "";
+        const line = safeInt(btn.getAttribute("data-audit-line"), 1);
+        if (!path) {
+          jumpToLine(line, "");
+        } else {
+          postIpc("open_path", { path, line, ...editorPayloadFields() });
+        }
+      });
+    });
+  }
+
+  function renderLinksInto(panel) {
+    if (!linkAuditReport && !linkAuditLoading) {
+      requestLinkAudit();
+    }
+    panel.innerHTML = `
+      <div class="ws-header">
+        <span class="ws-root-name"><span>Links Audit</span></span>
+        <button class="tb-btn" id="links-refresh" type="button" title="Re-run link audit" aria-label="Re-run link audit">${ICONS.reload}</button>
+      </div>
+      <div class="audit-scope-row">
+        <div class="seg-group" role="group" aria-label="Audit scope">
+          <button class="seg-btn ${linkAuditScope === "current_file" ? "active" : ""}" id="links-scope-file" type="button" aria-pressed="${linkAuditScope === "current_file" ? "true" : "false"}">File</button>
+          <button class="seg-btn ${linkAuditScope === "workspace" ? "active" : ""}" id="links-scope-ws" type="button" aria-pressed="${linkAuditScope === "workspace" ? "true" : "false"}">Workspace</button>
+        </div>
+      </div>
+      <div id="links-audit-results"></div>
+    `;
+    panel.querySelector("#links-refresh")?.addEventListener("click", () => {
+      linkAuditReport = null;
+      requestLinkAudit(true);
+    });
+    panel.querySelector("#links-scope-file")?.addEventListener("click", () => {
+      if (linkAuditScope !== "current_file") {
+        linkAuditScope = "current_file";
+        linkAuditReport = null;
+        renderLinksInto(panel);
+      }
+    });
+    panel.querySelector("#links-scope-ws")?.addEventListener("click", () => {
+      if (linkAuditScope !== "workspace") {
+        linkAuditScope = "workspace";
+        linkAuditReport = null;
+        renderLinksInto(panel);
+      }
+    });
+    renderLinkAuditResults(panel.querySelector("#links-audit-results"));
+  }
+
+  function openLinksAudit() {
+    if (state.is_empty) return;
+    if (zenMode) setZenMode(false);
+    updateConfig({ toc_open: true, sidebar_tab: "links" });
+    linkAuditReport = null;
+    requestLinkAudit(true);
+    announce("Links audit shown");
+  }
+
   function renderToc() {
     lastActiveTocId = null;
     lastActiveTocBtn = null;
@@ -4168,18 +5251,27 @@
         ? document.activeElement.id
         : null;
     const tab =
-      state.config.sidebar_tab === "files" || state.config.sidebar_tab === "search"
+      state.config.sidebar_tab === "files" ||
+      state.config.sidebar_tab === "search" ||
+      state.config.sidebar_tab === "links"
         ? state.config.sidebar_tab
         : "outline";
 
     const labelledBy =
-      tab === "files" ? "sb-tab-files" : tab === "search" ? "sb-tab-search" : "sb-tab-outline";
+      tab === "files"
+        ? "sb-tab-files"
+        : tab === "search"
+          ? "sb-tab-search"
+          : tab === "links"
+            ? "sb-tab-links"
+            : "sb-tab-outline";
 
     sidebar.innerHTML = `
       <div class="sidebar-tabs" role="tablist" aria-label="Sidebar views">
         <button class="sidebar-tab-btn ${tab === "outline" ? "active" : ""}" id="sb-tab-outline" type="button" role="tab" aria-selected="${tab === "outline" ? "true" : "false"}" aria-controls="sidebar-panel" tabindex="${tab === "outline" ? "0" : "-1"}">Outline</button>
         <button class="sidebar-tab-btn ${tab === "files" ? "active" : ""}" id="sb-tab-files" type="button" role="tab" aria-selected="${tab === "files" ? "true" : "false"}" aria-controls="sidebar-panel" tabindex="${tab === "files" ? "0" : "-1"}">Files</button>
         <button class="sidebar-tab-btn ${tab === "search" ? "active" : ""}" id="sb-tab-search" type="button" role="tab" aria-selected="${tab === "search" ? "true" : "false"}" aria-controls="sidebar-panel" tabindex="${tab === "search" ? "0" : "-1"}">Search</button>
+        <button class="sidebar-tab-btn ${tab === "links" ? "active" : ""}" id="sb-tab-links" type="button" role="tab" aria-selected="${tab === "links" ? "true" : "false"}" aria-controls="sidebar-panel" tabindex="${tab === "links" ? "0" : "-1"}">Links</button>
       </div>
       <div class="sidebar-panel" id="sidebar-panel" role="tabpanel" aria-labelledby="${labelledBy}"></div>
     `;
@@ -4188,6 +5280,7 @@
       { el: sidebar.querySelector("#sb-tab-outline"), id: "sb-tab-outline", key: "outline" },
       { el: sidebar.querySelector("#sb-tab-files"), id: "sb-tab-files", key: "files" },
       { el: sidebar.querySelector("#sb-tab-search"), id: "sb-tab-search", key: "search" },
+      { el: sidebar.querySelector("#sb-tab-links"), id: "sb-tab-links", key: "links" },
     ];
     tabOrder.forEach((entry, idx) => {
       if (!entry.el) return;
@@ -4226,6 +5319,8 @@
         renderFilesInto(panel);
       } else if (tab === "search") {
         renderSearchInto(panel);
+      } else if (tab === "links") {
+        renderLinksInto(panel);
       } else {
         renderOutlineInto(panel);
       }
@@ -4234,7 +5329,8 @@
     if (
       activeFocusId === "sb-tab-outline" ||
       activeFocusId === "sb-tab-files" ||
-      activeFocusId === "sb-tab-search"
+      activeFocusId === "sb-tab-search" ||
+      activeFocusId === "sb-tab-links"
     ) {
       sidebar.querySelector(`#${activeFocusId}`)?.focus({ preventScroll: true });
     }
@@ -4516,7 +5612,32 @@
   let frontmatterOpen = false;
   let lastFrontmatterMarkup = "";
 
+  function renderPrintCoverHeader() {
+    const coverEl = document.getElementById("print-cover-header");
+    if (!coverEl) return;
+    const items = Array.isArray(state.frontmatter) ? state.frontmatter : [];
+    const lookup = (name) =>
+      items.find((e) => String(e.key || "").toLowerCase() === name)?.value || "";
+    const title = lookup("title") || state.file_name || "";
+    const subtitle = lookup("subtitle");
+    const author = lookup("author");
+    const date = lookup("date");
+    if (!title && !author && !date && !subtitle) {
+      coverEl.classList.add("hidden");
+      coverEl.innerHTML = "";
+      return;
+    }
+    const metaParts = [author, date].filter(Boolean).map((v) => escapeHtml(v));
+    coverEl.innerHTML = `
+      <h1 class="print-cover-title">${escapeHtml(title)}</h1>
+      ${subtitle ? `<p class="print-cover-subtitle">${escapeHtml(subtitle)}</p>` : ""}
+      ${metaParts.length > 0 ? `<div class="print-cover-meta">${metaParts.join(" · ")}</div>` : ""}
+    `;
+    coverEl.classList.remove("hidden");
+  }
+
   function renderFrontmatter() {
+    renderPrintCoverHeader();
     const fmBar = document.getElementById("frontmatter-bar");
     if (!fmBar) return;
     const existingDetails = fmBar.querySelector("details");
@@ -6303,6 +7424,195 @@
     }
   }
 
+  // Slide Deck Mode (splits rendered document on top-level <hr>, Shift+F5)
+  let slideDeckSlides = [];
+  let slideDeckNotes = [];
+  let slideDeckIndex = 0;
+  let slideDeckGrid = false;
+  let slideDeckShowNotes = false;
+
+  function cloneSlideNodeWithMermaid(srcNode) {
+    const clone = srcNode.cloneNode(true);
+    const srcCards =
+      srcNode.nodeType === 1
+        ? Array.from(srcNode.matches?.(".mermaid-card") ? [srcNode] : srcNode.querySelectorAll(".mermaid-card"))
+        : [];
+    const cloneCards =
+      clone.nodeType === 1
+        ? Array.from(clone.matches?.(".mermaid-card") ? [clone] : clone.querySelectorAll(".mermaid-card"))
+        : [];
+    for (let i = 0; i < srcCards.length; i++) {
+      const sHost = srcCards[i]?.querySelector(".mermaid-stage");
+      const cHost = cloneCards[i]?.querySelector(".mermaid-stage");
+      if (sHost?.shadowRoot && cHost) {
+        const sSvg = sHost.shadowRoot.querySelector("svg");
+        if (sSvg) {
+          cHost.innerHTML = "";
+          const sr = cHost.attachShadow({ mode: "open" });
+          sr.appendChild(sSvg.cloneNode(true));
+        }
+      }
+    }
+    return clone;
+  }
+
+  function buildSlidesFromDoc() {
+    const docEl = document.getElementById("doc-content");
+    if (!docEl) return [];
+    const slides = [];
+    let bucket = [];
+    for (const child of Array.from(docEl.childNodes)) {
+      if (child.nodeType === 1 && child.tagName === "HR") {
+        if (bucket.some((n) => n.nodeType === 1 || (n.textContent || "").trim().length > 0)) {
+          slides.push(bucket);
+        }
+        bucket = [];
+        continue;
+      }
+      bucket.push(child);
+    }
+    if (bucket.some((n) => n.nodeType === 1 || (n.textContent || "").trim().length > 0)) {
+      slides.push(bucket);
+    }
+    return slides;
+  }
+
+  function closeSlideDeck() {
+    const deck = document.getElementById("slide-deck");
+    if (!deck || deck.classList.contains("hidden")) return;
+    slideDeckGrid = false;
+    slideDeckShowNotes = false;
+    deck.classList.add("hidden");
+    deck.innerHTML = "";
+    slideDeckSlides = [];
+    deactivateModal(deck, true);
+    announce("Exited slide deck");
+  }
+
+  function renderSlideDeck() {
+    const deck = document.getElementById("slide-deck");
+    if (!deck || slideDeckSlides.length === 0) return;
+    const total = slideDeckSlides.length;
+    slideDeckIndex = Math.max(0, Math.min(total - 1, slideDeckIndex));
+    const noteText = (slideDeckNotes[slideDeckIndex] || "").trim();
+
+    if (slideDeckGrid) {
+      deck.innerHTML = `
+        <div class="slide-chrome">
+          <div class="slide-counter">Slide Overview (${total})</div>
+          <div class="slide-controls">
+            <button class="about-btn" id="slide-grid-close" type="button">Back to Slide (G)</button>
+            <button class="tb-btn" id="slide-exit-btn" type="button" aria-label="Exit slide deck">✕</button>
+          </div>
+        </div>
+        <div class="slide-grid" id="slide-grid-list"></div>
+      `;
+      const gridEl = deck.querySelector("#slide-grid-list");
+      slideDeckSlides.forEach((nodes, idx) => {
+        const card = document.createElement("button");
+        card.type = "button";
+        card.className = `slide-thumb ${idx === slideDeckIndex ? "active" : ""}`;
+        card.setAttribute("aria-label", `Go to slide ${idx + 1} of ${total}`);
+        const num = document.createElement("span");
+        num.className = "slide-thumb-num";
+        num.textContent = String(idx + 1);
+        const body = document.createElement("div");
+        body.className = "slide-thumb-preview markdown-body";
+        for (const n of nodes) body.appendChild(cloneSlideNodeWithMermaid(n));
+        card.appendChild(num);
+        card.appendChild(body);
+        card.addEventListener("click", () => {
+          slideDeckIndex = idx;
+          slideDeckGrid = false;
+          renderSlideDeck();
+        });
+        gridEl?.appendChild(card);
+      });
+      deck.querySelector("#slide-grid-close")?.addEventListener("click", () => {
+        slideDeckGrid = false;
+        renderSlideDeck();
+      });
+      deck.querySelector("#slide-exit-btn")?.addEventListener("click", () => closeSlideDeck());
+      return;
+    }
+
+    deck.innerHTML = `
+      <div class="slide-stage-wrap">
+        <div class="slide-stage markdown-body" id="slide-stage"></div>
+      </div>
+      ${
+        slideDeckShowNotes
+          ? `<aside class="slide-notes-drawer" aria-label="Speaker notes">
+              <div class="slide-notes-title">Speaker Notes</div>
+              <div class="slide-notes-body">${noteText ? escapeHtml(noteText).replace(/\n/g, "<br>") : "<em>No speaker notes for this slide.</em>"}</div>
+            </aside>`
+          : ""
+      }
+      <div class="slide-chrome slide-footer">
+        <div class="slide-controls">
+          <button class="about-btn" id="slide-prev-btn" type="button" ${slideDeckIndex === 0 ? "disabled" : ""} aria-label="Previous slide">← Prev</button>
+          <span class="slide-counter" aria-live="polite">${slideDeckIndex + 1} / ${total}</span>
+          <button class="about-btn" id="slide-next-btn" type="button" ${slideDeckIndex >= total - 1 ? "disabled" : ""} aria-label="Next slide">Next →</button>
+        </div>
+        <div class="slide-controls">
+          <button class="about-btn ${slideDeckShowNotes ? "active" : ""}" id="slide-notes-btn" type="button" aria-pressed="${slideDeckShowNotes ? "true" : "false"}">Notes (N)</button>
+          <button class="about-btn" id="slide-grid-btn" type="button">Grid (G)</button>
+          <button class="tb-btn" id="slide-exit-btn" type="button" title="Exit (Esc)" aria-label="Exit slide deck">✕</button>
+        </div>
+      </div>
+    `;
+    const stage = deck.querySelector("#slide-stage");
+    if (stage) {
+      for (const n of slideDeckSlides[slideDeckIndex]) {
+        stage.appendChild(cloneSlideNodeWithMermaid(n));
+      }
+    }
+    deck.querySelector("#slide-prev-btn")?.addEventListener("click", () => {
+      if (slideDeckIndex > 0) {
+        slideDeckIndex--;
+        renderSlideDeck();
+      }
+    });
+    deck.querySelector("#slide-next-btn")?.addEventListener("click", () => {
+      if (slideDeckIndex < total - 1) {
+        slideDeckIndex++;
+        renderSlideDeck();
+      }
+    });
+    deck.querySelector("#slide-notes-btn")?.addEventListener("click", () => {
+      slideDeckShowNotes = !slideDeckShowNotes;
+      renderSlideDeck();
+    });
+    deck.querySelector("#slide-grid-btn")?.addEventListener("click", () => {
+      slideDeckGrid = true;
+      renderSlideDeck();
+    });
+    deck.querySelector("#slide-exit-btn")?.addEventListener("click", () => closeSlideDeck());
+    announce(`Slide ${slideDeckIndex + 1} of ${total}`);
+  }
+
+  function openSlideDeck() {
+    if (state.is_empty) return;
+    const deck = document.getElementById("slide-deck");
+    if (!deck) return;
+    closePopover();
+    closeContextMenu();
+    hideLinkPreview();
+    slideDeckSlides = buildSlidesFromDoc();
+    if (slideDeckSlides.length === 0) {
+      showToast("No slide content available.");
+      return;
+    }
+    slideDeckIndex = 0;
+    slideDeckGrid = false;
+    slideDeckShowNotes = false;
+    slideDeckNotes = [];
+    postIpc("get_slide_notes");
+    deck.classList.remove("hidden");
+    renderSlideDeck();
+    activateModal(deck, "#slide-exit-btn");
+  }
+
   function closeLightbox() {
     if (typeof lbCleanup === "function") {
       lbCleanup();
@@ -6702,6 +8012,7 @@
     const categories = [
       { id: "appearance", label: "Appearance" },
       { id: "reading", label: "Reading & Fonts" },
+      { id: "editor", label: "Editor" },
       { id: "behavior", label: "Behavior" },
       { id: "performance", label: "Performance" },
       { id: "security", label: "Security" },
@@ -6840,6 +8151,41 @@
           </label>
         </div>
       `;
+    } else if (prefsTab === "editor") {
+      panelHtml = `
+        <div class="prefs-row">
+          <div class="prefs-row-label" id="lbl-default-view-mode"><span>Default View Mode</span></div>
+          <div class="seg-group three" role="group" aria-labelledby="lbl-default-view-mode">
+            <button class="seg-btn ${(cfg.view_mode || "read") === "read" ? "active" : ""}" data-pref-view-mode="read" type="button" aria-pressed="${(cfg.view_mode || "read") === "read" ? "true" : "false"}">Read</button>
+            <button class="seg-btn ${cfg.view_mode === "split" ? "active" : ""}" data-pref-view-mode="split" type="button" aria-pressed="${cfg.view_mode === "split" ? "true" : "false"}">Split</button>
+            <button class="seg-btn ${cfg.view_mode === "edit" ? "active" : ""}" data-pref-view-mode="edit" type="button" aria-pressed="${cfg.view_mode === "edit" ? "true" : "false"}">Edit</button>
+          </div>
+          <div class="prefs-desc">Choose whether newly opened Markdown files start in Read mode, Split editor + preview mode, or full-width Edit mode.</div>
+        </div>
+        <div class="prefs-row">
+          <label class="pop-check">
+            <input type="checkbox" id="pref-smart-html-paste" ${cfg.smart_html_paste !== false ? "checked" : ""}>
+            <span>Smart HTML Paste (convert rich clipboard HTML to GFM Markdown)</span>
+          </label>
+          <div class="prefs-desc">Sanitizes pasted HTML (tables, headings, lists, links, emphasis, code) and converts it cleanly to GFM Markdown. Use <code>Ctrl+Shift+V</code> anytime to paste plain text.</div>
+          <label class="pop-check">
+            <input type="checkbox" id="pref-typewriter" ${cfg.typewriter_scroll ? "checked" : ""}>
+            <span>Typewriter scrolling in editor</span>
+          </label>
+          <div class="prefs-desc">Gently keeps the active cursor line vertically centered while typing in Split or Edit mode.</div>
+          <label class="pop-check">
+            <input type="checkbox" id="pref-wikilinks" ${cfg.enable_wikilinks ? "checked" : ""}>
+            <span>Enable <code>[[Wiki-Links]]</code> syntax</span>
+          </label>
+          <div class="prefs-desc">Resolves <code>[[Note]]</code> / <code>[[Note|Label]]</code> links to local Markdown files (standard Markdown Backlinks are always available under Outline).</div>
+        </div>
+        <div class="prefs-row">
+          <label class="prefs-row-label" for="pref-assets-folder"><span>Pasted Image Folder</span></label>
+          <input class="ws-filter-input" id="pref-assets-folder" type="text" value="${escapeHtml(cfg.image_assets_folder || "assets")}" maxlength="48" spellcheck="false">
+          <div class="prefs-desc">Single relative subfolder name next to the current Markdown file (letters, digits, <code>-</code>, <code>_</code>, <code>.</code>; no slashes).</div>
+          <div class="prefs-notice" id="pref-assets-feedback" role="status" aria-atomic="true"></div>
+        </div>
+      `;
     } else if (prefsTab === "behavior") {
       panelHtml = `
         <div class="prefs-row">
@@ -6870,15 +8216,6 @@
           <div class="prefs-desc">Saves your reading position for each Markdown file so reopening it resumes where you left off. Disabling clears saved positions.</div>
         </div>
         <div class="prefs-row">
-          <div class="prefs-row-label" id="lbl-default-view-mode"><span>Default View Mode</span></div>
-          <div class="seg-group three" role="group" aria-labelledby="lbl-default-view-mode">
-            <button class="seg-btn ${(cfg.view_mode || "read") === "read" ? "active" : ""}" data-pref-view-mode="read" type="button" aria-pressed="${(cfg.view_mode || "read") === "read" ? "true" : "false"}">Read</button>
-            <button class="seg-btn ${cfg.view_mode === "split" ? "active" : ""}" data-pref-view-mode="split" type="button" aria-pressed="${cfg.view_mode === "split" ? "true" : "false"}">Split</button>
-            <button class="seg-btn ${cfg.view_mode === "edit" ? "active" : ""}" data-pref-view-mode="edit" type="button" aria-pressed="${cfg.view_mode === "edit" ? "true" : "false"}">Edit</button>
-          </div>
-          <div class="prefs-desc">Choose whether newly opened Markdown files start in Read mode, Split editor + preview mode, or full-width Edit mode.</div>
-        </div>
-        <div class="prefs-row">
           <div class="prefs-row-label" id="lbl-title-bar-path"><span>Title Bar File Path</span></div>
           <div class="seg-group three" role="group" aria-labelledby="lbl-title-bar-path">
             <button class="seg-btn ${cfg.title_bar_path === "hidden" ? "active" : ""}" data-pref-tb-path="hidden" type="button" aria-pressed="${cfg.title_bar_path === "hidden" ? "true" : "false"}">Hidden</button>
@@ -6886,22 +8223,6 @@
             <button class="seg-btn ${cfg.title_bar_path === "full_path" ? "active" : ""}" data-pref-tb-path="full_path" type="button" aria-pressed="${cfg.title_bar_path === "full_path" ? "true" : "false"}">Full Path</button>
           </div>
           <div class="prefs-desc">Choose whether the window title bar shows the filename, full file path, or hides it.</div>
-        </div>
-        <div class="prefs-row">
-          <label class="pop-check">
-            <input type="checkbox" id="pref-typewriter" ${cfg.typewriter_scroll ? "checked" : ""}>
-            <span>Typewriter scrolling in editor</span>
-          </label>
-          <div class="prefs-desc">Gently keeps the active cursor line vertically centered while typing in Split or Edit mode.</div>
-          <label class="pop-check">
-            <input type="checkbox" id="pref-wikilinks" ${cfg.enable_wikilinks ? "checked" : ""}>
-            <span>Enable <code>[[Wiki-Links]]</code> syntax</span>
-          </label>
-          <div class="prefs-desc">Resolves <code>[[Note]]</code> / <code>[[Note|Label]]</code> links to local Markdown files (standard Markdown Backlinks are always available under Outline).</div>
-          <label class="prefs-row-label" for="pref-assets-folder"><span>Pasted Image Folder</span></label>
-          <input class="ws-filter-input" id="pref-assets-folder" type="text" value="${escapeHtml(cfg.image_assets_folder || "assets")}" maxlength="48" spellcheck="false">
-          <div class="prefs-desc">Single relative subfolder name next to the current Markdown file (letters, digits, <code>-</code>, <code>_</code>, <code>.</code>; no slashes).</div>
-          <div class="prefs-notice" id="pref-assets-feedback" role="status" aria-atomic="true"></div>
         </div>
         <div class="prefs-row">
           <label class="pop-check">
@@ -7009,6 +8330,14 @@
           <label class="pop-check">
             <input type="checkbox" id="pref-pr-fm" ${print.include_frontmatter ? "checked" : ""}>
             <span>Include YAML Frontmatter on Print</span>
+          </label>
+          <label class="pop-check">
+            <input type="checkbox" id="pref-pr-cover" ${print.frontmatter_cover ? "checked" : ""}>
+            <span>Print Frontmatter Header / Cover (title, author, date)</span>
+          </label>
+          <label class="pop-check">
+            <input type="checkbox" id="pref-pr-pagenums" ${print.page_numbers ? "checked" : ""}>
+            <span>Print Page Numbers (page / total)</span>
           </label>
         </div>
         <div class="prefs-row">
@@ -7242,6 +8571,10 @@
         announce(`Unload inactive tab renders: ${label}`);
       });
     });
+    modal.querySelector("#pref-smart-html-paste")?.addEventListener("change", (e) => {
+      updateConfig({ smart_html_paste: e.target.checked });
+      announce(e.target.checked ? "Smart HTML Paste enabled" : "Smart HTML Paste disabled");
+    });
     modal.querySelector("#pref-typewriter")?.addEventListener("change", (e) => {
       updateConfig({ typewriter_scroll: e.target.checked });
       updateEditorStatus();
@@ -7371,6 +8704,12 @@
     modal.querySelector("#pref-pr-fm")?.addEventListener("change", (e) => {
       updateConfig({ print: { include_frontmatter: e.target.checked } });
     });
+    modal.querySelector("#pref-pr-cover")?.addEventListener("change", (e) => {
+      updateConfig({ print: { frontmatter_cover: e.target.checked } });
+    });
+    modal.querySelector("#pref-pr-pagenums")?.addEventListener("change", (e) => {
+      updateConfig({ print: { page_numbers: e.target.checked } });
+    });
     modal.querySelector("#pref-pr-scale-dec")?.addEventListener("click", () => {
       const next = Math.max(50, (print.font_scale || 100) - 10);
       updateConfig({ print: { font_scale: next } });
@@ -7431,7 +8770,7 @@
     closeContextMenu();
     hideLinkPreview();
 
-    const ver = escapeHtml(state.app_version || "0.11.0");
+    const ver = escapeHtml(state.app_version || "0.12.0");
     modal.innerHTML = `
       <div class="about-card">
         <div class="about-header">
@@ -7733,6 +9072,12 @@
             fn: () => openWorkspaceSearch(),
           },
           {
+            title: "Check Links & Images",
+            sub: "Ctrl+Shift+L",
+            restoreFocus: false,
+            fn: () => openLinksAudit(),
+          },
+          {
             title: zenMode ? "Exit Focus / Zen Mode" : "Enter Focus / Zen Mode",
             sub: "Ctrl+Alt+Z",
             restoreFocus: true,
@@ -7793,6 +9138,24 @@
             },
           },
           {
+            title: "Present as Slides",
+            sub: "Shift+F5",
+            restoreFocus: false,
+            fn: () => openSlideDeck(),
+          },
+          {
+            title: "Compare…",
+            sub: "Diff Overlay",
+            restoreFocus: false,
+            fn: () => requestDiffModal("compare", { baselineKind: state.dirty ? "unsaved" : "git_head" }),
+          },
+          {
+            title: "Diff vs. Git HEAD",
+            sub: "Compare",
+            restoreFocus: false,
+            fn: () => requestDiffModal("compare", { baselineKind: "git_head" }),
+          },
+          {
             title: "View Unsaved Changes Diff…",
             sub: state.dirty ? "Modified" : "Clean",
             restoreFocus: false,
@@ -7814,6 +9177,51 @@
             fn: () => {
               if (viewMode === "read") setViewMode("split", { skipFocus: true });
               formatMarkdownTableAtCursor();
+            },
+          },
+          {
+            title: "Table: Add Row",
+            sub: "Editor",
+            restoreFocus: false,
+            fn: () => {
+              if (viewMode === "read") setViewMode("split", { skipFocus: true });
+              mutateTableAtCursor("add_row");
+            },
+          },
+          {
+            title: "Table: Delete Row",
+            sub: "Editor",
+            restoreFocus: false,
+            fn: () => {
+              if (viewMode === "read") setViewMode("split", { skipFocus: true });
+              mutateTableAtCursor("del_row");
+            },
+          },
+          {
+            title: "Table: Add Column",
+            sub: "Editor",
+            restoreFocus: false,
+            fn: () => {
+              if (viewMode === "read") setViewMode("split", { skipFocus: true });
+              mutateTableAtCursor("add_col");
+            },
+          },
+          {
+            title: "Table: Delete Column",
+            sub: "Editor",
+            restoreFocus: false,
+            fn: () => {
+              if (viewMode === "read") setViewMode("split", { skipFocus: true });
+              mutateTableAtCursor("del_col");
+            },
+          },
+          {
+            title: "Format Markdown",
+            sub: "Document",
+            restoreFocus: false,
+            fn: () => {
+              if (viewMode === "read") setViewMode("split", { skipFocus: true });
+              formatEntireMarkdownDocument();
             },
           },
           {
@@ -8139,6 +9547,16 @@
           closeCopyNoticeModal();
           return;
         }
+        const slideDeck = document.getElementById("slide-deck");
+        if (slideDeck && !slideDeck.classList.contains("hidden")) {
+          if (slideDeckGrid) {
+            slideDeckGrid = false;
+            renderSlideDeck();
+          } else {
+            closeSlideDeck();
+          }
+          return;
+        }
         const diffModal = document.getElementById("diff-modal");
         if (diffModal && !diffModal.classList.contains("hidden")) {
           closeDiffModal();
@@ -8188,7 +9606,43 @@
           return;
         }
       }
-      if (activeModalEl) return;
+      if (activeModalEl) {
+        if (activeModalEl.id === "slide-deck") {
+          const total = slideDeckSlides.length;
+          if (e.key === "g" || e.key === "G") {
+            e.preventDefault();
+            slideDeckGrid = !slideDeckGrid;
+            renderSlideDeck();
+          } else if (e.key === "n" || e.key === "N") {
+            e.preventDefault();
+            slideDeckShowNotes = !slideDeckShowNotes;
+            renderSlideDeck();
+          } else if (!slideDeckGrid && total > 0) {
+            if (e.key === "ArrowRight" || e.key === " " || e.key === "PageDown") {
+              e.preventDefault();
+              if (slideDeckIndex < total - 1) {
+                slideDeckIndex++;
+                renderSlideDeck();
+              }
+            } else if (e.key === "ArrowLeft" || e.key === "PageUp") {
+              e.preventDefault();
+              if (slideDeckIndex > 0) {
+                slideDeckIndex--;
+                renderSlideDeck();
+              }
+            } else if (e.key === "Home") {
+              e.preventDefault();
+              slideDeckIndex = 0;
+              renderSlideDeck();
+            } else if (e.key === "End") {
+              e.preventDefault();
+              slideDeckIndex = total - 1;
+              renderSlideDeck();
+            }
+          }
+        }
+        return;
+      }
       const inEditor = Boolean(editorTextarea && document.activeElement === editorTextarea);
       const inEditorArea =
         inEditor ||
@@ -8276,6 +9730,15 @@
         saveCurrentDocument(true);
         return;
       }
+      if (inEditor && ctrl && e.shiftKey && key === "v") {
+        forcePlainPaste = true;
+        if (forcePlainPasteTimer) clearTimeout(forcePlainPasteTimer);
+        forcePlainPasteTimer = setTimeout(() => {
+          forcePlainPaste = false;
+          forcePlainPasteTimer = 0;
+        }, 500);
+        return;
+      }
       if (inEditor && ctrl && !e.shiftKey && key === "b") {
         e.preventDefault();
         wrapEditorSelection("**", "**", "bold text");
@@ -8330,6 +9793,16 @@
       }
       if (ctrl && !e.shiftKey && key === "k") {
         e.preventDefault();
+        const slideDeck = document.getElementById("slide-deck");
+        if (slideDeck && !slideDeck.classList.contains("hidden")) {
+          if (slideDeckGrid) {
+            slideDeckGrid = false;
+            renderSlideDeck();
+          } else {
+            closeSlideDeck();
+          }
+          return;
+        }
         const diffModal = document.getElementById("diff-modal");
         if (diffModal && !diffModal.classList.contains("hidden")) {
           closeDiffModal();
@@ -8346,6 +9819,11 @@
       if (ctrl && e.shiftKey && key === "f" && !state.is_empty) {
         e.preventDefault();
         openWorkspaceSearch();
+        return;
+      }
+      if (ctrl && e.shiftKey && key === "l" && !state.is_empty) {
+        e.preventDefault();
+        toggleSidebarTab("links");
         return;
       }
       if (e.ctrlKey && e.altKey && !e.shiftKey && key === "z" && !state.is_empty) {
@@ -8380,6 +9858,11 @@
       if (ctrl && !e.shiftKey && key === "p") {
         e.preventDefault();
         triggerPrint();
+        return;
+      }
+      if (e.key === "F5" && e.shiftKey && !e.ctrlKey && !e.altKey && !state.is_empty) {
+        e.preventDefault();
+        openSlideDeck();
         return;
       }
       if (e.key === "F5" || (ctrl && !e.shiftKey && key === "r")) {
@@ -9055,8 +10538,24 @@
     showToast(`Inserted ${relPaths.length} ${relPaths.length === 1 ? "image" : "images"}${note}`);
   };
 
+  window.__caelmarkSlideNotes = (payload) => {
+    if (!payload || !Array.isArray(payload.notes)) return;
+    slideDeckNotes = payload.notes;
+    const deck = document.getElementById("slide-deck");
+    if (deck && !deck.classList.contains("hidden") && slideDeckShowNotes) {
+      renderSlideDeck();
+    }
+  };
+
   window.__caelmarkDiffResult = (payload) => {
     openDiffModal(payload);
+  };
+
+  window.__caelmarkDiffFilePicked = (info) => {
+    if (!info || !info.path) return;
+    diffState.compareFilePath = info.path;
+    diffState.compareFileName = info.name || info.path;
+    requestDiffModal("compare", { preserve: true, baselineKind: "file" });
   };
 
   window.__caelmarkWorkspaceSearch = (payload) => {
@@ -9072,6 +10571,66 @@
         n === 0
           ? `No matches found for ${wsSearchResult.query || ""}`
           : `${n}${wsSearchResult.truncated ? " plus" : ""} ${n === 1 ? "match" : "matches"} in ${files} ${files === 1 ? "file" : "files"}`
+      );
+    }
+  };
+
+  window.__caelmarkCompletionTargets = (payload) => {
+    acTargetsLoading = false;
+    acTargetsLoaded = true;
+    if (!payload) return;
+    acTargets = {
+      files: Array.isArray(payload.files) ? payload.files : [],
+      images: Array.isArray(payload.images) ? payload.images : [],
+    };
+    if (acContext && (acContext.kind === "file" || acContext.kind === "image")) {
+      refreshAutocomplete();
+    }
+  };
+
+  window.__caelmarkFileHeadings = (payload) => {
+    if (!payload || payload.seq !== acHeadingSeq || !payload.target_path) return;
+    const list = Array.isArray(payload.headings) ? payload.headings : [];
+    acHeadingCache.set(payload.target_path, list);
+    if (acContext && acContext.kind === "anchor" && acContext.filePart === payload.target_path) {
+      refreshAutocomplete();
+    }
+  };
+
+  window.__caelmarkHtmlPasteConverted = (payload) => {
+    if (!payload || !pendingHtmlPaste || payload.seq !== pendingHtmlPaste.seq) return;
+    const req = pendingHtmlPaste;
+    pendingHtmlPaste = null;
+    if (!editorTextarea || editorTextarea.value !== req.snapshot) return;
+    const converted =
+      payload.ok && typeof payload.markdown === "string" && payload.markdown.trim().length > 0
+        ? payload.markdown
+        : req.plainFallback;
+    if (!converted) return;
+    replaceEditorRange(
+      req.start,
+      req.end,
+      converted,
+      req.start + converted.length,
+      req.start + converted.length
+    );
+    if (payload.ok && payload.markdown && payload.markdown.trim().length > 0) {
+      announce("Pasted formatted Markdown");
+    }
+  };
+
+  window.__caelmarkAuditResult = (payload) => {
+    if (!payload || payload.request_id !== linkAuditReqId) return;
+    linkAuditLoading = false;
+    linkAuditReport = payload.report || null;
+    const box = document.getElementById("links-audit-results");
+    if (box) renderLinkAuditResults(box);
+    if (linkAuditReport) {
+      const n = Array.isArray(linkAuditReport.findings) ? linkAuditReport.findings.length : 0;
+      announce(
+        n === 0
+          ? "Link audit complete: no broken links or missing images found"
+          : `Link audit complete: ${n} ${n === 1 ? "issue" : "issues"} found`
       );
     }
   };
@@ -9257,7 +10816,7 @@
     wireDocumentLinks();
     wireTocScrollSpy();
     if (state.has_math) renderMath();
-    if (state.has_mermaid) renderMermaid();
+    if (state.has_mermaid && !isExportPdfMode) renderMermaid();
     if (state.external_conflict) renderConflictBanner();
     renderRemoteImagesBanner();
     if (viewMode !== "read") {
@@ -9326,4 +10885,38 @@
       postIpc("app_ready");
     });
   });
+
+  // Headless CLI `--export-pdf` readiness handshake: waits for KaTeX, Mermaid, fonts, and images.
+  try {
+    const bootQs = new URLSearchParams(window.location.search);
+    if (bootQs.get("export_pdf") === "1") {
+      const waitTasks = [];
+      if (document.fonts?.ready) {
+        waitTasks.push(document.fonts.ready.catch(() => {}));
+      }
+      if (state.has_mermaid && window.mermaid) {
+        const forceLight = (state.config.print || {}).force_light !== false;
+        waitTasks.push(renderMermaid(forceLight ? "default" : undefined).catch(() => {}));
+      }
+      const imgs = Array.from(document.querySelectorAll("#doc-content img"));
+      for (const img of imgs) {
+        if (!img.complete) {
+          waitTasks.push(
+            new Promise((resolve) => {
+              img.addEventListener("load", resolve, { once: true });
+              img.addEventListener("error", resolve, { once: true });
+              setTimeout(resolve, 4000);
+            })
+          );
+        }
+      }
+      Promise.all(waitTasks).then(() => {
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            postIpc("pdf_export_ready");
+          });
+        });
+      });
+    }
+  } catch (_) {}
 })();

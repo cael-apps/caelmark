@@ -226,7 +226,7 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 
 [[package]]
 name = "caelmark"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "ammonia",
  "base64",
@@ -234,6 +234,7 @@ dependencies = [
  "dirs",
  "flate2",
  "getrandom",
+ "gtk",
  "notify",
  "percent-encoding",
  "rfd",
@@ -244,6 +245,7 @@ dependencies = [
  "tempfile",
  "toml",
  "two-face",
+ "webkit2gtk",
  "webview2-com",
  "windows",
  "wry",

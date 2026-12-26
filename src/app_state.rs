@@ -1,6 +1,8 @@
+use caelmark::audit;
 use caelmark::config::{self, AppConfig, InactiveTabEviction, ThemeMode, TitleBarPath, ViewMode};
 use caelmark::diff;
 use caelmark::fonts;
+use caelmark::html_to_md;
 use caelmark::markdown::{self, RenderOptions, RenderedDocument};
 use caelmark::metrics;
 use caelmark::protocol::{self, History, HistoryEntry};
@@ -42,6 +44,24 @@ pub enum UserEvent {
     FolderScanDone(PathBuf, Option<PathBuf>),
     WorkspaceSearchDone(u64, search::WorkspaceSearchResult),
     BacklinksReady(u64, Vec<search::BacklinkHit>),
+    AuditReady {
+        request_id: u64,
+        doc_version: u64,
+        report: audit::AuditReport,
+    },
+    HtmlPasteConverted {
+        seq: u64,
+        tab_id: u64,
+        doc_version: u64,
+        result: Result<String, String>,
+    },
+    CompletionTargetsReady(u64, workspace::WorkspaceCompletionTargets),
+    FileHeadingsReady {
+        seq: u64,
+        doc_version: u64,
+        target_path: String,
+        headings: Vec<markdown::TocEntry>,
+    },
     ImageFilesDropped(Vec<PathBuf>),
     MetricsReady(metrics::MemoryMetrics),
     DiffReady(u64, DiffReadyPayload),
@@ -91,10 +111,20 @@ pub struct DiskReloadJob {
 
 #[derive(Debug, Serialize)]
 pub struct DiffReadyPayload {
+    pub request_id: u64,
+    pub tab_id: u64,
     pub mode: String,
+    pub baseline_kind: String,
+    pub view_kind: String,
+    pub swap: bool,
     pub title: String,
+    pub left_label: String,
+    pub right_label: String,
     pub disk_missing: bool,
-    pub summary: diff::DiffSummary,
+    pub in_git_repo: bool,
+    pub error: Option<String>,
+    pub summary: Option<diff::DiffSummary>,
+    pub prose: Option<diff::ProseDiffResult>,
 }
 
 #[derive(Debug)]
@@ -270,6 +300,37 @@ pub struct BacklinksJob {
     pub git_root: Option<PathBuf>,
 }
 
+pub struct AuditJob {
+    pub request_id: u64,
+    pub doc_version: u64,
+    pub scope: String,
+    pub file_path: Option<PathBuf>,
+    pub doc_dir: Option<PathBuf>,
+    pub git_root: Option<PathBuf>,
+    pub active_markdown: String,
+    pub enable_wikilinks: bool,
+}
+
+pub struct HtmlPasteJob {
+    pub seq: u64,
+    pub tab_id: u64,
+    pub doc_version: u64,
+    pub html: String,
+}
+
+pub struct CompletionTargetsJob {
+    pub doc_version: u64,
+    pub doc_dir: PathBuf,
+    pub git_root: Option<PathBuf>,
+}
+
+pub struct FileHeadingsJob {
+    pub seq: u64,
+    pub doc_version: u64,
+    pub target_path: String,
+    pub resolved_path: PathBuf,
+}
+
 pub struct WorkspaceScanJob {
     pub doc_version: u64,
     pub doc_dir: PathBuf,
@@ -277,12 +338,22 @@ pub struct WorkspaceScanJob {
 }
 
 pub struct DiffJob {
+    pub request_id: u64,
+    pub tab_id: u64,
     pub doc_version: u64,
     pub mode: String,
+    pub baseline_kind: String,
+    pub view_kind: String,
+    pub swap: bool,
     pub title: String,
     pub current_draft: String,
     pub saved_baseline: String,
     pub file_path: Option<PathBuf>,
+    pub in_git_repo: bool,
+    pub compare_tab_title: Option<String>,
+    pub compare_tab_text: Option<String>,
+    pub compare_file_path: Option<PathBuf>,
+    pub enable_wikilinks: bool,
 }
 
 pub struct HtmlExportJob {
@@ -431,6 +502,11 @@ pub struct BackgroundWorkers {
     search_gen: Arc<AtomicU64>,
     backlinks: SingleSlotWorker<(u64, BacklinksJob)>,
     backlinks_gen: Arc<AtomicU64>,
+    audit: SingleSlotWorker<(u64, AuditJob)>,
+    audit_gen: Arc<AtomicU64>,
+    html_paste: SingleSlotWorker<HtmlPasteJob>,
+    completion_targets: SingleSlotWorker<CompletionTargetsJob>,
+    file_headings: SingleSlotWorker<FileHeadingsJob>,
     workspace: SingleSlotWorker<WorkspaceScanJob>,
     metrics: SingleSlotWorker<()>,
     diff: SingleSlotWorker<DiffJob>,
@@ -451,6 +527,11 @@ impl BackgroundWorkers {
             search_gen: Arc::new(AtomicU64::new(0)),
             backlinks: SingleSlotWorker::new("caelmark-backlinks-worker"),
             backlinks_gen: Arc::new(AtomicU64::new(0)),
+            audit: SingleSlotWorker::new("caelmark-audit-worker"),
+            audit_gen: Arc::new(AtomicU64::new(0)),
+            html_paste: SingleSlotWorker::new("caelmark-html-paste-worker"),
+            completion_targets: SingleSlotWorker::new("caelmark-completion-worker"),
+            file_headings: SingleSlotWorker::new("caelmark-headings-worker"),
             workspace: SingleSlotWorker::new("caelmark-workspace-worker"),
             metrics: SingleSlotWorker::new("caelmark-metrics-worker"),
             diff: SingleSlotWorker::new("caelmark-diff-worker"),
@@ -466,10 +547,11 @@ impl BackgroundWorkers {
         }
     }
 
-    /// Cancels any in-flight workspace search or backlinks disk scan immediately (e.g., on tab switch).
+    /// Cancels any in-flight workspace search, backlinks, or link-audit disk scan immediately.
     pub fn cancel_workspace_queries(&self) {
         self.search_gen.fetch_add(1, Ordering::AcqRel);
         self.backlinks_gen.fetch_add(1, Ordering::AcqRel);
+        self.audit_gen.fetch_add(1, Ordering::AcqRel);
     }
 
     pub fn submit_list_fonts(&self) {
@@ -641,6 +723,101 @@ impl BackgroundWorkers {
                     let _ = tx.send_event(UserEvent::BacklinksReady(j.doc_version, hits));
                 }
             }
+        });
+    }
+
+    pub fn submit_audit(&self, job: AuditJob) {
+        let gen = self.audit_gen.fetch_add(1, Ordering::AcqRel) + 1;
+        let gen_ref = Arc::clone(&self.audit_gen);
+        let tx = self.proxy.clone();
+        self.audit.submit((gen, job), move |(my_gen, j)| {
+            let cancelled = || gen_ref.load(Ordering::Acquire) != my_gen;
+            if cancelled() {
+                return;
+            }
+            let report = if j.scope == "workspace" {
+                if let Some(ref dir) = j.doc_dir {
+                    let active_ref = j
+                        .file_path
+                        .as_deref()
+                        .map(|p| (p, j.active_markdown.as_str()));
+                    audit::audit_workspace_cancellable(
+                        dir,
+                        j.git_root.as_deref(),
+                        active_ref,
+                        j.enable_wikilinks,
+                        &cancelled,
+                    )
+                } else {
+                    Some(audit::audit_document_text(
+                        &j.active_markdown,
+                        j.file_path.as_deref(),
+                        None,
+                        None,
+                        j.enable_wikilinks,
+                    ))
+                }
+            } else {
+                Some(audit::audit_document_text(
+                    &j.active_markdown,
+                    j.file_path.as_deref(),
+                    j.doc_dir.as_deref(),
+                    j.git_root.as_deref(),
+                    j.enable_wikilinks,
+                ))
+            };
+            if let Some(report) = report {
+                if !cancelled() {
+                    let _ = tx.send_event(UserEvent::AuditReady {
+                        request_id: j.request_id,
+                        doc_version: j.doc_version,
+                        report,
+                    });
+                }
+            }
+        });
+    }
+
+    pub fn submit_html_paste(&self, job: HtmlPasteJob) {
+        let tx = self.proxy.clone();
+        self.html_paste.submit(job, move |j| {
+            let result = html_to_md::html_to_markdown(&j.html);
+            let _ = tx.send_event(UserEvent::HtmlPasteConverted {
+                seq: j.seq,
+                tab_id: j.tab_id,
+                doc_version: j.doc_version,
+                result,
+            });
+        });
+    }
+
+    pub fn submit_completion_targets(&self, job: CompletionTargetsJob) {
+        let tx = self.proxy.clone();
+        self.completion_targets.submit(job, move |j| {
+            let targets =
+                workspace::scan_workspace_completion_targets(&j.doc_dir, j.git_root.as_deref());
+            let _ = tx.send_event(UserEvent::CompletionTargetsReady(j.doc_version, targets));
+        });
+    }
+
+    pub fn submit_file_headings(&self, job: FileHeadingsJob) {
+        let tx = self.proxy.clone();
+        self.file_headings.submit(job, move |j| {
+            let headings = (|| {
+                let clean = util::canonical_local_regular_file(&j.resolved_path).ok()?;
+                if !protocol::is_markdown_path(&clean) {
+                    return None;
+                }
+                let loaded = storage::read_markdown_file_detailed(&clean, 2 * 1024 * 1024).ok()?;
+                Some(audit::extract_heading_entries(&loaded.text))
+            })()
+            .unwrap_or_default();
+            let _ = tx.send_event(UserEvent::FileHeadingsReady {
+                seq: j.seq,
+                doc_version: j.doc_version,
+                target_path: j.target_path,
+                headings,
+            });
         });
     }
 
@@ -831,27 +1008,156 @@ fn run_media_io_job(job: MediaIoJob, tx: &tao::event_loop::EventLoopProxy<UserEv
 }
 
 fn run_diff_job(j: DiffJob, tx: &tao::event_loop::EventLoopProxy<UserEvent>) {
-    let (base_text, disk_missing) = if j.mode == "conflict" {
-        if let Some(ref p) = j.file_path {
-            match storage::read_markdown_file_detailed(p, markdown::MAX_MARKDOWN_FILE_BYTES) {
-                Ok(loaded) => (storage::normalize_line_endings_lf(&loaded.text), false),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (String::new(), true),
-                Err(_) => (j.saved_baseline, false),
+    let mut disk_missing = false;
+    let mut error: Option<String> = None;
+    let mut left_label;
+    let mut right_label = format!("{} (current)", j.title);
+
+    let baseline_text = match j.baseline_kind.as_str() {
+        "conflict" => {
+            left_label = "On disk".to_string();
+            if let Some(ref p) = j.file_path {
+                match storage::read_markdown_file_detailed(p, markdown::MAX_MARKDOWN_FILE_BYTES) {
+                    Ok(loaded) => storage::normalize_line_endings_lf(&loaded.text),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        disk_missing = true;
+                        String::new()
+                    }
+                    Err(e) => {
+                        error = Some(format!("Failed to read file on disk: {e}"));
+                        j.saved_baseline.clone()
+                    }
+                }
+            } else {
+                j.saved_baseline.clone()
             }
-        } else {
-            (j.saved_baseline, false)
         }
-    } else {
-        (j.saved_baseline, false)
+        "git_head" => {
+            left_label = "Git HEAD".to_string();
+            if let Some(ref p) = j.file_path {
+                match diff::read_git_head_for_file(p) {
+                    Ok(text) => text,
+                    Err(e) => {
+                        error = Some(match e {
+                            diff::GitHeadError::NotInRepo => {
+                                "This file is not inside a Git repository.".to_string()
+                            }
+                            diff::GitHeadError::Untracked => {
+                                "This file is not committed in Git HEAD yet.".to_string()
+                            }
+                            diff::GitHeadError::GitUnavailable => {
+                                "Git is not installed or not available on PATH.".to_string()
+                            }
+                            diff::GitHeadError::Timeout => {
+                                "Reading Git HEAD timed out after 5 seconds.".to_string()
+                            }
+                            diff::GitHeadError::TooLarge => {
+                                "The Git HEAD version exceeds the 25 MB document limit.".to_string()
+                            }
+                            diff::GitHeadError::UnsafePath => {
+                                "Blocked unsafe path (UNC, device, symlink, or reparse point)."
+                                    .to_string()
+                            }
+                            diff::GitHeadError::CommandFailed(msg) => {
+                                format!("Git failed: {msg}")
+                            }
+                        });
+                        String::new()
+                    }
+                }
+            } else {
+                error = Some("Save this document inside a Git repository first.".to_string());
+                String::new()
+            }
+        }
+        "tab" => {
+            left_label = j
+                .compare_tab_title
+                .clone()
+                .unwrap_or_else(|| "Selected tab".to_string());
+            if let Some(t) = j.compare_tab_text.clone() {
+                storage::normalize_line_endings_lf(&t)
+            } else if let Some(ref p) = j.compare_file_path {
+                match diff::read_diff_file(p) {
+                    Ok(t) => t,
+                    Err(msg) => {
+                        error = Some(msg);
+                        String::new()
+                    }
+                }
+            } else {
+                error = Some("Selected tab is no longer available.".to_string());
+                String::new()
+            }
+        }
+        "file" => {
+            if let Some(ref p) = j.compare_file_path {
+                left_label = p
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .map(util::strip_bidi_controls)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| "Selected file".to_string());
+                match diff::read_diff_file(p) {
+                    Ok(t) => t,
+                    Err(msg) => {
+                        error = Some(msg);
+                        String::new()
+                    }
+                }
+            } else {
+                left_label = "Select a file…".to_string();
+                error = Some("Choose a Markdown file to compare against.".to_string());
+                String::new()
+            }
+        }
+        _ => {
+            left_label = "Last saved".to_string();
+            j.saved_baseline.clone()
+        }
     };
-    let summary = diff::compute_line_diff(&base_text, &j.current_draft, 3);
+
+    let current_lf = storage::normalize_line_endings_lf(&j.current_draft);
+    let (old_text, new_text) = if j.swap {
+        std::mem::swap(&mut left_label, &mut right_label);
+        (&current_lf, &baseline_text)
+    } else {
+        (&baseline_text, &current_lf)
+    };
+
+    let (summary, prose) = if error.is_some() {
+        (None, None)
+    } else {
+        let line_summary = diff::compute_line_diff(old_text, new_text, 3);
+        let prose_res = if j.view_kind == "prose" {
+            Some(diff::compute_prose_diff(
+                old_text,
+                new_text,
+                j.enable_wikilinks,
+            ))
+        } else {
+            None
+        };
+        (Some(line_summary), prose_res)
+    };
+
     let _ = tx.send_event(UserEvent::DiffReady(
         j.doc_version,
         DiffReadyPayload {
+            request_id: j.request_id,
+            tab_id: j.tab_id,
             mode: j.mode,
+            baseline_kind: j.baseline_kind,
+            view_kind: j.view_kind,
+            swap: j.swap,
             title: j.title,
+            left_label,
+            right_label,
             disk_missing,
+            in_git_repo: j.in_git_repo,
+            error,
             summary,
+            prose,
         },
     ));
 }

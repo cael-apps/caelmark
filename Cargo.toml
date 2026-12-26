@@ -1,6 +1,6 @@
 [package]
 name = "caelmark"
-version = "0.11.0"
+version = "0.12.0"
 edition = "2021"
 description = "Fast, single-binary offline Markdown viewer and editor for Windows and Linux"
 license = "MIT"
@@ -44,6 +44,10 @@ windows = { version = "0.62", features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+webkit2gtk = "3.1"
+gtk = "0.19"
 
 [dev-dependencies]
 tempfile = "3"

@@ -8,11 +8,11 @@ use crate::app_state::{
     push_tabs_and_title, read_state, reload_current_file, resolve_open_document_path,
     save_exit_state, save_scroll_for_active_tab, save_session_state, save_session_state_with,
     show_app_dialog, show_app_notice, spawn_workspace_folder_scan, sync_window_for_active_tab,
-    validate_external_open_path, write_state, AfterDirtyPrompt, AppDialogSpec, BackgroundWorkers,
-    BacklinksJob, DiffJob, ExportedFileKind, HistoryStatePayload, HtmlExportJob,
-    LinkPreviewPayload, LoadDocOptions, PendingDialog, PendingDialogEntry, PendingExternalAction,
-    PreviewJob, PreviewWorker, SaveTabOutcome, SearchJob, SharedDocState, UserEvent,
-    WorkspaceScanJob,
+    validate_external_open_path, write_state, AfterDirtyPrompt, AppDialogSpec, AuditJob,
+    BackgroundWorkers, BacklinksJob, CompletionTargetsJob, DiffJob, ExportedFileKind,
+    FileHeadingsJob, HistoryStatePayload, HtmlExportJob, HtmlPasteJob, LinkPreviewPayload,
+    LoadDocOptions, PendingDialog, PendingDialogEntry, PendingExternalAction, PreviewJob,
+    PreviewWorker, SaveTabOutcome, SearchJob, SharedDocState, UserEvent, WorkspaceScanJob,
 };
 use caelmark::config::{self, ViewMode};
 use caelmark::markdown::{self, RenderOptions};
@@ -55,6 +55,7 @@ pub struct IpcContext<'a> {
     pub pending_dialog: &'a mut Option<PendingDialogEntry>,
     pub next_dialog_id: &'a mut u64,
     pub startup_notice: &'a mut Option<AppDialogSpec>,
+    pub pending_startup_diff: &'a mut Option<(PathBuf, PathBuf)>,
     pub last_update_release_url: &'a Option<String>,
     pub control_flow: &'a mut ControlFlow,
 }
@@ -1041,25 +1042,178 @@ pub fn handle_ipc_message(msg: &str, ctx: &mut IpcContext<'_>) {
             if !apply_optional_active_draft(ctx, &val) {
                 return;
             }
+            let request_id = val.get("request_id").and_then(|v| v.as_u64()).unwrap_or(0);
             let mode = val
                 .get("mode")
                 .and_then(|v| v.as_str())
                 .unwrap_or("unsaved")
                 .to_string();
-            let job = {
+            let baseline_kind = val
+                .get("baseline_kind")
+                .and_then(|v| v.as_str())
+                .unwrap_or(if mode == "conflict" {
+                    "conflict"
+                } else {
+                    "unsaved"
+                })
+                .to_string();
+            let baseline_kind = match baseline_kind.as_str() {
+                "unsaved" | "conflict" | "git_head" | "tab" | "file" => baseline_kind,
+                _ => "unsaved".to_string(),
+            };
+            let view_kind = match val.get("view_kind").and_then(|v| v.as_str()) {
+                Some("prose") => "prose".to_string(),
+                _ => "raw".to_string(),
+            };
+            let swap = val.get("swap").and_then(|v| v.as_bool()).unwrap_or(false);
+            let compare_tab_id = val.get("compare_tab_id").and_then(|v| v.as_u64());
+            let raw_compare_file = val
+                .get("compare_file_path")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .map(PathBuf::from);
+            let compare_file_path = raw_compare_file.as_deref().and_then(|p| {
+                if protocol::is_unc_path_str(&p.to_string_lossy())
+                    || util::symlink_targets_unc(p)
+                    || !protocol::is_markdown_path(p)
+                {
+                    None
+                } else {
+                    Some(p.to_path_buf())
+                }
+            });
+            let compare_file_invalid = raw_compare_file.is_some() && compare_file_path.is_none();
+            if compare_file_invalid && baseline_kind == "file" {
+                let err_payload = template::safe_json_for_script_tag(&serde_json::json!({
+                    "request_id": request_id,
+                    "tab_id": read_state(ctx.shared).active_tab_id,
+                    "mode": mode,
+                    "baseline_kind": "file",
+                    "view_kind": view_kind,
+                    "swap": swap,
+                    "title": read_state(ctx.shared).active_tab().display_title(),
+                    "left_label": "Blocked file",
+                    "right_label": read_state(ctx.shared).active_tab().display_title(),
+                    "disk_missing": false,
+                    "in_git_repo": read_state(ctx.shared).active_tab().git_root.is_some(),
+                    "error": "Blocked comparison file (must be a safe local Markdown file).",
+                }));
+                let _ = ctx.webview.evaluate_script(&format!(
+                    "window.__caelmarkDiffResult && window.__caelmarkDiffResult({err_payload});"
+                ));
+                return;
+            }
+
+            let (job, tab_hydrate_path) = {
                 let mut st = write_state(ctx.shared);
                 let doc_version = st.doc_version;
-                let tab = st.active_tab_mut();
-                DiffJob {
-                    doc_version,
-                    mode,
-                    title: tab.display_title(),
-                    current_draft: tab.raw_markdown.clone(),
-                    saved_baseline: tab.ensure_saved_baseline().to_string(),
-                    file_path: tab.current_file.clone(),
+                let tab_id = st.active_tab_id;
+                let enable_wikilinks = st.config.enable_wikilinks;
+                let mut compare_tab_title = None;
+                let mut compare_tab_text = None;
+                let mut tab_hydrate_path = None;
+                if baseline_kind == "tab" {
+                    if let Some(target_id) = compare_tab_id {
+                        if let Some(other) = st.tabs.iter().find(|t| t.id == target_id) {
+                            compare_tab_title = Some(other.display_title());
+                            if other.rendered.is_some() || other.is_untitled || other.dirty {
+                                compare_tab_text = Some(other.raw_markdown.clone());
+                            } else {
+                                tab_hydrate_path = other.current_file.clone();
+                            }
+                        }
+                    }
                 }
+                let tab = st.active_tab_mut();
+                let in_git_repo = tab.git_root.is_some();
+                let final_baseline = if compare_file_invalid && baseline_kind == "file" {
+                    "file".to_string()
+                } else {
+                    baseline_kind
+                };
+                (
+                    DiffJob {
+                        request_id,
+                        tab_id,
+                        doc_version,
+                        mode,
+                        baseline_kind: final_baseline,
+                        view_kind,
+                        swap,
+                        title: tab.display_title(),
+                        current_draft: tab.raw_markdown.clone(),
+                        saved_baseline: tab.ensure_saved_baseline().to_string(),
+                        file_path: tab.current_file.clone(),
+                        in_git_repo,
+                        compare_tab_title,
+                        compare_tab_text,
+                        compare_file_path,
+                        enable_wikilinks,
+                    },
+                    tab_hydrate_path,
+                )
             };
+            let mut job = job;
+            if job.baseline_kind == "tab" && job.compare_tab_text.is_none() {
+                if let Some(path) = tab_hydrate_path {
+                    job.compare_file_path = Some(path);
+                }
+            }
             ctx.bg_workers.submit_diff(job);
+        }
+        "convert_html_paste" => {
+            let seq = val.get("seq").and_then(|v| v.as_u64()).unwrap_or(0);
+            let Some(html) = val.get("html").and_then(|v| v.as_str()) else {
+                return;
+            };
+            let (tab_id, doc_version) = {
+                let st = read_state(ctx.shared);
+                (st.active_tab_id, st.doc_version)
+            };
+            if html.len() > caelmark::html_to_md::MAX_PASTE_HTML_BYTES {
+                let _ = ctx.proxy.send_event(UserEvent::HtmlPasteConverted {
+                    seq,
+                    tab_id,
+                    doc_version,
+                    result: Err("Clipboard HTML exceeds maximum size (2 MB).".to_string()),
+                });
+                return;
+            }
+            ctx.bg_workers.submit_html_paste(HtmlPasteJob {
+                seq,
+                tab_id,
+                doc_version,
+                html: html.to_string(),
+            });
+        }
+        "pick_diff_file" => {
+            let picked = rfd::FileDialog::new()
+                .add_filter("Markdown Files", &["md", "markdown", "mdown", "mkd"])
+                .pick_file();
+            if let Some(p) = picked {
+                if let Some(clean) = validate_external_open_path(&p) {
+                    let name = clean
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .map(util::strip_bidi_controls)
+                        .unwrap_or_else(|| "file.md".to_string());
+                    let payload = template::safe_json_for_script_tag(&serde_json::json!({
+                        "path": util::strip_verbatim_str(&clean),
+                        "name": name,
+                    }));
+                    let _ = ctx.webview.evaluate_script(&format!(
+                        "window.__caelmarkDiffFilePicked && window.__caelmarkDiffFilePicked({payload});"
+                    ));
+                } else {
+                    show_app_notice(
+                        ctx.webview,
+                        "warning",
+                        "File Blocked",
+                        "The selected file is blocked (UNC, device path, or symbolic link).",
+                        Some(p.display().to_string()),
+                    );
+                }
+            }
         }
         "allow_remote_images_tab" => {
             if !apply_optional_active_draft(ctx, &val) {
@@ -1128,6 +1282,31 @@ pub fn handle_ipc_message(msg: &str, ctx: &mut IpcContext<'_>) {
             if let Some(job) = params {
                 ctx.bg_workers.submit_backlinks(job);
             }
+        }
+        "run_link_audit" => {
+            if !apply_optional_active_draft(ctx, &val) {
+                return;
+            }
+            let request_id = val.get("request_id").and_then(|v| v.as_u64()).unwrap_or(0);
+            let scope = match val.get("scope").and_then(|v| v.as_str()) {
+                Some("workspace") => "workspace".to_string(),
+                _ => "current_file".to_string(),
+            };
+            let job = {
+                let st = read_state(ctx.shared);
+                let tab = st.active_tab();
+                AuditJob {
+                    request_id,
+                    doc_version: st.doc_version,
+                    scope,
+                    file_path: tab.current_file.clone(),
+                    doc_dir: tab.doc_dir.clone(),
+                    git_root: tab.git_root.clone(),
+                    active_markdown: tab.raw_markdown.clone(),
+                    enable_wikilinks: st.config.enable_wikilinks,
+                }
+            };
+            ctx.bg_workers.submit_audit(job);
         }
         "get_metrics" => {
             ctx.bg_workers.submit_metrics();
@@ -1978,6 +2157,37 @@ pub fn handle_ipc_message(msg: &str, ctx: &mut IpcContext<'_>) {
             }
             if let Some(notice) = ctx.startup_notice.take() {
                 show_app_dialog(ctx.webview, &notice);
+            } else if let Some((left_path, right_path)) = ctx.pending_startup_diff.take() {
+                let (tab_id, doc_version, right_title, right_md, in_git_repo, enable_wikilinks) = {
+                    let st = read_state(ctx.shared);
+                    let tab = st.active_tab();
+                    (
+                        st.active_tab_id,
+                        st.doc_version,
+                        tab.display_title(),
+                        tab.raw_markdown.clone(),
+                        tab.git_root.is_some(),
+                        st.config.enable_wikilinks,
+                    )
+                };
+                ctx.bg_workers.submit_diff(DiffJob {
+                    request_id: 1,
+                    tab_id,
+                    doc_version,
+                    mode: "compare".to_string(),
+                    baseline_kind: "file".to_string(),
+                    view_kind: "raw".to_string(),
+                    swap: false,
+                    title: right_title,
+                    current_draft: right_md,
+                    saved_baseline: String::new(),
+                    file_path: Some(right_path),
+                    in_git_repo,
+                    compare_tab_title: None,
+                    compare_tab_text: None,
+                    compare_file_path: Some(left_path),
+                    enable_wikilinks,
+                });
             }
         }
         "close_window" => {
@@ -2023,6 +2233,80 @@ pub fn handle_ipc_message(msg: &str, ctx: &mut IpcContext<'_>) {
         }
         "list_fonts" => {
             ctx.bg_workers.submit_list_fonts();
+        }
+        "list_completion_targets" => {
+            let job_opt = {
+                let st = read_state(ctx.shared);
+                let tab = st.active_tab();
+                tab.doc_dir.clone().map(|doc_dir| CompletionTargetsJob {
+                    doc_version: st.doc_version,
+                    doc_dir,
+                    git_root: tab.git_root.clone(),
+                })
+            };
+            if let Some(job) = job_opt {
+                ctx.bg_workers.submit_completion_targets(job);
+            }
+        }
+        "get_file_headings" => {
+            let seq = val.get("seq").and_then(|v| v.as_u64()).unwrap_or(0);
+            let Some(target_path) = val
+                .get("target_path")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+            else {
+                return;
+            };
+            let (doc_version, doc_dir, git_root, allowed_exts) = {
+                let st = read_state(ctx.shared);
+                let tab = st.active_tab();
+                (
+                    st.doc_version,
+                    tab.doc_dir.clone(),
+                    tab.git_root.clone(),
+                    st.config.allowed_file_extensions.clone(),
+                )
+            };
+            let href = if protocol::is_markdown_path(Path::new(target_path)) {
+                target_path.to_string()
+            } else {
+                format!("{target_path}.md")
+            };
+            let resolved = match protocol::classify_link_with_policy(
+                &href,
+                doc_dir.as_deref(),
+                git_root.as_deref(),
+                false,
+                &allowed_exts,
+            ) {
+                LinkAction::MarkdownFile { path, .. } => Some(path),
+                _ => None,
+            };
+            if let Some(resolved_path) = resolved {
+                ctx.bg_workers.submit_file_headings(FileHeadingsJob {
+                    seq,
+                    doc_version,
+                    target_path: target_path.to_string(),
+                    resolved_path,
+                });
+            }
+        }
+        "get_slide_notes" => {
+            let (doc_version, notes) = {
+                let st = read_state(ctx.shared);
+                let tab = st.active_tab();
+                (
+                    st.doc_version,
+                    markdown::extract_slide_notes(&tab.raw_markdown),
+                )
+            };
+            let json = template::safe_json_for_script_tag(&serde_json::json!({
+                "doc_version": doc_version,
+                "notes": notes,
+            }));
+            let _ = ctx.webview.evaluate_script(&format!(
+                "window.__caelmarkSlideNotes && window.__caelmarkSlideNotes({json});"
+            ));
         }
         "list_workspace_files" => {
             let scan_params = {

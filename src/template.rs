@@ -74,6 +74,7 @@ pub struct FrontendConfig<'a> {
     pub view_mode: ViewMode,
     pub split_ratio: u32,
     pub source_wrap: bool,
+    pub smart_html_paste: bool,
     pub typewriter_scroll: bool,
     pub enable_wikilinks: bool,
     pub ephemeral_webview: bool,
@@ -118,6 +119,7 @@ impl<'a> From<&'a AppConfig> for FrontendConfig<'a> {
             view_mode: c.view_mode,
             split_ratio: c.split_ratio,
             source_wrap: c.source_wrap,
+            smart_html_paste: c.smart_html_paste,
             typewriter_scroll: c.typewriter_scroll,
             enable_wikilinks: c.enable_wikilinks,
             ephemeral_webview: c.ephemeral_webview,
@@ -355,6 +357,13 @@ pub fn render_document_page(ctx: &DocumentPageContext<'_>) -> RenderedPage {
     let eff_theme = effective_theme_str(ctx.config.theme, ctx.system_dark);
     let mode_str = theme_mode_str(ctx.config.theme);
     let print_margins = ctx.config.print.margins.css_value();
+    let print_page_css = if ctx.config.print.page_numbers {
+        format!(
+            "@page {{ margin: {print_margins}; @bottom-center {{ content: counter(page) \" / \" counter(pages); font-size: 9pt; color: #59636e; }} }}"
+        )
+    } else {
+        format!("@page {{ margin: {print_margins}; }}")
+    };
     let mdapp = crate::protocol::MDAPP_ORIGIN;
 
     let katex_css_tag = if ctx.doc.has_math {
@@ -396,7 +405,7 @@ pub fn render_document_page(ctx: &DocumentPageContext<'_>) -> RenderedPage {
     };
     let html = format!(
         r##"<!DOCTYPE html>
-<html lang="en" data-theme="{eff_theme}" data-theme-mode="{mode_str}" data-view-mode="{view_mode_str}" data-contrast="{contrast_mode}" data-backdrop-blur="{blur_mode}" data-print-force-light="{force_light}" data-print-wrap-code="{wrap_code}" data-print-frontmatter="{inc_fm}" data-empty="false">
+<html lang="en" data-theme="{eff_theme}" data-theme-mode="{mode_str}" data-view-mode="{view_mode_str}" data-contrast="{contrast_mode}" data-backdrop-blur="{blur_mode}" data-print-force-light="{force_light}" data-print-wrap-code="{wrap_code}" data-print-frontmatter="{inc_fm}" data-print-cover="{print_cover}" data-print-page-numbers="{print_page_nums}" data-empty="false">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -407,7 +416,7 @@ pub fn render_document_page(ctx: &DocumentPageContext<'_>) -> RenderedPage {
 {syntax_css_tag}
 <link rel="stylesheet" id="custom-css" href="{mdapp}/custom.css">
 {katex_css_tag}
-<style id="print-page-style">@page {{ margin: {print_margins}; }}</style>
+<style id="print-page-style">{print_page_css}</style>
 <script id="app-state" type="application/json">{state_json}</script>
 </head>
 <body class="{toolbar_class}">
@@ -421,6 +430,7 @@ pub fn render_document_page(ctx: &DocumentPageContext<'_>) -> RenderedPage {
     <div id="sidebar-resizer" class="{toc_class}" role="separator" aria-orientation="vertical" aria-label="Resize sidebar" aria-controls="toc-sidebar" aria-valuemin="180" aria-valuemax="520" aria-valuenow="{toc_width}" tabindex="0"></div>
     <div id="reader-pane" role="main" aria-label="Document preview" tabindex="-1">
       <div id="doc-wrapper">
+        <div id="print-cover-header" class="hidden"></div>
         <div id="frontmatter-bar" class="hidden"></div>
         <article id="doc-content" class="markdown-body">{doc_html}</article>
       </div>
@@ -431,6 +441,7 @@ pub fn render_document_page(ctx: &DocumentPageContext<'_>) -> RenderedPage {
   <div id="popover-root"></div>
   <div id="context-menu" class="popover hidden" role="menu" aria-label="Context menu"></div>
   <div id="lightbox" class="hidden" aria-modal="true" role="dialog" aria-label="Image and diagram viewer"></div>
+  <div id="slide-deck" class="hidden" aria-modal="true" role="dialog" aria-label="Slide deck presentation"></div>
   <div id="about-modal" class="hidden" aria-modal="true" role="dialog" aria-labelledby="about-modal-title"></div>
   <div id="prefs-modal" class="hidden" aria-modal="true" role="dialog" aria-labelledby="prefs-modal-title"></div>
   <div id="palette-modal" class="hidden" aria-modal="true" role="dialog" aria-label="Command Palette"></div>
@@ -452,6 +463,8 @@ pub fn render_document_page(ctx: &DocumentPageContext<'_>) -> RenderedPage {
         force_light = ctx.config.print.force_light,
         wrap_code = ctx.config.print.wrap_code,
         inc_fm = ctx.config.print.include_frontmatter,
+        print_cover = ctx.config.print.frontmatter_cover,
+        print_page_nums = ctx.config.print.page_numbers,
         toolbar_class = if ctx.config.toolbar_visible {
             ""
         } else {

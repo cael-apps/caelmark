@@ -1499,6 +1499,89 @@ pub fn render_markdown_with_options(raw: &str, render_opts: RenderOptions) -> Re
     }
 }
 
+/// Extracts plain speaker notes (`<!-- notes: ... -->`) per slide, split on top-level
+/// `---` thematic breaks (`NodeValue::ThematicBreak`). Strips HTML comment delimiters and
+/// Unicode BiDi controls so notes are safe plain text with zero HTML injection risk.
+pub fn extract_slide_notes(raw_markdown: &str) -> Vec<String> {
+    let clean_raw = raw_markdown
+        .strip_prefix('\u{FEFF}')
+        .unwrap_or(raw_markdown);
+    let mut options = Options::default();
+    options.extension.front_matter_delimiter = Some("---".to_string());
+    let arena = Arena::new();
+    let root = parse_document(&arena, clean_raw, &options);
+
+    fn collect_notes_from_html(html: &str, out: &mut Vec<String>) {
+        let mut cursor = 0usize;
+        while let Some(rel_start) = html[cursor..].find("<!--") {
+            let body_start = cursor + rel_start + 4;
+            let Some(rel_end) = html[body_start..].find("-->") else {
+                break;
+            };
+            let body = html[body_start..body_start + rel_end].trim();
+            let bb = body.as_bytes();
+            if bb.len() >= 6 && bb[..6].eq_ignore_ascii_case(b"notes:") {
+                let note = crate::util::strip_bidi_controls(body[6..].trim());
+                if !note.is_empty() {
+                    out.push(note);
+                }
+            } else if bb.len() >= 5 && bb[..5].eq_ignore_ascii_case(b"note:") {
+                let note = crate::util::strip_bidi_controls(body[5..].trim());
+                if !note.is_empty() {
+                    out.push(note);
+                }
+            }
+            cursor = body_start + rel_end + 3;
+        }
+    }
+
+    fn walk_slide_child<'a>(node: &'a AstNode<'a>, out: &mut Vec<String>) {
+        let data = node.data.borrow();
+        match &data.value {
+            NodeValue::CodeBlock(_) | NodeValue::Code(_) | NodeValue::FrontMatter(_) => return,
+            NodeValue::HtmlBlock(hb) => {
+                collect_notes_from_html(&hb.literal, out);
+                return;
+            }
+            NodeValue::HtmlInline(hi) => {
+                collect_notes_from_html(hi, out);
+                return;
+            }
+            _ => {}
+        }
+        drop(data);
+        for c in node.children() {
+            walk_slide_child(c, out);
+        }
+    }
+
+    let mut slides: Vec<String> = Vec::new();
+    let mut cur_notes: Vec<String> = Vec::new();
+    let mut has_content = false;
+
+    for child in root.children() {
+        let is_fm = matches!(child.data.borrow().value, NodeValue::FrontMatter(_));
+        if is_fm {
+            continue;
+        }
+        let is_hr = matches!(child.data.borrow().value, NodeValue::ThematicBreak(_));
+        if is_hr {
+            if has_content {
+                slides.push(cur_notes.join("\n\n"));
+                cur_notes.clear();
+                has_content = false;
+            }
+            continue;
+        }
+        has_content = true;
+        walk_slide_child(child, &mut cur_notes);
+    }
+    if has_content || slides.is_empty() {
+        slides.push(cur_notes.join("\n\n"));
+    }
+    slides
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2100,5 +2183,24 @@ $$
         assert!(!doc.html_body.contains("leak.md"));
         assert!(!doc.html_body.contains("evil.example"));
         assert!(doc.html_body.contains("style=\"color:red\""));
+    }
+
+    #[test]
+    fn test_extract_slide_notes_splits_on_hr_and_skips_code() {
+        let md = concat!(
+            "---\ntitle: Deck\n---\n\n",
+            "# Slide 1\nIntro text\n<!-- notes: Welcome everyone -->\n<!-- 🚀🚀 -->\n<!-- aééé -->\n\n",
+            "```html\n<!-- notes: ignore inside code -->\n```\n\n",
+            "---\n\n",
+            "# Slide 2\nBody\n<!-- note: Second slide cue -->\n<!-- notes: Extra line\u{202E} -->\n\n",
+            "---\n\n",
+            "# Slide 3\nNo notes here.\n",
+        );
+        let notes = extract_slide_notes(md);
+        assert_eq!(notes.len(), 3);
+        assert_eq!(notes[0], "Welcome everyone");
+        assert!(notes[1].contains("Second slide cue"));
+        assert!(!notes[1].contains('\u{202E}'));
+        assert_eq!(notes[2], "");
     }
 }

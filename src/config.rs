@@ -48,6 +48,14 @@ impl PrintMargins {
             PrintMargins::Wide => "25mm",
         }
     }
+
+    pub fn inches(&self) -> f64 {
+        match self {
+            PrintMargins::Compact => 0.315,
+            PrintMargins::Normal => 0.59,
+            PrintMargins::Wide => 0.985,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -58,6 +66,8 @@ pub struct PrintConfig {
     pub margins: PrintMargins,
     pub wrap_code: bool,
     pub include_frontmatter: bool,
+    pub frontmatter_cover: bool,
+    pub page_numbers: bool,
 }
 
 impl Default for PrintConfig {
@@ -68,6 +78,8 @@ impl Default for PrintConfig {
             margins: PrintMargins::Normal,
             wrap_code: true,
             include_frontmatter: false,
+            frontmatter_cover: false,
+            page_numbers: false,
         }
     }
 }
@@ -79,6 +91,7 @@ pub enum SidebarTab {
     Outline,
     Files,
     Search,
+    Links,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -138,6 +151,7 @@ pub struct AppConfig {
     pub view_mode: ViewMode,
     pub split_ratio: u32,
     pub source_wrap: bool,
+    pub smart_html_paste: bool,
     pub typewriter_scroll: bool,
     pub enable_wikilinks: bool,
     pub ephemeral_webview: bool,
@@ -191,6 +205,7 @@ impl Default for AppConfig {
             view_mode: ViewMode::Read,
             split_ratio: 50,
             source_wrap: true,
+            smart_html_paste: true,
             typewriter_scroll: false,
             enable_wikilinks: false,
             ephemeral_webview: true,
@@ -436,6 +451,9 @@ impl AppConfig {
         if let Some(v) = obj.get("source_wrap").and_then(|v| v.as_bool()) {
             self.source_wrap = v;
         }
+        if let Some(v) = obj.get("smart_html_paste").and_then(|v| v.as_bool()) {
+            self.smart_html_paste = v;
+        }
         if let Some(v) = obj.get("typewriter_scroll").and_then(|v| v.as_bool()) {
             self.typewriter_scroll = v;
         }
@@ -483,6 +501,7 @@ impl AppConfig {
                 "outline" => self.sidebar_tab = SidebarTab::Outline,
                 "files" => self.sidebar_tab = SidebarTab::Files,
                 "search" => self.sidebar_tab = SidebarTab::Search,
+                "links" => self.sidebar_tab = SidebarTab::Links,
                 _ => {}
             }
         }
@@ -584,6 +603,12 @@ impl AppConfig {
                 .and_then(|v| v.as_bool())
             {
                 self.print.include_frontmatter = v;
+            }
+            if let Some(v) = print_obj.get("frontmatter_cover").and_then(|v| v.as_bool()) {
+                self.print.frontmatter_cover = v;
+            }
+            if let Some(v) = print_obj.get("page_numbers").and_then(|v| v.as_bool()) {
+                self.print.page_numbers = v;
             }
         }
         self.clamp();
@@ -1306,23 +1331,29 @@ mod tests {
     #[test]
     fn test_new_feature_config_options_and_clear_reading_history() {
         let mut cfg = AppConfig::default();
+        assert!(cfg.smart_html_paste);
         assert!(!cfg.typewriter_scroll);
         assert!(!cfg.enable_wikilinks);
         assert!(cfg.ephemeral_webview);
         assert_eq!(cfg.image_assets_folder, "assets");
 
         cfg.apply_json_patch(&serde_json::json!({
+            "smart_html_paste": false,
             "typewriter_scroll": true,
             "enable_wikilinks": true,
             "ephemeral_webview": false,
             "image_assets_folder": "../CON",
             "sidebar_tab": "search"
         }));
+        assert!(!cfg.smart_html_paste);
         assert!(cfg.typewriter_scroll);
         assert!(cfg.enable_wikilinks);
         assert!(!cfg.ephemeral_webview);
         assert_eq!(cfg.image_assets_folder, "assets");
         assert_eq!(cfg.sidebar_tab, SidebarTab::Search);
+
+        cfg.apply_json_patch(&serde_json::json!({ "sidebar_tab": "links" }));
+        assert_eq!(cfg.sidebar_tab, SidebarTab::Links);
 
         cfg.apply_json_patch(&serde_json::json!({ "image_assets_folder": "media_files" }));
         assert_eq!(cfg.image_assets_folder, "media_files");

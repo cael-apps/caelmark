@@ -15,7 +15,7 @@ Open `.md`, `.markdown`, `.mdown`, and `.mkd` files directly from your file mana
 - **Single Portable Binary (~7 MB):** Pure Rust backend (`tao`, `wry`, `comrak`, `syntect` + `two-face`, `ammonia`, `notify`, DirectWrite on Windows / Fontconfig on Linux) using WebView2 on Windows and WebKitGTK 4.1 on Linux. Supports x64 and ARM64 on both Windows and Linux.
 - **100% Offline & Zero Telemetry:** KaTeX (`0.19.1`, including WOFF2 fonts) and Mermaid (`11.17.2`) are embedded in the binary and injected lazily only when a document uses math or diagrams. No background network calls.
 - **Full Modern Markdown Fidelity:**
-  - CommonMark + GFM tables, read-only task lists, strikethrough, autolinks, footnotes, superscript/subscript, description lists, heading anchors, and YAML frontmatter (collapsible metadata strip).
+  - CommonMark + GFM tables, interactive task lists (`- [ ]` ↔ `- [x]` in Read and Split views), strikethrough, autolinks, footnotes, superscript/subscript, description lists, heading anchors, and YAML frontmatter (collapsible metadata strip).
   - Extended syntax highlighting via `syntect` + `two-face` (`OneHalfLight` / `OneHalfDark`) with instant theme recoloring and hover Copy buttons.
   - GitHub Alerts (`[!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]`, `[!CAUTION]`) with inline SVG icons.
   - Benign raw HTML (`<details>`, `<table>`, `<picture>`, `<kbd>`, `<sub>`, `<sup>`, inline `<svg>`) preserved; smart punctuation off by default.
@@ -23,15 +23,17 @@ Open `.md`, `.markdown`, `.mdown`, and `.mkd` files directly from your file mana
   - True-black Dark mode, crisp Light mode, OS `System` theme syncing (titlebar/Mica on Windows, `gsettings`/GTK theme on Linux, CSS, syntax palette, Mermaid, and WebView), plus 12 built-in themes (`Default`, `Catppuccin`, `Dracula`, `GitHub`, `Gruvbox`, `High Contrast`, `Nord`, `One Dark`, `Paper`, `Sepia`, `Solarized`, `Tokyo Night`) or custom `.css` files in `%APPDATA%\Cael\CaelMark\themes\` (Windows) or `~/.config/cael/caelmark/themes/` (Linux).
   - Optional **Tabbed View** (single-instance Named Pipe on Windows / `0600` Unix domain socket on Linux when **Open files in tabs** is enabled, toggleable back to separate windows, plus `--new-window`), with **drag-and-drop** / keyboard (`Alt+Shift+Left`/`Right`) tab reordering and **Session Restore & Per-File Scroll Memory** (both independently toggleable under **Preferences → Behavior**).
   - **Always-on-Top** window pin (`Ctrl+Shift+P`).
-  - Drag-resizable **Sidebar** (persisted width `180`–`520` px) with **Outline / TOC** (`h1`–`h4`, independent `10`–`20` px font size, active-section scroll-spy, clickable `#` anchor links) and filterable **Workspace Files** tree (`Ctrl+Shift+E`, scoped to `.git` root or current folder).
+  - Drag-resizable **Sidebar** (persisted width `180`–`520` px) with **Outline / TOC** (`h1`–`h4`, independent `10`–`20` px font size, active-section scroll-spy, clickable `#` anchor links, **Backlinks**), filterable **Workspace Files** tree (`Ctrl+Shift+E`, scoped to `.git` root or current folder), **Workspace Full-Text Search** (`Ctrl+Shift+F`), and offline **Links Audit** (`Ctrl+Shift+L`) catching broken file links, missing `#anchors`, broken `[[wiki-links]]`, and missing local images without network requests.
+  - Near-fullscreen **Compare** overlay (**View → Compare…**, Command Palette `> Compare…` / `> Diff vs. Git HEAD`, CLI `caelmark --diff a.md b.md`) comparing unsaved edits, Git `HEAD`, open tabs, or any two local files with both **Raw Line Diff** and sanitized **Rendered Prose Diff** (`<ins>`/`<del>` highlights with non-color-only badges) plus side swapping.
+  - Zero-toolchain **Slide Deck Mode** (`Shift+F5`, **View → Present as Slides**) splitting on top-level `---` dividers with speaker notes (`<!-- notes: ... -->`), thumbnail grid overview (`G`), Mermaid/KaTeX/theme inheritance, and keyboard navigation.
   - Keyboard-first **Command Palette** (`Ctrl+K`) to jump to document headings (`#`), open workspace/recent files, switch color themes (`@`), or run commands (`>`).
-  - Screen-reader and keyboard accessibility support (skip-to-content link, ARIA roles/menus/tabs/live announcements, modal focus trapping, visible `:focus-visible` indicators, and `prefers-reduced-motion` support).
-  - Optional **Split-Pane Markdown Editor** (`Read` / `Split` / `Edit`, `Ctrl+E`): zero editor DOM/listener overhead in Read mode; pure vanilla JS/CSS monospace editor with synced line-number gutter, formatting toolbar, multi-line indent/outdent, smart list/task/blockquote continuation, inline **Find & Replace** (`Ctrl+H`), drag-/keyboard-resizable divider (`split_ratio`), bidirectional `data-sourcepos` scroll-sync, and live Rust-sanitized preview (`comrak` + `syntect` + `ammonia`) with atomic saves, `CRLF`/`LF` + UTF-8 BOM preservation, dirty indicators (`●`), untitled tabs (`Ctrl+N`), and external-change conflict protection.
+  - Screen-reader and keyboard accessibility support (skip-to-content link, ARIA roles/menus/tabs/live announcements, modal focus trapping, visible `:focus-visible` indicators, **Boost UI Contrast**, Forced Colors support, and `prefers-reduced-motion` support).
+  - Optional **Split-Pane Markdown Editor** (`Read` / `Split` / `Edit`, `Ctrl+E`): zero editor DOM/listener overhead in Read mode; pure vanilla JS/CSS monospace editor with synced line-number gutter, formatting toolbar, **Smart HTML-to-Markdown Paste** (`Ctrl+V` with `ammonia` sanitization, `Ctrl+Shift+V` for plain text, opt-out under **Preferences → Editor**), vault-free inline autocomplete (`](`, `![](`, `[[`, `#`), line ergonomics (`Alt+Up`/`Alt+Down`, `Ctrl+Shift+D`, `Ctrl+/`), GFM table cell navigation (`Tab`/`Shift+Tab`), row/column actions, **Format Markdown**, multi-line indent/outdent, smart list/task/blockquote continuation, inline **Find & Replace** (`Ctrl+H`), clipboard/drag-drop image saving, drag-/keyboard-resizable divider (`split_ratio`), bidirectional `data-sourcepos` scroll-sync, and live Rust-sanitized preview (`comrak` + `syntect` + `ammonia`) with atomic saves, `CRLF`/`LF` + UTF-8 BOM preservation, dirty indicators (`●`), untitled tabs (`Ctrl+N`), and external-change conflict protection.
   - Line-numbered **View Source** (`Ctrl+U`) with word-wrap toggle, Copy Raw Markdown, and scroll-position sync.
   - Floating **Find in Page** (`Ctrl+F`) across Rendered and Source views.
   - Browser-style **Link Hover Preview** pill (with missing-target detection), click-to-zoom/pan **Lightbox** for images and Mermaid diagrams (with **Save SVG…** / **Save PNG…** diagram export and **Save Image…** for local images, plus hover buttons on diagrams), **Ctrl+Click** / middle-click to open links in a new tab (or new window when tabs are disabled), and **Shift+Click** to open in a new window.
   - Live **auto-reload** on disk changes (including atomic editor temp-file renames) plus `Ctrl+R` / `F5` manual reload.
-  - **Export Standalone HTML…** (self-contained `.html` with inlined active theme & syntax styles) and **Print / Save as PDF** via Edge Print Preview with Force Light (ink-friendly) mode, independent print font scale, `@page` margin presets, code-line wrapping, and frontmatter toggle.
+  - **Export Standalone / Portable HTML…** (self-contained `.html` with active theme & optional inlined images), **Copy as Rich Text (HTML)**, **Print / Save as PDF** (with Force Light mode, print font scale, `@page` margin presets, code-line wrapping, frontmatter cover header, and page-number footer toggles), and headless CLI commands (`--export-html`, `--export-pdf`, `--diff`).
   - Lightweight **About** dialog with an opt-in **Check for Updates…** button (zero background/startup network requests).
 - **No-Admin Desktop Integration:** Per-user `HKCU\Software\Classes` registration on Windows and XDG `.desktop` + `xdg-mime` registration (`~/.local/share/applications/caelmark.desktop`) on Linux for `.md`, `.markdown`, `.mdown`, and `.mkd`, plus `--register` / `--unregister` CLI flags.
 
@@ -63,7 +65,11 @@ Opening untrusted READMEs and downloaded `.md` files should be safe by default:
    ```powershell
    caelmark.exe path\to\README.md
    caelmark.exe path\to\folder
+   caelmark.exe --diff before.md after.md
+   caelmark.exe --export-html input.md -o out.html --inline-images --offline
+   caelmark.exe --export-pdf input.md -o out.pdf --force-light --margins normal
    ```
+   *(On headless Linux without an active display server, wrap `--export-pdf` with `xvfb-run`: `xvfb-run caelmark --export-pdf input.md -o out.pdf`.)*
 3. To register `.md` / `.markdown` / `.mdown` / `.mkd` per-user (no admin required), either toggle **Default Markdown App** under **File → Preferences… → Windows** (or on the start screen), or run:
    ```powershell
    caelmark.exe --register
@@ -120,12 +126,22 @@ winget install Cael.CaelMark
 | `Ctrl+K` | Open Command Palette (headings, workspace/recent files, themes, commands) |
 | `Ctrl+Shift+O` | Toggle Outline / TOC sidebar |
 | `Ctrl+Shift+E` | Toggle Workspace Files sidebar |
+| `Ctrl+Shift+F` | Open Workspace Full-Text Search sidebar |
+| `Ctrl+Shift+L` | Open Offline Links Audit sidebar |
+| `Shift+F5` | Present document as Slide Deck (`---` dividers) |
+| `Ctrl+Alt+Z` | Toggle Focus / Zen Mode |
 | `Ctrl+Shift+T` | Cycle Theme (`System` / `Light` / `Dark`) |
 | `Ctrl+Shift+P` | Toggle Always on Top |
 | `Ctrl+B` / `F11` | Toggle toolbar (or **Bold** when focused inside editor) / Fullscreen |
 | `Ctrl+I` | *Italic* (when focused inside editor) |
 | `Ctrl+Shift+C` / `Ctrl+Shift+K` | Inline or fenced code / Insert link (when focused inside editor) |
-| `Tab` / `Shift+Tab` | Indent / outdent lines (when focused inside editor) |
+| `Ctrl+Shift+V` | Paste plain text (bypass Smart HTML-to-Markdown paste) |
+| `Alt+Up` / `Alt+Down` | Move current line or selection up / down (editor) |
+| `Ctrl+Shift+D` | Duplicate current line or selection (editor) |
+| `Ctrl+/` | Toggle HTML comment (`<!-- ... -->`) on line or selection (editor) |
+| `Alt+Shift+F` | Format GFM table at cursor (editor) |
+| `Tab` / `Shift+Tab` | Next/prev table cell (inside GFM table) or indent/outdent lines (editor) |
+| `Ctrl+M` | Toggle editor `Tab` key moves focus (accessibility) |
 | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | Zoom in / out / reset (`50%`–`300%`) |
 | `Ctrl+Wheel` | Zoom in / out |
 | `Alt+Left` / `Alt+Right` | Navigate Back / Forward |
