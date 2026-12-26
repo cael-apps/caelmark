@@ -11,6 +11,7 @@ pub struct Asset {
 
 static VIEWER_CSS: &[u8] = include_bytes!("../assets/viewer.css");
 static VIEWER_JS: &[u8] = include_bytes!("../assets/viewer.js");
+static ICON_128_PNG: &[u8] = include_bytes!("../assets/icon-128.png");
 static KATEX_CSS: &[u8] = include_bytes!("../assets/vendor/katex/katex.min.css");
 static KATEX_JS_GZ: &[u8] = include_bytes!("../assets/vendor/katex/katex.min.js.gz");
 static MERMAID_JS_GZ: &[u8] = include_bytes!("../assets/vendor/mermaid/mermaid.min.js.gz");
@@ -107,6 +108,10 @@ pub fn get_asset(path: &str) -> Option<Asset> {
             bytes: Cow::Borrowed(VIEWER_JS),
             mime: "application/javascript; charset=utf-8",
         }),
+        "/icon-128.png" => Some(Asset {
+            bytes: Cow::Borrowed(ICON_128_PNG),
+            mime: "image/png",
+        }),
         "/vendor/katex/katex.min.css" => Some(Asset {
             bytes: Cow::Borrowed(KATEX_CSS),
             mime: "text/css; charset=utf-8",
@@ -188,6 +193,10 @@ mod tests {
         let mermaid_text = std::str::from_utf8(&mermaid_js.bytes).unwrap();
         assert!(mermaid_text.contains("mermaid"));
         assert!(mermaid_text.contains("11.17.2"));
+
+        let icon = get_asset("/icon-128.png").expect("icon-128.png missing");
+        assert_eq!(icon.mime, "image/png");
+        assert!(icon.bytes.starts_with(b"\x89PNG"));
 
         assert!(get_asset("/nonexistent.txt").is_none());
     }

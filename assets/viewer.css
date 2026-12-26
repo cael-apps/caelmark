@@ -1907,6 +1907,13 @@ body.tabs-reordering .tab-wrapper {
   gap: 8px;
 }
 
+.about-icon {
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  flex-shrink: 0;
+}
+
 .about-title {
   margin: 0;
   font-size: 18px;
@@ -1998,6 +2005,23 @@ body.tabs-reordering .tab-wrapper {
   font-size: 12px;
   color: var(--text-muted);
   line-height: 1.5;
+}
+
+.about-license-link {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.about-license-link:hover {
+  filter: brightness(1.1);
+}
+
+.about-license-link:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 2px;
 }
 
 .pop-link-row {

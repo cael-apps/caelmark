@@ -8775,19 +8775,20 @@
       <div class="about-card">
         <div class="about-header">
           <div class="about-title-row">
+            <img class="about-icon" src="/icon-128.png" alt="">
             <h2 class="about-title" id="about-modal-title">CaelMark</h2>
             <span class="about-version">v${ver}</span>
           </div>
           <button class="tb-btn" id="about-close" type="button" title="Close (Esc)" aria-label="Close about dialog">✕</button>
         </div>
-        <p class="about-desc">Fast, lightweight, offline Markdown viewer and editor with GitHub Flavored Markdown, live split preview, KaTeX math, Mermaid diagrams, and native printing.</p>
+        <p class="about-desc">Fast, offline Markdown viewer and editor with live split preview, syntax highlighting, math equations, diagrams, diff, link audit, slide deck, and PDF/HTML export.</p>
         <div class="about-actions">
           <button class="about-btn about-btn-primary" id="btn-check-updates" type="button">Check for Updates…</button>
           <button class="about-btn" id="btn-about-repo" type="button">GitHub Repository</button>
         </div>
         <div class="about-update-status hidden" id="about-update-status" role="status" aria-atomic="true"></div>
         <div class="about-credits">
-          Licensed under MIT. Built with Rust, tao/wry (${isWindows ? "WebView2" : "WebKitGTK"}), comrak, syntect/two-face, ammonia, KaTeX, and Mermaid.
+          <a class="about-license-link" id="link-about-license" href="https://opensource.org/license/mit">MIT License</a> · Offline &amp; zero telemetry.
         </div>
       </div>
     `;
@@ -8799,6 +8800,10 @@
     modal.querySelector("#about-close")?.addEventListener("click", () => closeAboutModal());
     modal.querySelector("#btn-about-repo")?.addEventListener("click", () => {
       if (state.repo_url) postIpc("open_external", { url: state.repo_url });
+    });
+    modal.querySelector("#link-about-license")?.addEventListener("click", (e) => {
+      e.preventDefault();
+      postIpc("open_external", { url: "https://opensource.org/license/mit" });
     });
     modal.querySelector("#btn-check-updates")?.addEventListener("click", () => {
       const btn = modal.querySelector("#btn-check-updates");

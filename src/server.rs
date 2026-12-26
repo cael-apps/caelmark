@@ -149,8 +149,10 @@ pub fn handle_mdapp_request(
     }
 
     if let Some(asset) = assets::get_asset(path) {
-        let cache_static =
-            path.starts_with("/vendor/") || path == "/viewer.css" || path == "/viewer.js";
+        let cache_static = path.starts_with("/vendor/")
+            || path == "/viewer.css"
+            || path == "/viewer.js"
+            || path == "/icon-128.png";
         return build_http_response(
             StatusCode::OK,
             asset.mime,
