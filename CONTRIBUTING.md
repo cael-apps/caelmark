@@ -48,7 +48,7 @@ python scripts/tidy_builds.py --look
 python scripts/tidy_builds.py
 ```
 
-Do not run it while a build is active on Linux. When running Linux builds from WSL2, set a separate `CARGO_TARGET_DIR` (for example under `~/.cache/caelmark-target`) so Linux artifacts in `target/debug/deps` do not mix into the Windows `target/` folder.
+Do not run it while a build is active on Linux. Routine Linux verification runs in Forgejo CI (`.forgejo/workflows/ci.yml`) rather than local WSL2; keep WSL2 strictly as an opt-in debugging bench for Linux-only failures, and always set `CARGO_TARGET_DIR=$HOME/workspace/caelmark/target` so Linux artifacts never mix into the Windows `target/` folder.
 
 ## Pull Request Guidelines
 
