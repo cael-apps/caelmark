@@ -41,7 +41,7 @@ biome lint assets/viewer.js assets/viewer.css themes
 
 ### Keeping `target/` Tidy
 
-Run `scripts/tidy_builds.py` after the last commit of a ticket or task to keep only the newest 4 builds and incremental caches per package (add `--look` to preview, or `--test` to run its self-tests):
+Run `scripts/tidy_builds.py` after the last commit of a ticket or task to keep only the newest 4 dev builds and incremental caches and the newest 1 release build per package (add `--look` to preview, or `--test` to run its self-tests):
 
 ```powershell
 python scripts/tidy_builds.py --look

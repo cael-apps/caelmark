@@ -8754,7 +8754,78 @@
     }
   }
 
+  const UPDATE_UI_COOLDOWN_MAX_SECS = 30;
+  let updateCheckInFlight = false;
+  let updateCooldownUntil = 0;
+  let updateCooldownTimer = 0;
+  let lastUpdateResult = null;
+
+  function stopUpdateCooldownTimer() {
+    if (updateCooldownTimer) {
+      clearInterval(updateCooldownTimer);
+      updateCooldownTimer = 0;
+    }
+  }
+
+  function syncUpdateButtonState(modal) {
+    if (!modal) return;
+    const btn = modal.querySelector("#btn-check-updates");
+    if (!btn) return;
+    if (updateCheckInFlight) {
+      stopUpdateCooldownTimer();
+      btn.disabled = true;
+      btn.textContent = "Checking…";
+      return;
+    }
+    const remMs = updateCooldownUntil - Date.now();
+    if (remMs > 0) {
+      const remSecs = Math.ceil(remMs / 1000);
+      btn.disabled = true;
+      btn.textContent = `Checked (wait ${remSecs}s)`;
+      if (!updateCooldownTimer) {
+        updateCooldownTimer = setInterval(() => {
+          const openModal = document.getElementById("about-modal");
+          if (!openModal || openModal.classList.contains("hidden")) {
+            stopUpdateCooldownTimer();
+            return;
+          }
+          syncUpdateButtonState(openModal);
+        }, 1000);
+      }
+      return;
+    }
+    stopUpdateCooldownTimer();
+    btn.disabled = false;
+    btn.textContent = "Check for Updates…";
+  }
+
+  function renderUpdateStatus(modal, res) {
+    const statusBox = modal.querySelector("#about-update-status");
+    if (!statusBox || !res) return;
+
+    const statusClass =
+      res.status === "update_available"
+        ? "about-update-status status-available"
+        : res.status === "error"
+          ? "about-update-status status-error"
+          : "about-update-status";
+    statusBox.className = statusClass;
+
+    if (res.status === "update_available" && res.release_url) {
+      statusBox.innerHTML = `
+        <span>${escapeHtml(res.message || "Update available.")}</span>
+        <div><button class="about-btn about-btn-primary" id="btn-open-release" type="button">View Release on GitHub</button></div>
+      `;
+      statusBox.querySelector("#btn-open-release")?.addEventListener("click", () => {
+        postIpc("open_external", { url: res.release_url });
+      });
+    } else {
+      statusBox.textContent = res.message || "Update check finished.";
+    }
+  }
+
   function closeAboutModal() {
+    stopUpdateCooldownTimer();
     const modal = document.getElementById("about-modal");
     if (!modal) return;
     const wasOpen = !modal.classList.contains("hidden");
@@ -8788,7 +8859,7 @@
         </div>
         <div class="about-update-status hidden" id="about-update-status" role="status" aria-atomic="true"></div>
         <div class="about-credits">
-          <a class="about-license-link" id="link-about-license" href="https://opensource.org/license/mit">MIT License</a> · Offline &amp; zero telemetry.
+          <a class="about-license-link" id="link-about-license" href="https://opensource.org/license/mit">MIT License</a>
         </div>
       </div>
     `;
@@ -8806,9 +8877,10 @@
       postIpc("open_external", { url: "https://opensource.org/license/mit" });
     });
     modal.querySelector("#btn-check-updates")?.addEventListener("click", () => {
-      const btn = modal.querySelector("#btn-check-updates");
+      if (updateCheckInFlight || Date.now() < updateCooldownUntil) return;
+      updateCheckInFlight = true;
+      syncUpdateButtonState(modal);
       const statusBox = modal.querySelector("#about-update-status");
-      if (btn) btn.disabled = true;
       if (statusBox) {
         statusBox.className = "about-update-status";
         statusBox.textContent = "Checking GitHub Releases…";
@@ -8816,36 +8888,42 @@
       postIpc("check_updates");
     });
 
-    activateModal(modal, "#btn-check-updates");
+    if (updateCheckInFlight) {
+      const statusBox = modal.querySelector("#about-update-status");
+      if (statusBox) {
+        statusBox.className = "about-update-status";
+        statusBox.textContent = "Checking GitHub Releases…";
+      }
+    } else if (lastUpdateResult) {
+      renderUpdateStatus(modal, lastUpdateResult);
+    }
+    syncUpdateButtonState(modal);
+
+    const canFocusUpdate = !updateCheckInFlight && Date.now() >= updateCooldownUntil;
+    activateModal(modal, canFocusUpdate ? "#btn-check-updates" : "#about-close");
   }
 
   window.__caelmarkUpdateResult = (res) => {
+    if (res?.status !== "in_progress") {
+      updateCheckInFlight = false;
+    }
+    if (res && res.status !== "in_progress") {
+      lastUpdateResult = res;
+      if (res.status !== "not_configured") {
+        const rawRetry = Math.trunc(Number(res.retry_after_secs));
+        const uiSecs = Math.min(
+          UPDATE_UI_COOLDOWN_MAX_SECS,
+          Math.max(5, Number.isFinite(rawRetry) ? rawRetry : UPDATE_UI_COOLDOWN_MAX_SECS),
+        );
+        updateCooldownUntil = Date.now() + uiSecs * 1000;
+      }
+    }
     const modal = document.getElementById("about-modal");
     if (!modal || modal.classList.contains("hidden")) return;
-    const btn = modal.querySelector("#btn-check-updates");
-    const statusBox = modal.querySelector("#about-update-status");
-    if (btn) btn.disabled = false;
-    if (!statusBox || !res) return;
-
-    const statusClass =
-      res.status === "update_available"
-        ? "about-update-status status-available"
-        : res.status === "error"
-          ? "about-update-status status-error"
-          : "about-update-status";
-    statusBox.className = statusClass;
-
-    if (res.status === "update_available" && res.release_url) {
-      statusBox.innerHTML = `
-        <span>${escapeHtml(res.message || "Update available.")}</span>
-        <div><button class="about-btn about-btn-primary" id="btn-open-release" type="button">View Release on GitHub</button></div>
-      `;
-      statusBox.querySelector("#btn-open-release")?.addEventListener("click", () => {
-        postIpc("open_external", { url: res.release_url });
-      });
-    } else {
-      statusBox.textContent = res.message || "Update check finished.";
+    if (res) {
+      renderUpdateStatus(modal, res);
     }
+    syncUpdateButtonState(modal);
   };
 
   let paletteSelectedIndex = 0;
