@@ -7,7 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.16.1] - 2026-12-27
+
 ### Added
+- **Shared Tier 2 Playwright UI Conformance Suite:** Added `ui-test/` harness (`examples/emit_ui_shell.rs`, `ui-test/mock.js`, `ui-test/run_ui_test.py`) and deduplicated Forgejo `ui` job enforcing the shared `cael_ui_conformance.py` standards suite (47 locales, RTL/LTR isolation, CLDR plurals, 12 themes, Atkinson/drop-in fonts, focus traps, zero console/CSP errors) plus CaelMark smoke checks.
+- **Manual-Only Winget Publishing:** Moved Winget publishing out of `.github/workflows/release.yml` into a manual `workflow_dispatch`-only `.github/workflows/winget.yml` workflow.
 - **Hardened Dual-Directory Theme Drop-Ins (`0.16.0`, `cael-kit v0.6.0`):** Delegated theme discovery, caching, custom CSS loading, and atomic theme export to `cael_core::themes`. Added shared publisher folder support (`%APPDATA%\Cael\themes\` / `~/.config/cael/themes/`, overridden by app-specific `themes/`), pre-open UNC/device/ADS/symlink/reparse validation, resource caps (`2 MiB`, `32/dir`, `64 total`, `256 scanned`, `32 warnings`), BiDi-stripped display names and basename-only warnings, live **Reload Themes**, **Export Current Theme…**, and standardized controls in **Preferences → Appearance**.
 - **Shared Atkinson Font System (`0.15.0`, `cael-kit v0.5.0`):** Switched default UI typography to **Atkinson Hyperlegible Next** and code/editor typography to **Atkinson Hyperlegible Mono** (bundled offline variable `.woff2`, SIL OFL 1.1) with OS native fallback scripts immediately behind Atkinson. Separated **UI Font**, **Content / Reading Font** (migrating legacy `"System UI"`/`"Serif"`/`"Monospace"` presets), and **Monospace Font** in **Preferences → Reading & Fonts**, delegated OS font discovery to `cael_core::fonts`, and added hardened drop-in `fonts/` folders (**Open Fonts Folder**, **Reload Fonts**, basename-only BiDi-stripped warnings) served via `/cael/user-fonts/<id>`. Kept `--export-html` lightweight (no embedded WOFF2 or `/cael/fonts/` URLs). Added Atkinson attributions to `THIRD_PARTY_LICENSES.md` and **About**.
 - **47-Locale Full Pack (`0.14.0`):** Expanded built-in localization from the 5-locale seed to **47 embedded locales** (**40 full base locales + 7 sparse regional deltas**: `en-GB`, `en-CA`, `en-AU`, `es-419`, `fr-CA`, `de-CH`, `pt-PT`; explicitly excluding `ru` and `he`), including Persian (`fa`) RTL chrome mirroring, African (`sw`, `af`, `am`, `ha`, `yo`), and Asian (`ja`, `ko`, `zh-CN`, `zh-TW`, `hi`, `id`, `vi`, `th`) packs, and bumped `cael-core` and `cael-ui` to `cael-kit` `v0.4.0`.
@@ -23,6 +27,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - **Preferences Category & Theme Localization (`0.13.0`):** Sorted **Preferences** navigation categories alphabetically for the active locale via `Intl.Collator`, localized `Default` and `High Contrast` built-in theme names in Preferences and the Command Palette (keeping named palette themes and custom `.css` themes untranslated, with `Default` pinned first), and converted UI layout styles in `assets/viewer.css` to logical CSS properties with LTR isolation for code, math, Mermaid diagrams, View Source, editor, and diff panes.
+
+### Fixed
+- **Preferences → Reading & Fonts Crash:** Fixed `makeFontCollator()` calling undeclared `getActiveLocale()` instead of `activeLocaleTag()`.
+- **Modal Focus Trap (`cael-kit v0.6.1`):** Excluded `tabindex="-1"` items from `getFocusableElements()` so `Tab` stays trapped inside open modals including the Command Palette.
+- **GFM Alert Icons in Live Preview (`sourcepos`):** Fixed `inject_alert_icons()` to handle `data-sourcepos` attributes on `.markdown-alert` containers so alert SVG icons render in Split/Edit live preview as well as Read mode.
 
 ## [0.10.0] - 2026-12-25
 

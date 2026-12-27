@@ -967,15 +967,19 @@ fn inject_alert_icons(html: String) -> String {
         for (cls, svg) in ALERTS {
             if let Some(after_cls) = rest.strip_prefix(cls) {
                 let tail_offset = after_prefix + cls.len();
-                if let Some(after_close) = after_cls.strip_prefix("\">\n") {
-                    if after_close.starts_with(TITLE_TAG) {
-                        matched_svg = Some((tail_offset + 3 + TITLE_TAG.len(), svg));
-                        break;
-                    }
-                } else if let Some(after_close) = after_cls.strip_prefix("\">") {
-                    if after_close.starts_with(TITLE_TAG) {
-                        matched_svg = Some((tail_offset + 2 + TITLE_TAG.len(), svg));
-                        break;
+                if let Some(after_quote) = after_cls.strip_prefix('"') {
+                    if let Some(gt_rel) = after_quote.find('>') {
+                        if !after_quote[..gt_rel].contains('<') {
+                            let after_gt = &after_quote[gt_rel + 1..];
+                            let ws_len = usize::from(after_gt.starts_with('\n'));
+                            if after_gt[ws_len..].starts_with(TITLE_TAG) {
+                                matched_svg = Some((
+                                    tail_offset + 1 + gt_rel + 1 + ws_len + TITLE_TAG.len(),
+                                    svg,
+                                ));
+                                break;
+                            }
+                        }
                     }
                 }
             }
@@ -1694,6 +1698,14 @@ name = "caelmark"
         }
         assert_eq!(
             doc.html_body.matches("<svg class=\"alert-icon\"").count(),
+            5
+        );
+        let doc_sp = render_markdown_with_sourcepos(md, true);
+        assert_eq!(
+            doc_sp
+                .html_body
+                .matches("<svg class=\"alert-icon\"")
+                .count(),
             5
         );
     }

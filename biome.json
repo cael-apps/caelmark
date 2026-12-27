@@ -6,6 +6,7 @@
       "assets/viewer.js",
       "assets/viewer.css",
       "themes/*.css",
+      "ui-test/*.js",
       "!assets/vendor/**"
     ]
   },

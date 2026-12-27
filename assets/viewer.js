@@ -313,7 +313,7 @@
   }
 
   function makeFontCollator() {
-    const locale = getActiveLocale();
+    const locale = activeLocaleTag();
     if (typeof Intl !== "undefined" && typeof Intl.Collator === "function") {
       try {
         return new Intl.Collator(locale, { sensitivity: "base", numeric: true });
@@ -412,6 +412,7 @@
     const selector =
       'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
     return Array.from(root.querySelectorAll(selector)).filter((el) => {
+      if (el.tabIndex < 0) return false;
       if (el.closest(".hidden")) return false;
       return el.getClientRects().length > 0;
     });
@@ -9629,7 +9630,7 @@
     closeContextMenu();
     hideLinkPreview();
 
-    const ver = escapeHtml(state.app_version || "0.16.0");
+    const ver = escapeHtml(state.app_version || "0.16.1");
     const oflLinkHtml = `<a class="about-license-link" id="link-about-ofl" href="https://openfontlicense.org/">SIL OFL 1.1</a>`;
     const fontsCreditHtml = escapeHtml(
       tStr("common.about.fonts_credit", null, "Fonts: Atkinson Hyperlegible ({license})"),

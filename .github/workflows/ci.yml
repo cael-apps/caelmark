@@ -46,7 +46,7 @@ jobs:
           version: "2.6.12"
 
       - name: Lint frontend assets with Biome
-        run: biome lint assets/viewer.js assets/viewer.css themes
+        run: biome lint assets/viewer.js assets/viewer.css themes ui-test/mock.js
 
       - name: Validate Winget manifest
         shell: pwsh
