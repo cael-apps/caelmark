@@ -119,6 +119,8 @@ Place custom `<tag>.json` drop-in catalogs (named by canonical BCP 47 tag, e.g. 
 - **App-specific:** `%APPDATA%\Cael\CaelMark\locales\` (Windows) / `~/.config/cael/caelmark/locales/` (Linux)
 - **Shared publisher (all CaelApps):** `%APPDATA%\Cael\locales\` (Windows) / `~/.config/cael/locales/` (Linux)
 
+All non-English built-in catalogs were initially AI-translated — native-speaker corrections are welcome via issues, pull requests, or local drop-in overrides; see [`locales/README.md`](locales/README.md).
+
 CLI `--help` (along with `--register` / `--unregister` messages and CLI argument error prompts) follows your configured or OS locale, while `--version` stays English and headless `--export-html` / `--export-pdf` produce deterministic English output regardless of UI language.
 
 ### Data Locations
