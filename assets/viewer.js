@@ -8541,7 +8541,25 @@
           return `<option value="${escapeHtml(t.id)}" ${currentColorTheme === t.id ? "selected" : ""}>${escapeHtml(label)}</option>`;
         })
         .join("");
-      const themesPath = isWindows ? "%APPDATA%\\Cael\\CaelMark\\themes" : "~/.config/cael/caelmark/themes";
+      const themeWarnings = Array.isArray(state.theme_warnings) ? state.theme_warnings : [];
+      const themeWarnItemsHtml = themeWarnings
+        .filter((w) => w && typeof w === "object")
+        .map((w) => {
+          const sf =
+            typeof w.file === "string"
+              ? stripFontControlChars(w.file.replace(BIDI_CONTROL_FONT_RE, "")).slice(0, 128)
+              : "";
+          const sm =
+            typeof w.message === "string"
+              ? stripFontControlChars(w.message.replace(BIDI_CONTROL_FONT_RE, ""))
+              : "";
+          return `<li>${sf ? `<span class="cael-ltr-isolate">${escapeHtml(sf)}</span>: ` : ""}${escapeHtml(sm)}</li>`;
+        })
+        .join("");
+      const themeWarnHtml =
+        themeWarnItemsHtml.length > 0
+          ? `<div class="prefs-notice warn" id="pref-themes-warnings" role="status"><strong>${escapeHtml(tStr("common.prefs.theme.warnings_title", null, "Theme warnings"))}</strong><ul>${themeWarnItemsHtml}</ul></div>`
+          : `<div class="prefs-notice warn hidden" id="pref-themes-warnings" role="status"></div>`;
 
       panelHtml = `
         <div class="prefs-row">
@@ -8555,10 +8573,14 @@
         <div class="prefs-row">
           <label class="prefs-row-label" for="pref-color-theme"><span>${escapeHtml(tStr("caelmark.prefs.color_theme", null, "Color Theme"))}</span></label>
           <select class="pop-select" id="pref-color-theme">${themeOpts}</select>
-          <div class="prefs-desc">${escapeHtml(tStr("caelmark.prefs.color_theme_desc", { path: themesPath }, `Add custom .css themes in ${themesPath} or override styles in custom.css.`))}</div>
+          <div class="prefs-desc">${escapeHtml(tStr("common.prefs.theme.description", null, "Drop 27-token .css themes into your themes folder to add or override color palettes."))}</div>
           <div class="prefs-actions-row">
-            <button class="about-btn" id="pref-open-themes" type="button">${escapeHtml(tStr("caelmark.prefs.open_themes_folder", null, "Open Themes Folder…"))}</button>
+            <button class="about-btn" id="btn-themes-open-folder" type="button">${escapeHtml(tStr("common.prefs.theme.open_folder", null, "Open Themes Folder"))}</button>
+            <button class="about-btn" id="btn-themes-export" type="button">${escapeHtml(tStr("common.prefs.theme.export_current", null, "Export Current Theme…"))}</button>
+            <button class="about-btn" id="btn-themes-reload" type="button">${escapeHtml(tStr("common.prefs.theme.reload", null, "Reload Themes"))}</button>
           </div>
+          <div class="prefs-notice" id="pref-themes-status" role="status" aria-live="polite"></div>
+          ${themeWarnHtml}
         </div>
         <div class="prefs-row">
           <label class="pop-check">
@@ -9156,8 +9178,16 @@
         setTimeout(() => renderMermaid(), 60);
       }
     });
-    modal.querySelector("#pref-open-themes")?.addEventListener("click", () => {
+    modal.querySelector("#btn-themes-open-folder")?.addEventListener("click", () => {
       postIpc("open_themes_folder");
+    });
+    modal.querySelector("#btn-themes-export")?.addEventListener("click", () => {
+      const themeId =
+        modal.querySelector("#pref-color-theme")?.value || cfg.color_theme || "default";
+      postIpc("export_theme", { theme_id: themeId });
+    });
+    modal.querySelector("#btn-themes-reload")?.addEventListener("click", () => {
+      postIpc("reload_themes");
     });
     modal.querySelector("#pref-boost-contrast")?.addEventListener("change", (e) => {
       updateConfig({ boost_ui_contrast: e.target.checked });
@@ -9599,7 +9629,7 @@
     closeContextMenu();
     hideLinkPreview();
 
-    const ver = escapeHtml(state.app_version || "0.15.0");
+    const ver = escapeHtml(state.app_version || "0.16.0");
     const oflLinkHtml = `<a class="about-license-link" id="link-about-ofl" href="https://openfontlicense.org/">SIL OFL 1.1</a>`;
     const fontsCreditHtml = escapeHtml(
       tStr("common.about.fonts_credit", null, "Fonts: Atkinson Hyperlegible ({license})"),
@@ -11279,6 +11309,40 @@
     const prefs = document.getElementById("prefs-modal");
     if (prefs && !prefs.classList.contains("hidden") && prefsTab === "reading") {
       renderPrefsModal();
+    }
+  };
+
+  window.__caelmarkThemesReloaded = (payload) => {
+    if (!payload || typeof payload !== "object") return;
+    if (Array.isArray(payload.themes)) state.themes = payload.themes;
+    state.theme_warnings = Array.isArray(payload.warnings) ? payload.warnings : [];
+    const activeTheme = state.config?.color_theme || "default";
+    const themeLink = document.getElementById("theme-css");
+    if (themeLink) {
+      themeLink.href = `/theme.css?id=${encodeURIComponent(activeTheme)}&v=${Date.now()}`;
+    }
+    const customLink = document.getElementById("custom-css");
+    if (customLink) {
+      customLink.href = `/custom.css?v=${Date.now()}`;
+    }
+    if (state.has_mermaid) {
+      setTimeout(() => renderMermaid(), 60);
+    }
+    const prefs = document.getElementById("prefs-modal");
+    if (prefs && !prefs.classList.contains("hidden") && prefsTab === "appearance") {
+      renderPrefsModal();
+      const status = document.getElementById("pref-themes-status");
+      if (status) {
+        status.textContent = tStr("common.prefs.theme.reloaded", null, "Themes reloaded.");
+      }
+    }
+  };
+
+  window.__caelmarkThemeStatus = (message) => {
+    if (typeof message !== "string") return;
+    const status = document.getElementById("pref-themes-status");
+    if (status) {
+      status.textContent = stripFontControlChars(message.replace(BIDI_CONTROL_FONT_RE, ""));
     }
   };
 

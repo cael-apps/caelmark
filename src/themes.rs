@@ -1,214 +1,78 @@
 use crate::assets;
 use crate::markdown::{self, RenderedDocument};
-use serde::Serialize;
+pub use cael_core::themes::{ThemeCatalog, ThemeInfo, ThemeWarning};
 use std::collections::HashMap;
-use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant};
 
+#[cfg(test)]
 include!(concat!(env!("OUT_DIR"), "/builtin_themes.rs"));
 
-const MAX_USER_CSS_BYTES: usize = 2 * 1024 * 1024;
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct ThemeInfo {
-    pub id: String,
-    pub name: String,
-    pub is_user: bool,
+pub fn user_themes_dir() -> PathBuf {
+    cael_core::themes::user_themes_dir(&crate::i18n::CAELMARK_META)
 }
 
-pub fn user_themes_dir() -> PathBuf {
-    let base = dirs::config_dir().unwrap_or_else(|| PathBuf::from("."));
-    #[cfg(target_os = "windows")]
-    {
-        base.join("Cael").join("CaelMark").join("themes")
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        base.join("cael").join("caelmark").join("themes")
-    }
+pub fn shared_themes_dir() -> PathBuf {
+    cael_core::themes::shared_themes_dir()
 }
 
 pub fn custom_css_path() -> PathBuf {
-    let base = dirs::config_dir().unwrap_or_else(|| PathBuf::from("."));
-    #[cfg(target_os = "windows")]
-    {
-        base.join("Cael").join("CaelMark").join("custom.css")
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        base.join("cael").join("caelmark").join("custom.css")
-    }
+    cael_core::themes::custom_css_path(&crate::i18n::CAELMARK_META)
 }
 
 pub fn sanitize_theme_id(raw: &str) -> String {
-    let clean: String = raw
-        .trim()
-        .to_ascii_lowercase()
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-        .collect();
-    if clean.is_empty() {
-        "default".to_string()
-    } else {
-        clean
-    }
+    cael_core::themes::sanitize_theme_id(raw)
 }
 
 pub fn parse_theme_display_name(id: &str, css: &str) -> String {
-    for line in css.lines().take(5) {
-        let trimmed = line.trim();
-        if let Some(rest) = trimmed.strip_prefix("/*") {
-            let inner = rest.trim_end_matches("*/").trim();
-            if let Some(name) = inner.strip_prefix("@name:") {
-                let name = name.trim();
-                if !name.is_empty() {
-                    return name.to_string();
-                }
-            }
-        }
-    }
-    id.split(['-', '_'])
-        .filter(|part| !part.is_empty())
-        .map(|part| {
-            let mut chars = part.chars();
-            match chars.next() {
-                Some(first) => {
-                    let mut out = first.to_uppercase().to_string();
-                    out.push_str(chars.as_str());
-                    out
-                }
-                None => String::new(),
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
+    cael_core::themes::parse_theme_display_name(id, css)
+}
+
+pub fn load_themes_with_dirs(app_dir: &Path, shared_dir: &Path) -> ThemeCatalog {
+    cael_core::themes::load_themes_with_dirs(app_dir, shared_dir)
+}
+
+pub fn load_themes() -> ThemeCatalog {
+    cael_core::themes::load_themes(&crate::i18n::CAELMARK_META)
 }
 
 pub fn list_themes_with_dir(user_dir: &Path) -> Vec<ThemeInfo> {
-    let mut themes: Vec<ThemeInfo> = BUILTIN_THEMES
-        .iter()
-        .map(|(id, name, _)| ThemeInfo {
-            id: (*id).to_string(),
-            name: (*name).to_string(),
-            is_user: false,
-        })
-        .collect();
-
-    let mut extra_user: Vec<ThemeInfo> = Vec::new();
-    if let Ok(entries) = std::fs::read_dir(user_dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let is_css = path
-                .extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|e| e.eq_ignore_ascii_case("css"));
-            if !is_css || !path.is_file() {
-                continue;
-            }
-            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
-                continue;
-            };
-            let id = sanitize_theme_id(stem);
-            if id.is_empty() {
-                continue;
-            }
-            let css_header = read_header_text(&path, 1024);
-            let name = parse_theme_display_name(&id, &css_header);
-            if let Some(existing) = themes.iter_mut().find(|t| t.id == id) {
-                existing.name = name;
-                existing.is_user = true;
-            } else if !extra_user.iter().any(|t| t.id == id) {
-                extra_user.push(ThemeInfo {
-                    id,
-                    name,
-                    is_user: true,
-                });
-            }
-        }
-    }
-
-    extra_user.sort_by(|a, b| a.id.cmp(&b.id));
-    themes.extend(extra_user);
-    themes
+    cael_core::themes::list_themes_with_dir(user_dir)
 }
 
-type ThemeCacheEntry = Option<(Instant, Vec<ThemeInfo>)>;
-static THEMES_CACHE: OnceLock<Mutex<ThemeCacheEntry>> = OnceLock::new();
-const THEMES_CACHE_TTL: Duration = Duration::from_secs(5);
-
 pub fn invalidate_themes_cache() {
-    if let Some(lock) = THEMES_CACHE.get() {
-        if let Ok(mut guard) = lock.lock() {
-            *guard = None;
-        }
-    }
+    cael_core::themes::invalidate_themes_cache();
 }
 
 pub fn list_themes() -> Vec<ThemeInfo> {
-    let lock = THEMES_CACHE.get_or_init(|| Mutex::new(None));
-    if let Ok(guard) = lock.lock() {
-        if let Some((ts, ref cached)) = *guard {
-            if ts.elapsed() < THEMES_CACHE_TTL {
-                return cached.clone();
-            }
-        }
-    }
-    let fresh = list_themes_with_dir(&user_themes_dir());
-    if let Ok(mut guard) = lock.lock() {
-        *guard = Some((Instant::now(), fresh.clone()));
-    }
-    fresh
+    cael_core::themes::list_themes(&crate::i18n::CAELMARK_META)
 }
 
-fn read_header_text(path: &Path, max_bytes: u64) -> String {
-    let Ok(file) = std::fs::File::open(path) else {
-        return String::new();
-    };
-    let mut bytes = Vec::new();
-    if file.take(max_bytes).read_to_end(&mut bytes).is_err() {
-        return String::new();
-    }
-    String::from_utf8_lossy(&bytes).into_owned()
-}
-
-fn read_capped_text(path: &Path) -> String {
-    read_header_text(path, MAX_USER_CSS_BYTES as u64)
+pub fn resolve_theme_css_with_dirs(id: &str, app_dir: &Path, shared_dir: &Path) -> String {
+    cael_core::themes::resolve_theme_css_with_dirs(id, app_dir, shared_dir)
 }
 
 pub fn resolve_theme_css_with_dir(id: &str, user_dir: &Path) -> String {
-    let clean = sanitize_theme_id(id);
-    let user_file = user_dir.join(format!("{clean}.css"));
-    if user_file.is_file() {
-        let css = read_capped_text(&user_file);
-        if !css.is_empty() {
-            return css;
-        }
-    }
-    if let Some((_, _, css)) = BUILTIN_THEMES.iter().find(|(bid, _, _)| *bid == clean) {
-        return (*css).to_string();
-    }
-    BUILTIN_THEMES
-        .iter()
-        .find(|(bid, _, _)| *bid == "default")
-        .map(|(_, _, css)| (*css).to_string())
-        .unwrap_or_default()
+    cael_core::themes::resolve_theme_css_with_dir(id, user_dir)
 }
 
 pub fn resolve_theme_css(id: &str) -> String {
-    resolve_theme_css_with_dir(id, &user_themes_dir())
+    cael_core::themes::resolve_theme_css(&crate::i18n::CAELMARK_META, id)
 }
 
 pub fn load_custom_css_from(path: &Path) -> String {
-    if !path.is_file() {
-        return String::new();
-    }
-    read_capped_text(path)
+    cael_core::themes::load_custom_css_from(path)
 }
 
 pub fn load_custom_css() -> String {
-    load_custom_css_from(&custom_css_path())
+    cael_core::themes::load_custom_css(&crate::i18n::CAELMARK_META)
+}
+
+pub fn build_export_theme_css(active_theme_id: &str) -> (String, String) {
+    cael_core::themes::build_export_theme_css(&crate::i18n::CAELMARK_META, active_theme_id)
+}
+
+pub fn write_exported_theme_atomic(target: &Path, css: &str) -> Result<(), String> {
+    cael_core::themes::write_exported_theme_atomic(target, css)
 }
 
 fn escape_html_text(input: &str) -> String {
@@ -1989,5 +1853,53 @@ mod tests {
         );
         assert!(spoof_html.contains("src=\"data:image/png;base64,"));
         assert!(!spoof_html.contains("https://tracker.example/after.png"));
+    }
+
+    #[test]
+    fn test_dual_dir_precedence_warnings_and_export_roundtrip() {
+        let root = TempDir::new().unwrap();
+        let shared = root.path().join("Cael").join("themes");
+        let app = root.path().join("Cael").join("CaelMark").join("themes");
+        std::fs::create_dir_all(&shared).unwrap();
+        std::fs::create_dir_all(&app).unwrap();
+
+        std::fs::write(
+            shared.join("duo.css"),
+            "/* @name: Shared Duo */\nhtml[data-theme=\"light\"] { --bg: #111111; }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            app.join("duo.css"),
+            "/* @name: App \u{202E}Duo */\nhtml[data-theme=\"light\"] { --bg: #222222; }\n",
+        )
+        .unwrap();
+        std::fs::write(shared.join("bad\u{202E}file.txt"), "nope").unwrap();
+
+        let catalog = load_themes_with_dirs(&app, &shared);
+        let duo = catalog.themes.iter().find(|t| t.id == "duo").unwrap();
+        assert_eq!(duo.name, "App Duo");
+        assert!(duo.is_user);
+
+        let resolved = resolve_theme_css_with_dirs("duo", &app, &shared);
+        assert!(resolved.contains("#222222"));
+
+        assert!(!catalog.warnings.is_empty());
+        assert!(catalog
+            .warnings
+            .iter()
+            .all(|w| !w.file.contains('\u{202E}') && !w.file.contains('\\')));
+
+        let (suggested, exported) = build_export_theme_css("nord");
+        assert_eq!(suggested, "nord-custom.css");
+        let out_path = app.join(&suggested);
+        write_exported_theme_atomic(&out_path, &exported).unwrap();
+        let reloaded = load_themes_with_dirs(&app, &shared);
+        let exported_info = reloaded
+            .themes
+            .iter()
+            .find(|t| t.id == "nord-custom")
+            .expect("exported theme should load");
+        assert!(exported_info.is_user);
+        assert!(exported_info.name.contains("(Custom)"));
     }
 }

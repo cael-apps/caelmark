@@ -88,6 +88,7 @@ fn commit_or_fallback_i18n_locked(
 fn render_page_with_state(
     st: &SharedDocState,
     available_themes: &[themes::ThemeInfo],
+    theme_warnings: &[themes::ThemeWarning],
     localizer: &cael_core::i18n::Localizer,
     i18n_payload: &cael_core::i18n::I18nBootPayload,
 ) -> template::RenderedPage {
@@ -118,6 +119,7 @@ fn render_page_with_state(
                 is_associated: st.is_associated,
                 tabs: &tabs,
                 themes: available_themes,
+                theme_warnings,
                 localizer,
                 i18n: i18n_payload,
                 user_fonts: &st.user_fonts.snapshot(),
@@ -129,6 +131,7 @@ fn render_page_with_state(
             is_associated: st.is_associated,
             tabs: &tabs,
             themes: available_themes,
+            theme_warnings,
             localizer,
             i18n: i18n_payload,
             user_fonts: &st.user_fonts.snapshot(),
@@ -142,7 +145,7 @@ pub fn handle_mdapp_request(
 ) -> Response<Cow<'static, [u8]>> {
     let path = req.uri().path();
     if path == "/doc" || path == "/" {
-        let available_themes = themes::list_themes();
+        let theme_catalog = themes::load_themes();
         let is_pdf_export = query_param(req.uri().query(), "export_pdf").as_deref() == Some("1");
         let page = if is_pdf_export {
             // Keep `--export-pdf` deterministic English without reading user drop-in catalogs.
@@ -159,7 +162,7 @@ pub fn handle_mdapp_request(
                 Vec::new(),
             );
             let st = read_state(state);
-            render_page_with_state(&st, &available_themes, &loc, &payload)
+            render_page_with_state(&st, &theme_catalog.themes, &[], &loc, &payload)
         } else {
             let (cfg_language, captured_gen) = {
                 let st = read_state(state);
@@ -171,7 +174,13 @@ pub fn handle_mdapp_request(
             let mut st = crate::app_state::write_state(state);
             let (render_loc, render_payload) =
                 commit_or_fallback_i18n_locked(&mut st, &cfg_language, captured_gen, loc, payload);
-            render_page_with_state(&st, &available_themes, &render_loc, &render_payload)
+            render_page_with_state(
+                &st,
+                &theme_catalog.themes,
+                &theme_catalog.warnings,
+                &render_loc,
+                &render_payload,
+            )
         };
         return build_http_response(
             StatusCode::OK,

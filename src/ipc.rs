@@ -1971,6 +1971,84 @@ pub fn handle_ipc_message(msg: &str, ctx: &mut IpcContext<'_>) {
                 );
             }
         }
+        "reload_themes" => {
+            themes::invalidate_themes_cache();
+            let catalog = themes::load_themes();
+            let (cfg_snapshot, sys_dark, loc) = {
+                let st = read_state(ctx.shared);
+                (st.config.clone(), st.system_dark, st.localizer.clone())
+            };
+            let bg = apply_window_appearance(ctx.hwnd, &cfg_snapshot, sys_dark);
+            let _ = ctx.webview.set_background_color((bg.0, bg.1, bg.2, 255));
+            let json = template::safe_json_for_script_tag(&catalog);
+            let _ = ctx.webview.evaluate_script(&format!(
+                "window.__caelmarkThemesReloaded && window.__caelmarkThemesReloaded({json});"
+            ));
+            show_toast(ctx.webview, loc.t("common.prefs.theme.reloaded"));
+        }
+        "export_theme" => {
+            let (theme_id, loc) = {
+                let st = read_state(ctx.shared);
+                let id = val
+                    .get("theme_id")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.trim().is_empty())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| st.config.color_theme.clone());
+                (id, st.localizer.clone())
+            };
+            let (default_name, css) = themes::build_export_theme_css(&theme_id);
+            let dir = themes::user_themes_dir();
+            let mut dialog = rfd::FileDialog::new()
+                .set_title(cael_core::i18n::strip_unsafe_bidi_controls(
+                    loc.t("common.prefs.theme.export_current"),
+                ))
+                .add_filter("CSS", &["css"])
+                .set_file_name(&default_name);
+            if util::ensure_safe_dir(&dir).is_ok() {
+                dialog = dialog.set_directory(&dir);
+            }
+            if let Some(target) = dialog.save_file() {
+                match themes::write_exported_theme_atomic(&target, &css) {
+                    Ok(()) => {
+                        let raw_str = target.to_string_lossy();
+                        let leaf = raw_str.rsplit(['/', '\\']).next().unwrap_or("");
+                        let cleaned: String = cael_core::i18n::strip_unsafe_bidi_controls(leaf)
+                            .chars()
+                            .filter(|c| !c.is_control())
+                            .collect();
+                        let trimmed = cleaned.trim();
+                        let saved_name = if trimmed.is_empty() || trimmed == "." || trimmed == ".."
+                        {
+                            cael_core::i18n::strip_unsafe_bidi_controls(&default_name)
+                        } else {
+                            trimmed.to_string()
+                        };
+                        let msg = loc.t_fmt(
+                            "common.prefs.theme.exported",
+                            &[("file", saved_name.as_str())],
+                        );
+                        show_toast(ctx.webview, &msg);
+                        let msg_json = template::safe_json_for_script_tag(&msg);
+                        let _ = ctx.webview.evaluate_script(&format!(
+                            "window.__caelmarkThemeStatus && window.__caelmarkThemeStatus({msg_json});"
+                        ));
+                    }
+                    Err(err) => {
+                        show_app_dialog(
+                            ctx.webview,
+                            &AppDialogSpec::notice_i18n(
+                                &loc,
+                                "warning",
+                                loc.t("common.dialog.notice_title"),
+                                loc.t("common.prefs.theme.export_current"),
+                                Some(err),
+                            ),
+                        );
+                    }
+                }
+            }
+        }
         "set_language" => {
             if let Some(raw_lang) = val.get("language").and_then(|v| v.as_str()) {
                 let next_lang = cael_core::i18n::sanitize_config_language(raw_lang);
