@@ -131,6 +131,7 @@ jobs:
           # Skip tests that fail only under Wine because Wine handles Windows symlinks
           # and very deep folders differently; these pass on real Windows on GitHub.
           cargo test --target x86_64-pc-windows-gnu -- \
+            --skip ensure_safe_dir_rejects_symlink \
             --skip test_mixed_slash_unc_and_mdfile_colon_and_symlink_rejection \
             --skip test_read_detailed_and_fingerprint_reject_symlink_and_directory \
             --skip test_verify_save_target_rejects_symlink_escape
