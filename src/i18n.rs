@@ -34,6 +34,20 @@ fn load_dropins() -> (
     (app_dropins, shared_dropins, warnings)
 }
 
+pub fn load_builtin_localizer(code: &str) -> Localizer {
+    let clean = sanitize_config_language(code);
+    let empty = BTreeMap::new();
+    let (localizer, _warnings) = build_localizer(
+        &clean,
+        DEFAULT_LOCALE,
+        BUILTIN_APP_LOCALES,
+        BUILTIN_COMMON_LOCALES,
+        &empty,
+        &empty,
+    );
+    localizer
+}
+
 pub fn load_runtime_i18n(config_language: &str) -> (Localizer, I18nBootPayload) {
     let clean_config = sanitize_config_language(config_language);
     let system_locale = detect_system_locale();

@@ -132,6 +132,12 @@ pub fn get_asset(path: &str) -> Option<Asset> {
                     mime: "font/woff2",
                 });
             }
+            if let Some(asset) = cael_ui::get_asset(clean) {
+                return Some(Asset {
+                    bytes: Cow::Borrowed(asset.bytes),
+                    mime: asset.mime,
+                });
+            }
             None
         }
     }
@@ -199,5 +205,18 @@ mod tests {
         assert!(icon.bytes.starts_with(b"\x89PNG"));
 
         assert!(get_asset("/nonexistent.txt").is_none());
+    }
+
+    #[test]
+    fn test_assets_serve_cael_ui_i18n_js() {
+        let i18n = get_asset("/cael/i18n.js").expect("/cael/i18n.js missing");
+        assert_eq!(i18n.mime, "application/javascript; charset=utf-8");
+        assert_eq!(i18n.bytes.as_ref(), cael_ui::I18N_JS.as_bytes());
+
+        let i18n_q = get_asset("/cael/i18n.js?v=1").expect("/cael/i18n.js?v=1 missing");
+        assert_eq!(i18n_q.mime, "application/javascript; charset=utf-8");
+        assert_eq!(i18n_q.bytes.as_ref(), cael_ui::I18N_JS.as_bytes());
+
+        assert!(get_asset("/cael/unknown.js").is_none());
     }
 }

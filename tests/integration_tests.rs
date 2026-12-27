@@ -1,11 +1,30 @@
 use caelmark::assets;
 use caelmark::config::{AppConfig, PrintMargins, ThemeMode};
+use caelmark::i18n::{load_builtin_localizer, BUILTIN_APP_LOCALES, CAELMARK_META};
 use caelmark::markdown::{read_markdown_file, render_markdown, syntax_theme_css};
 use caelmark::protocol::{
     classify_link, find_git_root, resolve_mdfile_request, LinkAction, ProtocolError,
 };
 use caelmark::template::{render_document_page, DocumentPageContext};
+use caelmark::themes;
+use std::collections::BTreeMap;
 use tempfile::TempDir;
+
+fn test_i18n(lang: &str) -> (cael_core::i18n::Localizer, cael_core::i18n::I18nBootPayload) {
+    let empty = BTreeMap::new();
+    let loc = load_builtin_localizer(lang);
+    let payload = cael_core::i18n::build_boot_payload(
+        &CAELMARK_META,
+        lang,
+        cael_core::i18n::DEFAULT_LOCALE,
+        BUILTIN_APP_LOCALES,
+        cael_core::i18n::BUILTIN_COMMON_LOCALES,
+        &empty,
+        &empty,
+        Vec::new(),
+    );
+    (loc, payload)
+}
 
 #[test]
 fn test_end_to_end_realistic_readme_pipeline() {
@@ -67,6 +86,7 @@ Inline math $E = mc^2$\n\n\
     cfg.print.force_light = true;
     cfg.print.margins = PrintMargins::Compact;
 
+    let (loc, i18n_payload) = test_i18n("en-US");
     let page = render_document_page(&DocumentPageContext {
         doc: &rendered,
         raw_markdown: &loaded,
@@ -89,6 +109,8 @@ Inline math $E = mc^2$\n\n\
         is_associated: false,
         tabs: &[],
         themes: &[],
+        localizer: &loc,
+        i18n: &i18n_payload,
     });
 
     assert!(page.html.contains("data-theme=\"dark\""));
@@ -182,4 +204,56 @@ fn test_parent_traversal_image_end_to_end_without_dot_segments() {
     let resp = resolve_mdfile_request(uri_path, &docs, Some(&git_root)).unwrap();
     assert_eq!(resp.mime, "image/webp");
     assert_eq!(resp.bytes, webp_bytes);
+}
+
+#[test]
+fn test_arabic_page_rtl_and_standalone_export_stays_english() {
+    let rendered = render_markdown("> [!NOTE]\n> Deterministic alert text.\n");
+    let cfg = AppConfig {
+        language: "ar".to_string(),
+        ..AppConfig::default()
+    };
+    let (ar_loc, ar_i18n) = test_i18n("ar");
+    let ar_page = render_document_page(&DocumentPageContext {
+        doc: &rendered,
+        raw_markdown: "> [!NOTE]\n> Deterministic alert text.\n",
+        file_path: None,
+        file_name: "note.md",
+        is_untitled: false,
+        dirty: false,
+        view_mode: caelmark::config::ViewMode::Read,
+        external_conflict: false,
+        allow_remote_images_once: false,
+        line_ending: caelmark::storage::LineEnding::Lf,
+        has_bom: false,
+        editor_scroll_top: 0,
+        editor_sel_start: 0,
+        editor_sel_end: 0,
+        config: &cfg,
+        system_dark: false,
+        can_back: false,
+        can_forward: false,
+        is_associated: false,
+        tabs: &[],
+        themes: &[],
+        localizer: &ar_loc,
+        i18n: &ar_i18n,
+    });
+    assert!(ar_page.html.contains("lang=\"ar\" dir=\"rtl\""));
+    assert!(ar_page
+        .html
+        .contains("id=\"source-view\" class=\"hidden\" dir=\"ltr\""));
+    assert!(
+        ar_page.html.find("/cael/i18n.js\"></script>").unwrap()
+            < ar_page.html.find("/viewer.js\"></script>").unwrap()
+    );
+    assert!(assets::get_asset("/cael/i18n.js").is_some());
+
+    let exported = themes::export_standalone_html_with_options(
+        "note.md", "light", "", "", &rendered, true, true,
+    );
+    assert!(exported.contains("<html lang=\"en\" data-theme=\"light\">"));
+    assert!(!exported.contains("dir=\"rtl\""));
+    assert!(exported.contains("markdown-alert-note"));
+    assert!(exported.contains("Note"));
 }

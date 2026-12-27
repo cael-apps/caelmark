@@ -3,6 +3,8 @@ use caelmark::config::{self, AppConfig, InactiveTabEviction, ThemeMode, TitleBar
 use caelmark::diff;
 use caelmark::fonts;
 use caelmark::html_to_md;
+#[cfg(test)]
+use caelmark::i18n;
 use caelmark::markdown::{self, RenderOptions, RenderedDocument};
 use caelmark::metrics;
 use caelmark::protocol::{self, History, HistoryEntry};
@@ -1499,6 +1501,7 @@ impl AppDialogSpec {
         }
     }
 
+    #[cfg(test)]
     pub fn unsaved_changes(id: u64, title: &str, closing: bool) -> Self {
         let safe_title = util::strip_bidi_controls(title);
         let action_verb = if closing { "closing" } else { "continuing" };
@@ -1611,6 +1614,7 @@ impl AppDialogSpec {
         }
     }
 
+    #[cfg(test)]
     pub fn confirm_external_link(id: u64, url: &str) -> Self {
         Self {
             id,
@@ -1627,6 +1631,162 @@ impl AppDialogSpec {
                 AppDialogButton {
                     id: "cancel".to_string(),
                     label: "Cancel".to_string(),
+                    variant: "default",
+                },
+            ],
+            cancel_id: "cancel".to_string(),
+            default_focus_id: "open".to_string(),
+        }
+    }
+
+    pub fn notice_i18n(
+        localizer: &cael_core::i18n::Localizer,
+        level: &'static str,
+        title: impl Into<String>,
+        message: impl Into<String>,
+        detail: Option<String>,
+    ) -> Self {
+        Self {
+            id: 0,
+            level,
+            title: cael_core::i18n::strip_unsafe_bidi_controls(&title.into()),
+            message: cael_core::i18n::strip_unsafe_bidi_controls(&message.into()),
+            detail: detail.map(|d| util::strip_bidi_controls(&d)),
+            buttons: vec![AppDialogButton {
+                id: "ok".to_string(),
+                label: cael_core::i18n::strip_unsafe_bidi_controls(localizer.t("common.dialog.ok")),
+                variant: "primary",
+            }],
+            cancel_id: "ok".to_string(),
+            default_focus_id: "ok".to_string(),
+        }
+    }
+
+    pub fn unsaved_changes_i18n(
+        localizer: &cael_core::i18n::Localizer,
+        id: u64,
+        title: &str,
+        closing: bool,
+    ) -> Self {
+        let safe_title = util::strip_bidi_controls(title);
+        let msg_key = if closing {
+            "common.dialog.unsaved_message_closing"
+        } else {
+            "common.dialog.unsaved_message_continuing"
+        };
+        Self {
+            id,
+            level: "warning",
+            title: cael_core::i18n::strip_unsafe_bidi_controls(
+                localizer.t("common.dialog.unsaved_title"),
+            ),
+            message: cael_core::i18n::strip_unsafe_bidi_controls(
+                &localizer.t_fmt(msg_key, &[("title", safe_title.as_str())]),
+            ),
+            detail: None,
+            buttons: vec![
+                AppDialogButton {
+                    id: "save".to_string(),
+                    label: cael_core::i18n::strip_unsafe_bidi_controls(
+                        localizer.t("common.dialog.save"),
+                    ),
+                    variant: "primary",
+                },
+                AppDialogButton {
+                    id: "discard".to_string(),
+                    label: cael_core::i18n::strip_unsafe_bidi_controls(
+                        localizer.t("common.dialog.dont_save"),
+                    ),
+                    variant: "danger",
+                },
+                AppDialogButton {
+                    id: "cancel".to_string(),
+                    label: cael_core::i18n::strip_unsafe_bidi_controls(
+                        localizer.t("common.dialog.cancel"),
+                    ),
+                    variant: "default",
+                },
+            ],
+            cancel_id: "cancel".to_string(),
+            default_focus_id: "save".to_string(),
+        }
+    }
+
+    pub fn confirm_discard_reload_i18n(
+        localizer: &cael_core::i18n::Localizer,
+        id: u64,
+        title: &str,
+    ) -> Self {
+        let mut spec = Self::confirm_discard_reload(id, title);
+        spec.title =
+            cael_core::i18n::strip_unsafe_bidi_controls(localizer.t("common.dialog.unsaved_title"));
+        if let Some(btn) = spec.buttons.iter_mut().find(|b| b.id == "cancel") {
+            btn.label =
+                cael_core::i18n::strip_unsafe_bidi_controls(localizer.t("common.dialog.cancel"));
+        }
+        spec
+    }
+
+    pub fn confirm_overwrite_conflict_i18n(
+        localizer: &cael_core::i18n::Localizer,
+        id: u64,
+        title: &str,
+    ) -> Self {
+        let mut spec = Self::confirm_overwrite_conflict(id, title);
+        spec.title = cael_core::i18n::strip_unsafe_bidi_controls(
+            localizer.t("caelmark.dialog.file_changed_title"),
+        );
+        if let Some(btn) = spec.buttons.iter_mut().find(|b| b.id == "cancel") {
+            btn.label =
+                cael_core::i18n::strip_unsafe_bidi_controls(localizer.t("common.dialog.cancel"));
+        }
+        spec
+    }
+
+    pub fn confirm_lossy_utf8_i18n(
+        localizer: &cael_core::i18n::Localizer,
+        id: u64,
+        title: &str,
+    ) -> Self {
+        let mut spec = Self::confirm_lossy_utf8(id, title);
+        spec.title = cael_core::i18n::strip_unsafe_bidi_controls(
+            localizer.t("caelmark.dialog.encoding_warning_title"),
+        );
+        if let Some(btn) = spec.buttons.iter_mut().find(|b| b.id == "cancel") {
+            btn.label =
+                cael_core::i18n::strip_unsafe_bidi_controls(localizer.t("common.dialog.cancel"));
+        }
+        spec
+    }
+
+    pub fn confirm_external_link_i18n(
+        localizer: &cael_core::i18n::Localizer,
+        id: u64,
+        url: &str,
+    ) -> Self {
+        Self {
+            id,
+            level: "info",
+            title: cael_core::i18n::strip_unsafe_bidi_controls(
+                localizer.t("common.dialog.external_link_title"),
+            ),
+            message: cael_core::i18n::strip_unsafe_bidi_controls(
+                localizer.t("common.dialog.external_link_message"),
+            ),
+            detail: Some(util::strip_bidi_controls(url)),
+            buttons: vec![
+                AppDialogButton {
+                    id: "open".to_string(),
+                    label: cael_core::i18n::strip_unsafe_bidi_controls(
+                        localizer.t("common.dialog.external_link_open"),
+                    ),
+                    variant: "primary",
+                },
+                AppDialogButton {
+                    id: "cancel".to_string(),
+                    label: cael_core::i18n::strip_unsafe_bidi_controls(
+                        localizer.t("common.dialog.cancel"),
+                    ),
                     variant: "default",
                 },
             ],
@@ -1718,6 +1878,7 @@ pub struct SharedDocState {
     pub nav_version: u64,
     pub preview_epoch: Arc<AtomicU64>,
     pub latest_preview_seq: Arc<AtomicU64>,
+    pub localizer: cael_core::i18n::Localizer,
 }
 
 impl SharedDocState {
@@ -2193,6 +2354,14 @@ pub fn show_app_dialog(webview: &wry::WebView, spec: &AppDialogSpec) {
     ));
 }
 
+pub fn show_toast(webview: &wry::WebView, message: &str) {
+    let safe = cael_core::i18n::strip_unsafe_bidi_controls(message);
+    let json = template::safe_json_for_script_tag(&safe);
+    let _ = webview.evaluate_script(&format!(
+        "window.__caelmarkToast && window.__caelmarkToast({json});"
+    ));
+}
+
 pub fn show_app_notice(
     webview: &wry::WebView,
     level: &'static str,
@@ -2597,8 +2766,9 @@ pub fn continue_save_tab_to_disk(
     if had_invalid_utf8 && same_as_current && !cont.skip_lossy_confirm {
         let id = *next_dialog_id;
         *next_dialog_id += 1;
+        let loc = read_state(shared).localizer.clone();
         return SaveTabOutcome::NeedsDialog(Box::new((
-            AppDialogSpec::confirm_lossy_utf8(id, &display_title),
+            AppDialogSpec::confirm_lossy_utf8_i18n(&loc, id, &display_title),
             PendingDialog::ConfirmLossyUtf8(cont),
         )));
     }
@@ -2613,8 +2783,9 @@ pub fn continue_save_tab_to_disk(
         if disk_changed {
             let id = *next_dialog_id;
             *next_dialog_id += 1;
+            let loc = read_state(shared).localizer.clone();
             return SaveTabOutcome::NeedsDialog(Box::new((
-                AppDialogSpec::confirm_overwrite_conflict(id, &display_title),
+                AppDialogSpec::confirm_overwrite_conflict_i18n(&loc, id, &display_title),
                 PendingDialog::ConfirmOverwriteConflict(cont),
             )));
         }
@@ -3681,6 +3852,7 @@ mod tests {
             nav_version: 1,
             preview_epoch: Arc::new(AtomicU64::new(0)),
             latest_preview_seq: Arc::new(AtomicU64::new(0)),
+            localizer: i18n::load_builtin_localizer("en-US"),
         };
 
         let t2 = st.add_empty_tab();
@@ -3711,6 +3883,7 @@ mod tests {
             nav_version: 1,
             preview_epoch: Arc::new(AtomicU64::new(0)),
             latest_preview_seq: Arc::new(AtomicU64::new(0)),
+            localizer: i18n::load_builtin_localizer("en-US"),
         };
 
         assert!(!st.reorder_tab(1, 1));
@@ -3734,6 +3907,7 @@ mod tests {
             nav_version: 1,
             preview_epoch: Arc::new(AtomicU64::new(0)),
             latest_preview_seq: Arc::new(AtomicU64::new(0)),
+            localizer: i18n::load_builtin_localizer("en-US"),
         };
 
         let id = st.add_untitled_tab();
@@ -3801,6 +3975,7 @@ mod tests {
             nav_version: 1,
             preview_epoch: Arc::new(AtomicU64::new(0)),
             latest_preview_seq: Arc::new(AtomicU64::new(0)),
+            localizer: i18n::load_builtin_localizer("en-US"),
         };
 
         let initial_bytes = b"# Hello\r\n";
@@ -3909,6 +4084,7 @@ mod tests {
             nav_version: 1,
             preview_epoch: Arc::new(AtomicU64::new(0)),
             latest_preview_seq: Arc::new(AtomicU64::new(0)),
+            localizer: i18n::load_builtin_localizer("en-US"),
         };
         let id = st.add_untitled_tab();
         assert!(st.apply_tab_draft(id, "# Edited while saving").unwrap());
@@ -3946,6 +4122,7 @@ mod tests {
             nav_version: 1,
             preview_epoch: Arc::new(AtomicU64::new(0)),
             latest_preview_seq: Arc::new(AtomicU64::new(0)),
+            localizer: i18n::load_builtin_localizer("en-US"),
         };
         let id = st.add_untitled_tab();
         assert!(st.set_tab_dirty_flag(id, true));
@@ -3981,6 +4158,7 @@ mod tests {
             nav_version: 1,
             preview_epoch: Arc::new(AtomicU64::new(0)),
             latest_preview_seq: Arc::new(AtomicU64::new(0)),
+            localizer: i18n::load_builtin_localizer("en-US"),
         };
         let loaded = LoadedFile {
             text: "\u{FEFF}# Double BOM".to_string(),
@@ -4028,6 +4206,7 @@ mod tests {
             nav_version: 1,
             preview_epoch: Arc::new(AtomicU64::new(0)),
             latest_preview_seq: Arc::new(AtomicU64::new(0)),
+            localizer: i18n::load_builtin_localizer("en-US"),
         }));
 
         assert!(hydrate_active_tab_if_needed(&shared));
@@ -4113,6 +4292,17 @@ mod tests {
         assert_eq!(ext.detail.as_deref(), Some("https://example.com"));
         assert_eq!(ext.buttons[0].id, "open");
 
+        let ar_loc = i18n::load_builtin_localizer("ar");
+        let en_loc = i18n::load_builtin_localizer("en-US");
+        let unsaved_ar =
+            AppDialogSpec::unsaved_changes_i18n(&ar_loc, 12, "file\u{202E}name.md", true);
+        let unsaved_en = AppDialogSpec::unsaved_changes_i18n(&en_loc, 12, "filename.md", true);
+        assert_ne!(unsaved_ar.title, unsaved_en.title);
+        assert!(!unsaved_ar.message.contains('\u{202E}'));
+        assert_eq!(unsaved_ar.buttons.len(), 3);
+        let ext_ar = AppDialogSpec::confirm_external_link_i18n(&ar_loc, 13, "https://example.com");
+        assert_ne!(ext_ar.title, ext.title);
+
         let unc = make_unc_blocked_notice(Path::new(r"\\server\share\a.md"));
         assert_eq!(unc.id, 0);
         assert_eq!(unc.level, "warning");
@@ -4138,6 +4328,7 @@ mod tests {
             nav_version: 1,
             preview_epoch: Arc::new(AtomicU64::new(0)),
             latest_preview_seq: Arc::new(AtomicU64::new(0)),
+            localizer: i18n::load_builtin_localizer("en-US"),
         }));
         assert_eq!(history_step_needs_dirty_confirm(&shared, true), Some(true));
         assert_eq!(history_step_needs_dirty_confirm(&shared, false), None);
@@ -4197,6 +4388,7 @@ mod tests {
             nav_version: 100,
             preview_epoch: Arc::new(AtomicU64::new(0)),
             latest_preview_seq: Arc::new(AtomicU64::new(0)),
+            localizer: i18n::load_builtin_localizer("en-US"),
         };
 
         // Off: nothing evicted.
@@ -4256,6 +4448,7 @@ mod tests {
             nav_version: 1,
             preview_epoch: Arc::new(AtomicU64::new(0)),
             latest_preview_seq: Arc::new(AtomicU64::new(0)),
+            localizer: i18n::load_builtin_localizer("en-US"),
         };
         let initial = LoadedFile {
             text: "# Initial".to_string(),

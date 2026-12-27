@@ -63,43 +63,72 @@ pub fn handle_mdapp_request(
     let path = req.uri().path();
     if path == "/doc" || path == "/" {
         let available_themes = themes::list_themes();
-        let st = read_state(state);
-        let tab = st.active_tab();
-        let tabs = st.tab_summaries();
-        let page = match (&tab.rendered, tab.current_file.is_some() || tab.is_untitled) {
-            (Some(doc), true) => {
-                let file_name = tab.display_title();
-                template::render_document_page(&DocumentPageContext {
-                    doc,
-                    raw_markdown: &tab.raw_markdown,
-                    file_path: tab.current_file.as_deref(),
-                    file_name: &file_name,
-                    is_untitled: tab.is_untitled,
-                    dirty: tab.dirty,
-                    view_mode: tab.view_mode,
-                    external_conflict: tab.external_conflict,
-                    allow_remote_images_once: tab.allow_remote_images_once,
-                    line_ending: tab.line_ending,
-                    has_bom: tab.has_bom,
-                    editor_scroll_top: tab.editor_scroll_top,
-                    editor_sel_start: tab.editor_sel_start,
-                    editor_sel_end: tab.editor_sel_end,
+        let is_pdf_export = query_param(req.uri().query(), "export_pdf").as_deref() == Some("1");
+        let (localizer, i18n_payload) = if is_pdf_export {
+            // Keep `--export-pdf` deterministic English without reading user drop-in catalogs.
+            let empty = std::collections::BTreeMap::new();
+            let loc = caelmark::i18n::load_builtin_localizer(cael_core::i18n::DEFAULT_LOCALE);
+            let payload = cael_core::i18n::build_boot_payload(
+                &caelmark::i18n::CAELMARK_META,
+                cael_core::i18n::DEFAULT_LOCALE,
+                cael_core::i18n::DEFAULT_LOCALE,
+                caelmark::i18n::BUILTIN_APP_LOCALES,
+                cael_core::i18n::BUILTIN_COMMON_LOCALES,
+                &empty,
+                &empty,
+                Vec::new(),
+            );
+            (loc, payload)
+        } else {
+            let cfg_language = read_state(state).config.language.clone();
+            // Load runtime i18n (including drop-in catalogs) strictly on HTML page renders
+            // and outside the SharedDocState lock so disk I/O never blocks concurrent readers.
+            caelmark::i18n::load_runtime_i18n(&cfg_language)
+        };
+        let page = {
+            let mut st = crate::app_state::write_state(state);
+            st.localizer = localizer.clone();
+            let tab = st.active_tab();
+            let tabs = st.tab_summaries();
+            match (&tab.rendered, tab.current_file.is_some() || tab.is_untitled) {
+                (Some(doc), true) => {
+                    let file_name = tab.display_title();
+                    template::render_document_page(&DocumentPageContext {
+                        doc,
+                        raw_markdown: &tab.raw_markdown,
+                        file_path: tab.current_file.as_deref(),
+                        file_name: &file_name,
+                        is_untitled: tab.is_untitled,
+                        dirty: tab.dirty,
+                        view_mode: tab.view_mode,
+                        external_conflict: tab.external_conflict,
+                        allow_remote_images_once: tab.allow_remote_images_once,
+                        line_ending: tab.line_ending,
+                        has_bom: tab.has_bom,
+                        editor_scroll_top: tab.editor_scroll_top,
+                        editor_sel_start: tab.editor_sel_start,
+                        editor_sel_end: tab.editor_sel_end,
+                        config: &st.config,
+                        system_dark: st.system_dark,
+                        can_back: tab.history.can_back(),
+                        can_forward: tab.history.can_forward(),
+                        is_associated: st.is_associated,
+                        tabs: &tabs,
+                        themes: &available_themes,
+                        localizer: &localizer,
+                        i18n: &i18n_payload,
+                    })
+                }
+                _ => template::render_empty_state_page(&EmptyPageContext {
                     config: &st.config,
                     system_dark: st.system_dark,
-                    can_back: tab.history.can_back(),
-                    can_forward: tab.history.can_forward(),
                     is_associated: st.is_associated,
                     tabs: &tabs,
                     themes: &available_themes,
-                })
+                    localizer: &localizer,
+                    i18n: &i18n_payload,
+                }),
             }
-            _ => template::render_empty_state_page(&EmptyPageContext {
-                config: &st.config,
-                system_dark: st.system_dark,
-                is_associated: st.is_associated,
-                tabs: &tabs,
-                themes: &available_themes,
-            }),
         };
         return build_http_response(
             StatusCode::OK,
@@ -150,6 +179,7 @@ pub fn handle_mdapp_request(
 
     if let Some(asset) = assets::get_asset(path) {
         let cache_static = path.starts_with("/vendor/")
+            || path.starts_with("/cael/")
             || path == "/viewer.css"
             || path == "/viewer.js"
             || path == "/icon-128.png";

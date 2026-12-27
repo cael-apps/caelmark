@@ -6,6 +6,9 @@ use crate::storage::LineEnding;
 use crate::themes::ThemeInfo;
 use base64::engine::general_purpose::STANDARD_NO_PAD;
 use base64::Engine;
+use cael_core::i18n::{strip_unsafe_bidi_controls, I18nBootPayload, Localizer};
+use cael_core::util::escape_html_text;
+use cael_ui::render_html_root_attrs_with_locale;
 use serde::Serialize;
 use std::path::Path;
 
@@ -41,6 +44,8 @@ pub struct DocumentPageContext<'a> {
     pub is_associated: bool,
     pub tabs: &'a [TabSummary],
     pub themes: &'a [ThemeInfo],
+    pub localizer: &'a Localizer,
+    pub i18n: &'a I18nBootPayload,
 }
 
 pub struct EmptyPageContext<'a> {
@@ -49,6 +54,8 @@ pub struct EmptyPageContext<'a> {
     pub is_associated: bool,
     pub tabs: &'a [TabSummary],
     pub themes: &'a [ThemeInfo],
+    pub localizer: &'a Localizer,
+    pub i18n: &'a I18nBootPayload,
 }
 
 #[derive(Debug, Clone)]
@@ -192,6 +199,7 @@ pub struct AppStatePayload<'a> {
     pub mdapp_origin: &'static str,
     pub mdfile_origin: &'static str,
     pub platform: &'static str,
+    pub i18n: &'a I18nBootPayload,
 }
 
 fn current_platform_str() -> &'static str {
@@ -255,13 +263,8 @@ pub fn safe_json_for_script_tag<T: Serialize>(value: &T) -> String {
     out
 }
 
-fn escape_html_text(input: &str) -> String {
-    input
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&#39;")
+fn sanitize_i18n_html(localizer: &Localizer, key: &str) -> String {
+    escape_html_text(&strip_unsafe_bidi_controls(localizer.t(key)))
 }
 
 fn effective_theme_str(mode: ThemeMode, system_dark: bool) -> &'static str {
@@ -290,7 +293,7 @@ pub fn render_document_page(ctx: &DocumentPageContext<'_>) -> RenderedPage {
     let nonce = generate_nonce();
     let block_remote = ctx.config.block_remote_images && !ctx.allow_remote_images_once;
     let csp = build_csp_with_options(&nonce, block_remote);
-    let file_name = if ctx.file_name.is_empty() {
+    let raw_file_name = if ctx.file_name.is_empty() {
         ctx.file_path
             .and_then(|p| p.file_name())
             .and_then(|s| s.to_str())
@@ -299,6 +302,7 @@ pub fn render_document_page(ctx: &DocumentPageContext<'_>) -> RenderedPage {
     } else {
         ctx.file_name.to_string()
     };
+    let file_name = strip_unsafe_bidi_controls(&raw_file_name);
     let file_path_str = ctx.file_path.map(|p| p.to_string_lossy().to_string());
     let title_prefix = if ctx.dirty { "● " } else { "" };
     let page_title = match ctx.config.title_bar_path {
@@ -351,6 +355,7 @@ pub fn render_document_page(ctx: &DocumentPageContext<'_>) -> RenderedPage {
         mdapp_origin: crate::protocol::MDAPP_ORIGIN,
         mdfile_origin: crate::protocol::MDFILE_ORIGIN,
         platform: current_platform_str(),
+        i18n: ctx.i18n,
     };
 
     let state_json = safe_json_for_script_tag(&payload);
@@ -393,24 +398,38 @@ pub fn render_document_page(ctx: &DocumentPageContext<'_>) -> RenderedPage {
             String::new()
         };
 
-    let contrast_mode = if ctx.config.boost_ui_contrast {
-        "high"
-    } else {
-        "standard"
-    };
-    let blur_mode = if ctx.config.modal_backdrop_blur {
-        "on"
-    } else {
-        "off"
-    };
+    let root_attrs = render_html_root_attrs_with_locale(
+        ctx.localizer.active_locale(),
+        ctx.localizer.dir().as_str(),
+        eff_theme,
+        mode_str,
+        ctx.config.boost_ui_contrast,
+        ctx.config.modal_backdrop_blur,
+    );
+    let skip_to_doc = sanitize_i18n_html(ctx.localizer, "caelmark.a11y.skip_to_document");
+    let toolbar_aria = sanitize_i18n_html(ctx.localizer, "caelmark.a11y.toolbar");
+    let open_docs_aria = sanitize_i18n_html(ctx.localizer, "caelmark.a11y.open_documents");
+    let find_aria = sanitize_i18n_html(ctx.localizer, "caelmark.a11y.find_in_page");
+    let sidebar_aria = sanitize_i18n_html(ctx.localizer, "caelmark.a11y.sidebar");
+    let resize_sidebar_aria = sanitize_i18n_html(ctx.localizer, "caelmark.a11y.resize_sidebar");
+    let doc_preview_aria = sanitize_i18n_html(ctx.localizer, "caelmark.a11y.document_preview");
+    let md_source_aria = sanitize_i18n_html(ctx.localizer, "caelmark.a11y.markdown_source");
+    let status_bar_aria = sanitize_i18n_html(ctx.localizer, "caelmark.a11y.status_bar");
+    let context_menu_aria = sanitize_i18n_html(ctx.localizer, "common.a11y.context_menu");
+    let lightbox_aria = sanitize_i18n_html(ctx.localizer, "caelmark.a11y.lightbox");
+    let slide_deck_aria = sanitize_i18n_html(ctx.localizer, "caelmark.a11y.slide_deck");
+    let palette_aria = sanitize_i18n_html(ctx.localizer, "common.a11y.command_palette");
+    let drop_overlay_text = sanitize_i18n_html(ctx.localizer, "caelmark.drop.overlay");
+    let safe_page_title = escape_html_text(&strip_unsafe_bidi_controls(&page_title));
+
     let html = format!(
         r##"<!DOCTYPE html>
-<html lang="en" data-theme="{eff_theme}" data-theme-mode="{mode_str}" data-view-mode="{view_mode_str}" data-contrast="{contrast_mode}" data-backdrop-blur="{blur_mode}" data-print-force-light="{force_light}" data-print-wrap-code="{wrap_code}" data-print-frontmatter="{inc_fm}" data-print-cover="{print_cover}" data-print-page-numbers="{print_page_nums}" data-empty="false">
+<html {root_attrs} data-view-mode="{view_mode_str}" data-print-force-light="{force_light}" data-print-wrap-code="{wrap_code}" data-print-frontmatter="{inc_fm}" data-print-cover="{print_cover}" data-print-page-numbers="{print_page_nums}" data-empty="false">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
-<title>{page_title}</title>
+<title>{safe_page_title}</title>
 <link rel="stylesheet" href="{mdapp}/viewer.css">
 <link rel="stylesheet" id="theme-css" href="{mdapp}/theme.css">
 {syntax_css_tag}
@@ -421,45 +440,45 @@ pub fn render_document_page(ctx: &DocumentPageContext<'_>) -> RenderedPage {
 </head>
 <body class="{toolbar_class}">
 <div id="app-root">
-  <a id="skip-link" class="skip-link" href="#reader-pane">Skip to document content</a>
-  <header id="toolbar" aria-label="Document toolbar"></header>
-  <div id="tab-bar" class="hidden" role="tablist" aria-label="Open documents"></div>
-  <div id="find-bar" class="hidden" role="search" aria-label="Find in page"></div>
+  <a id="skip-link" class="skip-link" href="#reader-pane" data-i18n="caelmark.a11y.skip_to_document">{skip_to_doc}</a>
+  <header id="toolbar" aria-label="{toolbar_aria}" data-i18n-aria-label="caelmark.a11y.toolbar"></header>
+  <div id="tab-bar" class="hidden" role="tablist" aria-label="{open_docs_aria}" data-i18n-aria-label="caelmark.a11y.open_documents"></div>
+  <div id="find-bar" class="hidden" role="search" aria-label="{find_aria}" data-i18n-aria-label="caelmark.a11y.find_in_page"></div>
   <div id="workspace">
-    <aside id="toc-sidebar" class="{toc_class}" aria-label="Sidebar"></aside>
-    <div id="sidebar-resizer" class="{toc_class}" role="separator" aria-orientation="vertical" aria-label="Resize sidebar" aria-controls="toc-sidebar" aria-valuemin="180" aria-valuemax="520" aria-valuenow="{toc_width}" tabindex="0"></div>
-    <div id="reader-pane" role="main" aria-label="Document preview" tabindex="-1">
+    <aside id="toc-sidebar" class="{toc_class}" aria-label="{sidebar_aria}" data-i18n-aria-label="caelmark.a11y.sidebar"></aside>
+    <div id="sidebar-resizer" class="{toc_class}" role="separator" aria-orientation="vertical" aria-label="{resize_sidebar_aria}" data-i18n-aria-label="caelmark.a11y.resize_sidebar" aria-controls="toc-sidebar" aria-valuemin="180" aria-valuemax="520" aria-valuenow="{toc_width}" tabindex="0"></div>
+    <div id="reader-pane" role="main" aria-label="{doc_preview_aria}" data-i18n-aria-label="caelmark.a11y.document_preview" tabindex="-1">
       <div id="doc-wrapper">
         <div id="print-cover-header" class="hidden"></div>
         <div id="frontmatter-bar" class="hidden"></div>
         <article id="doc-content" class="markdown-body">{doc_html}</article>
       </div>
-      <section id="source-view" class="hidden" aria-label="Markdown source"></section>
+      <section id="source-view" class="hidden" dir="ltr" aria-label="{md_source_aria}" data-i18n-aria-label="caelmark.a11y.markdown_source"></section>
     </div>
   </div>
-  <footer id="status-bar" class="hidden" aria-label="Status bar"></footer>
+  <footer id="status-bar" class="hidden" aria-label="{status_bar_aria}" data-i18n-aria-label="caelmark.a11y.status_bar"></footer>
   <div id="popover-root"></div>
-  <div id="context-menu" class="popover hidden" role="menu" aria-label="Context menu"></div>
-  <div id="lightbox" class="hidden" aria-modal="true" role="dialog" aria-label="Image and diagram viewer"></div>
-  <div id="slide-deck" class="hidden" aria-modal="true" role="dialog" aria-label="Slide deck presentation"></div>
+  <div id="context-menu" class="popover hidden" role="menu" aria-label="{context_menu_aria}" data-i18n-aria-label="common.a11y.context_menu"></div>
+  <div id="lightbox" class="hidden" aria-modal="true" role="dialog" aria-label="{lightbox_aria}" data-i18n-aria-label="caelmark.a11y.lightbox"></div>
+  <div id="slide-deck" class="hidden" aria-modal="true" role="dialog" aria-label="{slide_deck_aria}" data-i18n-aria-label="caelmark.a11y.slide_deck"></div>
   <div id="about-modal" class="hidden" aria-modal="true" role="dialog" aria-labelledby="about-modal-title"></div>
   <div id="prefs-modal" class="hidden" aria-modal="true" role="dialog" aria-labelledby="prefs-modal-title"></div>
-  <div id="palette-modal" class="hidden" aria-modal="true" role="dialog" aria-label="Command Palette"></div>
+  <div id="palette-modal" class="hidden" aria-modal="true" role="dialog" aria-label="{palette_aria}" data-i18n-aria-label="common.a11y.command_palette"></div>
   <div id="diff-modal" class="hidden" aria-modal="true" role="dialog" aria-labelledby="diff-modal-title"></div>
   <div id="copy-notice-modal" class="hidden" aria-modal="true" role="dialog" aria-labelledby="copy-notice-title"></div>
   <div id="app-dialog-modal" class="hidden" aria-modal="true" role="dialog" aria-labelledby="app-dialog-title"></div>
   <div id="drop-overlay" class="hidden" aria-hidden="true">
-    <div class="drop-card">Drop Markdown file or folder to open</div>
+    <div class="drop-card" data-i18n="caelmark.drop.overlay">{drop_overlay_text}</div>
   </div>
   <div id="link-preview" class="hidden" aria-hidden="true"></div>
   <div id="sr-announcer" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
 </div>
 {katex_js_tag}
 {mermaid_js_tag}
+<script nonce="{nonce}" src="{mdapp}/cael/i18n.js"></script>
 <script defer nonce="{nonce}" src="{mdapp}/viewer.js"></script>
 </body>
 </html>"##,
-        page_title = escape_html_text(&page_title),
         force_light = ctx.config.print.force_light,
         wrap_code = ctx.config.print.wrap_code,
         inc_fm = ctx.config.print.include_frontmatter,
@@ -520,6 +539,7 @@ pub fn render_empty_state_page(ctx: &EmptyPageContext<'_>) -> RenderedPage {
         mdapp_origin: crate::protocol::MDAPP_ORIGIN,
         mdfile_origin: crate::protocol::MDFILE_ORIGIN,
         platform: current_platform_str(),
+        i18n: ctx.i18n,
     };
 
     let state_json = safe_json_for_script_tag(&payload);
@@ -527,19 +547,25 @@ pub fn render_empty_state_page(ctx: &EmptyPageContext<'_>) -> RenderedPage {
     let mode_str = theme_mode_str(ctx.config.theme);
     let mdapp = crate::protocol::MDAPP_ORIGIN;
 
-    let contrast_mode = if ctx.config.boost_ui_contrast {
-        "high"
-    } else {
-        "standard"
-    };
-    let blur_mode = if ctx.config.modal_backdrop_blur {
-        "on"
-    } else {
-        "off"
-    };
+    let root_attrs = render_html_root_attrs_with_locale(
+        ctx.localizer.active_locale(),
+        ctx.localizer.dir().as_str(),
+        eff_theme,
+        mode_str,
+        ctx.config.boost_ui_contrast,
+        ctx.config.modal_backdrop_blur,
+    );
+    let skip_to_main = sanitize_i18n_html(ctx.localizer, "caelmark.a11y.skip_to_main");
+    let toolbar_aria = sanitize_i18n_html(ctx.localizer, "caelmark.a11y.toolbar_simple");
+    let open_docs_aria = sanitize_i18n_html(ctx.localizer, "caelmark.a11y.open_documents");
+    let status_bar_aria = sanitize_i18n_html(ctx.localizer, "caelmark.a11y.status_bar");
+    let context_menu_aria = sanitize_i18n_html(ctx.localizer, "common.a11y.context_menu");
+    let palette_aria = sanitize_i18n_html(ctx.localizer, "common.a11y.command_palette");
+    let drop_overlay_text = sanitize_i18n_html(ctx.localizer, "caelmark.drop.overlay");
+
     let html = format!(
         r##"<!DOCTYPE html>
-<html lang="en" data-theme="{eff_theme}" data-theme-mode="{mode_str}" data-contrast="{contrast_mode}" data-backdrop-blur="{blur_mode}" data-empty="true">
+<html {root_attrs} data-empty="true">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -552,25 +578,26 @@ pub fn render_empty_state_page(ctx: &EmptyPageContext<'_>) -> RenderedPage {
 </head>
 <body>
 <div id="app-root">
-  <a id="skip-link" class="skip-link" href="#empty-state">Skip to main content</a>
-  <header id="toolbar" aria-label="Toolbar"></header>
-  <div id="tab-bar" class="hidden" role="tablist" aria-label="Open documents"></div>
+  <a id="skip-link" class="skip-link" href="#empty-state" data-i18n="caelmark.a11y.skip_to_main">{skip_to_main}</a>
+  <header id="toolbar" aria-label="{toolbar_aria}" data-i18n-aria-label="caelmark.a11y.toolbar_simple"></header>
+  <div id="tab-bar" class="hidden" role="tablist" aria-label="{open_docs_aria}" data-i18n-aria-label="caelmark.a11y.open_documents"></div>
   <main id="empty-state" tabindex="-1"></main>
-  <footer id="status-bar" class="hidden" aria-label="Status bar"></footer>
+  <footer id="status-bar" class="hidden" aria-label="{status_bar_aria}" data-i18n-aria-label="caelmark.a11y.status_bar"></footer>
   <div id="popover-root"></div>
-  <div id="context-menu" class="popover hidden" role="menu" aria-label="Context menu"></div>
+  <div id="context-menu" class="popover hidden" role="menu" aria-label="{context_menu_aria}" data-i18n-aria-label="common.a11y.context_menu"></div>
   <div id="about-modal" class="hidden" aria-modal="true" role="dialog" aria-labelledby="about-modal-title"></div>
   <div id="prefs-modal" class="hidden" aria-modal="true" role="dialog" aria-labelledby="prefs-modal-title"></div>
-  <div id="palette-modal" class="hidden" aria-modal="true" role="dialog" aria-label="Command Palette"></div>
+  <div id="palette-modal" class="hidden" aria-modal="true" role="dialog" aria-label="{palette_aria}" data-i18n-aria-label="common.a11y.command_palette"></div>
   <div id="diff-modal" class="hidden" aria-modal="true" role="dialog" aria-labelledby="diff-modal-title"></div>
   <div id="copy-notice-modal" class="hidden" aria-modal="true" role="dialog" aria-labelledby="copy-notice-title"></div>
   <div id="app-dialog-modal" class="hidden" aria-modal="true" role="dialog" aria-labelledby="app-dialog-title"></div>
   <div id="drop-overlay" class="hidden" aria-hidden="true">
-    <div class="drop-card">Drop Markdown file or folder to open</div>
+    <div class="drop-card" data-i18n="caelmark.drop.overlay">{drop_overlay_text}</div>
   </div>
   <div id="link-preview" class="hidden" aria-hidden="true"></div>
   <div id="sr-announcer" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
 </div>
+<script nonce="{nonce}" src="{mdapp}/cael/i18n.js"></script>
 <script defer nonce="{nonce}" src="{mdapp}/viewer.js"></script>
 </body>
 </html>"##
@@ -582,8 +609,30 @@ pub fn render_empty_state_page(ctx: &EmptyPageContext<'_>) -> RenderedPage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::i18n::{load_builtin_localizer, BUILTIN_APP_LOCALES, CAELMARK_META};
     use crate::markdown::render_markdown;
+    use cael_core::i18n::{
+        build_boot_payload, build_localizer, parse_and_sanitize_catalog, CatalogValue,
+        BUILTIN_COMMON_LOCALES, DEFAULT_LOCALE,
+    };
+    use std::collections::BTreeMap;
     use std::path::PathBuf;
+
+    fn test_i18n_for(lang: &str) -> (Localizer, I18nBootPayload) {
+        let loc = load_builtin_localizer(lang);
+        let empty = BTreeMap::new();
+        let payload = build_boot_payload(
+            &CAELMARK_META,
+            lang,
+            DEFAULT_LOCALE,
+            BUILTIN_APP_LOCALES,
+            BUILTIN_COMMON_LOCALES,
+            &empty,
+            &empty,
+            Vec::new(),
+        );
+        (loc, payload)
+    }
 
     #[test]
     fn test_nonce_uniqueness_and_strict_csp() {
@@ -613,6 +662,7 @@ mod tests {
             ..AppConfig::default()
         };
         let doc = render_markdown("![Remote](https://example.com/a.png)");
+        let (loc, i18n) = test_i18n_for("en-US");
         let page = render_document_page(&DocumentPageContext {
             doc: &doc,
             raw_markdown: "![Remote](https://example.com/a.png)",
@@ -635,6 +685,8 @@ mod tests {
             is_associated: false,
             tabs: &[],
             themes: &[],
+            localizer: &loc,
+            i18n: &i18n,
         });
         assert!(!page.csp.contains("https:"));
     }
@@ -644,6 +696,7 @@ mod tests {
         let cfg = AppConfig::default();
         let path = PathBuf::from(r"C:\docs\README.md");
 
+        let (loc, i18n) = test_i18n_for("en-US");
         let plain = render_markdown("# Plain\n\nNo math or mermaid.");
         let page_plain = render_document_page(&DocumentPageContext {
             doc: &plain,
@@ -667,6 +720,8 @@ mod tests {
             is_associated: false,
             tabs: &[],
             themes: &[],
+            localizer: &loc,
+            i18n: &i18n,
         });
         assert!(!page_plain.html.contains("katex.min.css"));
         assert!(!page_plain.html.contains("katex.min.js"));
@@ -705,6 +760,8 @@ mod tests {
             is_associated: true,
             tabs: &[],
             themes: &[],
+            localizer: &loc,
+            i18n: &i18n,
         });
         assert!(page_math.html.contains("katex.min.css"));
         assert!(page_math.html.contains(&format!(
@@ -737,6 +794,8 @@ mod tests {
             is_associated: false,
             tabs: &[],
             themes: &[],
+            localizer: &loc,
+            i18n: &i18n,
         });
         assert!(!page_mermaid.html.contains("katex.min.js"));
         assert!(page_mermaid.html.contains(&format!(
@@ -755,6 +814,7 @@ mod tests {
         let raw = "Hello </script><script>alert(1)</script> <!-- comment -->";
         let doc = render_markdown(raw);
 
+        let (loc, i18n) = test_i18n_for("en-US");
         // Read mode omits raw_markdown (fetched lazily on demand) and omits session/scroll paths.
         let read_page = render_document_page(&DocumentPageContext {
             doc: &doc,
@@ -778,6 +838,8 @@ mod tests {
             is_associated: false,
             tabs: &[],
             themes: &[],
+            localizer: &loc,
+            i18n: &i18n,
         });
         assert!(read_page.html.contains("\"raw_markdown\":\"\""));
         assert!(read_page.html.contains("\"raw_markdown_loaded\":false"));
@@ -807,6 +869,8 @@ mod tests {
             is_associated: false,
             tabs: &[],
             themes: &[],
+            localizer: &loc,
+            i18n: &i18n,
         });
         let marker = "<script id=\"app-state\" type=\"application/json\">";
         let start = page.html.find(marker).unwrap() + marker.len();
@@ -827,12 +891,15 @@ mod tests {
             recent_files: vec![r"C:\docs\README.md".into()],
             ..AppConfig::default()
         };
+        let (loc, i18n) = test_i18n_for("en-US");
         let page = render_empty_state_page(&EmptyPageContext {
             config: &cfg,
             system_dark: true,
             is_associated: false,
             tabs: &[],
             themes: &[],
+            localizer: &loc,
+            i18n: &i18n,
         });
         assert!(page.html.contains("data-empty=\"true\""));
         assert!(page.html.contains("data-theme=\"dark\""));
@@ -851,6 +918,7 @@ mod tests {
         let path = PathBuf::from(r"C:\docs\clobber.md");
         let raw = r#"<div id="app-state">{}</div>"#;
         let doc = render_markdown(raw);
+        let (loc, i18n) = test_i18n_for("en-US");
         let page = render_document_page(&DocumentPageContext {
             doc: &doc,
             raw_markdown: raw,
@@ -873,6 +941,8 @@ mod tests {
             is_associated: false,
             tabs: &[],
             themes: &[],
+            localizer: &loc,
+            i18n: &i18n,
         });
 
         let head_end = page.html.find("</head>").unwrap();
@@ -891,6 +961,7 @@ mod tests {
         let cfg = AppConfig::default();
         let path = PathBuf::from(r"C:\docs\a11y.md");
         let doc = render_markdown("# Heading\n\nBody text.");
+        let (loc, i18n) = test_i18n_for("en-US");
         let page = render_document_page(&DocumentPageContext {
             doc: &doc,
             raw_markdown: "# Heading\n\nBody text.",
@@ -913,27 +984,29 @@ mod tests {
             is_associated: false,
             tabs: &[],
             themes: &[],
+            localizer: &loc,
+            i18n: &i18n,
         });
-        assert!(page
-            .html
-            .contains(r##"<a id="skip-link" class="skip-link" href="#reader-pane">"##));
         assert!(page.html.contains(
-            r#"<div id="reader-pane" role="main" aria-label="Document preview" tabindex="-1">"#
+            r##"<a id="skip-link" class="skip-link" href="#reader-pane" data-i18n="caelmark.a11y.skip_to_document">"##
         ));
-        assert!(page
-            .html
-            .contains(r#"id="lightbox" class="hidden" aria-modal="true" role="dialog" aria-label="Image and diagram viewer""#));
-        assert!(page
-            .html
-            .contains(r#"<div id="sr-announcer" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>"#));
+        assert!(page.html.contains(
+            r#"<div id="reader-pane" role="main" aria-label="Document preview" data-i18n-aria-label="caelmark.a11y.document_preview" tabindex="-1">"#
+        ));
+        assert!(page.html.contains(
+            r#"id="lightbox" class="hidden" aria-modal="true" role="dialog" aria-label="Image and diagram viewer" data-i18n-aria-label="caelmark.a11y.lightbox""#
+        ));
+        assert!(page.html.contains(
+            r#"<div id="sr-announcer" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>"#
+        ));
         assert!(page.html.contains(r#"id="sidebar-resizer""#));
         assert!(page.html.contains(
-            r#"role="separator" aria-orientation="vertical" aria-label="Resize sidebar""#
+            r#"role="separator" aria-orientation="vertical" aria-label="Resize sidebar" data-i18n-aria-label="caelmark.a11y.resize_sidebar""#
         ));
         assert!(page.html.contains(r#"aria-valuenow="250""#));
-        assert!(page
-            .html
-            .contains(r#"id="palette-modal" class="hidden" aria-modal="true" role="dialog" aria-label="Command Palette""#));
+        assert!(page.html.contains(
+            r#"id="palette-modal" class="hidden" aria-modal="true" role="dialog" aria-label="Command Palette" data-i18n-aria-label="common.a11y.command_palette""#
+        ));
 
         let empty = render_empty_state_page(&EmptyPageContext {
             config: &cfg,
@@ -941,25 +1014,28 @@ mod tests {
             is_associated: false,
             tabs: &[],
             themes: &[],
+            localizer: &loc,
+            i18n: &i18n,
         });
-        assert!(empty
-            .html
-            .contains(r##"<a id="skip-link" class="skip-link" href="#empty-state">"##));
+        assert!(empty.html.contains(
+            r##"<a id="skip-link" class="skip-link" href="#empty-state" data-i18n="caelmark.a11y.skip_to_main">"##
+        ));
         assert!(empty
             .html
             .contains(r#"<main id="empty-state" tabindex="-1">"#));
-        assert!(empty
-            .html
-            .contains(r#"id="palette-modal" class="hidden" aria-modal="true" role="dialog" aria-label="Command Palette""#));
-        assert!(empty
-            .html
-            .contains(r#"<div id="sr-announcer" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>"#));
+        assert!(empty.html.contains(
+            r#"id="palette-modal" class="hidden" aria-modal="true" role="dialog" aria-label="Command Palette" data-i18n-aria-label="common.a11y.command_palette""#
+        ));
+        assert!(empty.html.contains(
+            r#"<div id="sr-announcer" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>"#
+        ));
     }
 
     #[test]
     fn test_read_mode_omits_editor_dom_and_untitled_page_renders_dirty_title() {
         let cfg = AppConfig::default();
         let doc = render_markdown("# Draft");
+        let (loc, i18n) = test_i18n_for("en-US");
         let read_page = render_document_page(&DocumentPageContext {
             doc: &doc,
             raw_markdown: "# Draft",
@@ -982,6 +1058,8 @@ mod tests {
             is_associated: false,
             tabs: &[],
             themes: &[],
+            localizer: &loc,
+            i18n: &i18n,
         });
         assert!(!read_page.html.contains("id=\"editor-pane\""));
         assert!(!read_page.html.contains("id=\"editor-resizer\""));
@@ -1014,6 +1092,8 @@ mod tests {
             is_associated: false,
             tabs: &[],
             themes: &[],
+            localizer: &loc,
+            i18n: &i18n,
         });
         assert!(code_read_page.html.contains("/syntax.css"));
 
@@ -1039,6 +1119,8 @@ mod tests {
             is_associated: false,
             tabs: &[],
             themes: &[],
+            localizer: &loc,
+            i18n: &i18n,
         });
         assert!(untitled_page
             .html
@@ -1071,6 +1153,7 @@ mod tests {
 
         let default_cfg = AppConfig::default();
         let doc = render_markdown("# Hi");
+        let (loc, i18n) = test_i18n_for("en-US");
         let page_off = render_document_page(&DocumentPageContext {
             doc: &doc,
             raw_markdown: "# Hi",
@@ -1093,6 +1176,8 @@ mod tests {
             is_associated: false,
             tabs: &[],
             themes: &[],
+            localizer: &loc,
+            i18n: &i18n,
         });
         assert!(!page_off.html.contains("data-contrast=\"high\""));
         assert!(!page_off.html.contains("data-backdrop-blur=\"on\""));
@@ -1124,8 +1209,156 @@ mod tests {
             is_associated: false,
             tabs: &[],
             themes: &[],
+            localizer: &loc,
+            i18n: &i18n,
         });
         assert!(page_on.html.contains("data-contrast=\"high\""));
         assert!(page_on.html.contains("data-backdrop-blur=\"on\""));
+    }
+
+    #[test]
+    fn test_arabic_rtl_template_and_script_order() {
+        let cfg = AppConfig {
+            language: "ar".to_string(),
+            ..AppConfig::default()
+        };
+        let (loc, i18n) = test_i18n_for("ar");
+        let doc = render_markdown("# مرحبا");
+        let page = render_document_page(&DocumentPageContext {
+            doc: &doc,
+            raw_markdown: "# مرحبا",
+            file_path: None,
+            file_name: "notes.md",
+            is_untitled: false,
+            dirty: false,
+            view_mode: ViewMode::Read,
+            external_conflict: false,
+            allow_remote_images_once: false,
+            line_ending: LineEnding::Lf,
+            has_bom: false,
+            editor_scroll_top: 0,
+            editor_sel_start: 0,
+            editor_sel_end: 0,
+            config: &cfg,
+            system_dark: false,
+            can_back: false,
+            can_forward: false,
+            is_associated: false,
+            tabs: &[],
+            themes: &[],
+            localizer: &loc,
+            i18n: &i18n,
+        });
+        assert!(page.html.contains("lang=\"ar\" dir=\"rtl\""));
+        assert!(page
+            .html
+            .contains("id=\"source-view\" class=\"hidden\" dir=\"ltr\""));
+        let i18n_pos = page.html.find("/cael/i18n.js\"></script>").unwrap();
+        let viewer_pos = page.html.find("/viewer.js\"></script>").unwrap();
+        assert!(
+            i18n_pos < viewer_pos,
+            "/cael/i18n.js must load before /viewer.js"
+        );
+        assert!(page.html.contains(&format!(
+            "nonce=\"{}\" src=\"{}/cael/i18n.js\"",
+            page.nonce,
+            crate::protocol::MDAPP_ORIGIN
+        )));
+
+        let empty = render_empty_state_page(&EmptyPageContext {
+            config: &cfg,
+            system_dark: false,
+            is_associated: false,
+            tabs: &[],
+            themes: &[],
+            localizer: &loc,
+            i18n: &i18n,
+        });
+        assert!(empty.html.contains("lang=\"ar\" dir=\"rtl\""));
+        let empty_i18n_pos = empty.html.find("/cael/i18n.js\"></script>").unwrap();
+        let empty_viewer_pos = empty.html.find("/viewer.js\"></script>").unwrap();
+        assert!(empty_i18n_pos < empty_viewer_pos);
+    }
+
+    #[test]
+    fn test_hostile_dropin_strings_escaped_in_html_and_boot_payload() {
+        let hostile_json = r#"{
+            "_meta": {
+                "code": "zz-TEST",
+                "name": "Test<script>",
+                "nativeName": "Test<img src=x onerror=alert(1)>\u202E",
+                "dir": "rtl",
+                "fallback": "en-US"
+            },
+            "strings": {
+                "caelmark.a11y.skip_to_document": "Skip</script><script>alert(1)</script>\u202E\u2066",
+                "caelmark.drop.overlay": "Drop<img src=x onerror=alert(2)>\u202D"
+            }
+        }"#;
+        let parsed = parse_and_sanitize_catalog(hostile_json.as_bytes(), "zz-TEST")
+            .expect("hostile catalog should parse safely");
+        let mut app_dropins = BTreeMap::new();
+        app_dropins.insert("zz-TEST".to_string(), parsed);
+        let empty = BTreeMap::new();
+        let (loc, _) = build_localizer(
+            "zz-TEST",
+            DEFAULT_LOCALE,
+            BUILTIN_APP_LOCALES,
+            BUILTIN_COMMON_LOCALES,
+            &app_dropins,
+            &empty,
+        );
+        let mut i18n = build_boot_payload(
+            &CAELMARK_META,
+            "zz-TEST",
+            DEFAULT_LOCALE,
+            BUILTIN_APP_LOCALES,
+            BUILTIN_COMMON_LOCALES,
+            &app_dropins,
+            &empty,
+            Vec::new(),
+        );
+        // Also simulate an unsanitized HTML-bearing value injected straight into boot payload strings.
+        i18n.strings.insert(
+            "caelmark.drop.overlay".to_string(),
+            CatalogValue::Text("Bad</script><img src=x>".to_string()),
+        );
+        let cfg = AppConfig::default();
+        let doc = render_markdown("# Hi");
+        let page = render_document_page(&DocumentPageContext {
+            doc: &doc,
+            raw_markdown: "# Hi",
+            file_path: None,
+            file_name: "safe\u{202E}txt.md",
+            is_untitled: false,
+            dirty: false,
+            view_mode: ViewMode::Read,
+            external_conflict: false,
+            allow_remote_images_once: false,
+            line_ending: LineEnding::Lf,
+            has_bom: false,
+            editor_scroll_top: 0,
+            editor_sel_start: 0,
+            editor_sel_end: 0,
+            config: &cfg,
+            system_dark: false,
+            can_back: false,
+            can_forward: false,
+            is_associated: false,
+            tabs: &[],
+            themes: &[],
+            localizer: &loc,
+            i18n: &i18n,
+        });
+        assert!(!page.html.contains("<script>alert(1)</script>"));
+        assert!(!page.html.contains("<img src=x"));
+        assert!(!page.html.contains('\u{202E}'));
+        assert!(!page.html.contains('\u{202D}'));
+        assert!(!page.html.contains('\u{2066}'));
+        let marker = "<script id=\"app-state\" type=\"application/json\">";
+        let start = page.html.find(marker).unwrap() + marker.len();
+        let json_block = &page.html[start..start + page.html[start..].find("</script>").unwrap()];
+        assert!(!json_block.contains("</script>"));
+        assert!(json_block.contains(r"\u003c/script\u003e"));
     }
 }

@@ -18,6 +18,7 @@ use app_state::{
     SharedDocState, TabState, UserEvent,
 };
 use caelmark::config::{self, ViewMode};
+use caelmark::i18n;
 use caelmark::markdown::{self, RenderOptions};
 use caelmark::protocol::{self, HistoryEntry};
 use caelmark::single_instance;
@@ -74,6 +75,7 @@ struct ParsedCli {
     action: Option<CliAction>,
     export_html: Option<ExportHtmlArgs>,
     export_pdf: Option<ExportPdfArgs>,
+    export_pdf_missing_output: bool,
     diff_files: Option<(PathBuf, PathBuf)>,
     new_window: bool,
     fragment: Option<String>,
@@ -82,6 +84,8 @@ struct ParsedCli {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CliAction {
+    Help,
+    Version,
     Register,
     Unregister,
 }
@@ -113,6 +117,14 @@ where
         let s = arg.to_string_lossy();
         if s == "--" {
             after_double_dash = true;
+            continue;
+        }
+        if s == "-h" || s == "--help" {
+            parsed.action = Some(CliAction::Help);
+            continue;
+        }
+        if s == "-V" || s == "--version" {
+            parsed.action = Some(CliAction::Version);
             continue;
         }
         if s == "--register" {
@@ -244,19 +256,19 @@ where
         });
     }
     if let Some(input) = export_pdf_input {
-        let Some(output) = export_output else {
-            eprintln!("--export-pdf requires -o <output.pdf>");
-            std::process::exit(1);
-        };
-        parsed.export_pdf = Some(ExportPdfArgs {
-            input,
-            output,
-            theme: export_theme,
-            dark: export_dark,
-            offline: export_offline,
-            force_light: export_force_light,
-            margins: export_margins,
-        });
+        if let Some(output) = export_output {
+            parsed.export_pdf = Some(ExportPdfArgs {
+                input,
+                output,
+                theme: export_theme,
+                dark: export_dark,
+                offline: export_offline,
+                force_light: export_force_light,
+                margins: export_margins,
+            });
+        } else {
+            parsed.export_pdf_missing_output = true;
+        }
     }
     parsed
 }
@@ -439,6 +451,8 @@ fn run_cli_export_pdf(args: &ExportPdfArgs, cfg: &config::AppConfig) -> Result<(
     if let Some(m) = args.margins {
         pdf_cfg.print.margins = m;
     }
+    // Keep headless PDF exports deterministic English regardless of user locale.
+    pdf_cfg.language = cael_core::i18n::DEFAULT_LOCALE.to_string();
     let margin_inches = pdf_cfg.print.margins.inches();
 
     let mut tab = TabState::empty(1);
@@ -467,6 +481,7 @@ fn run_cli_export_pdf(args: &ExportPdfArgs, cfg: &config::AppConfig) -> Result<(
         nav_version: 1,
         preview_epoch,
         latest_preview_seq,
+        localizer: i18n::load_builtin_localizer(cael_core::i18n::DEFAULT_LOCALE),
     }));
 
     enum PdfEvent {
@@ -809,28 +824,78 @@ fn is_droppable_image_path(path: &Path) -> bool {
 
 fn main() {
     let cli = parse_cli_args(std::env::args_os().skip(1));
+    if matches!(cli.action, Some(CliAction::Version)) {
+        println!("CaelMark {}", caelmark::updater::CURRENT_VERSION);
+        std::process::exit(0);
+    }
+
+    let config_path = config::default_config_path();
+    let mut initial_cfg = config::load_from(&config_path);
+
     if let Some(action) = cli.action {
+        let (cli_loc, _) = i18n::load_runtime_i18n(&initial_cfg.language);
         let code = match action {
+            CliAction::Help => {
+                let desc = cli_loc.t("caelmark.app.description");
+                println!(
+                    "{}",
+                    cli_loc.t_fmt(
+                        "caelmark.cli.help",
+                        &[
+                            ("app", i18n::CAELMARK_META.display_name),
+                            ("version", caelmark::updater::CURRENT_VERSION),
+                            ("description", desc),
+                            ("slug", i18n::CAELMARK_META.slug),
+                        ],
+                    )
+                );
+                0
+            }
+            CliAction::Version => 0,
             CliAction::Register => match windows_assoc::register() {
-                Ok(()) => 0,
+                Ok(()) => {
+                    println!(
+                        "{}",
+                        cli_loc.t_fmt(
+                            "caelmark.cli.registered",
+                            &[("app", i18n::CAELMARK_META.display_name)],
+                        )
+                    );
+                    0
+                }
                 Err(e) => {
-                    eprintln!("Registration failed: {e}");
+                    eprintln!(
+                        "{}",
+                        cli_loc.t_fmt("caelmark.cli.register_failed", &[("error", &e.to_string())])
+                    );
                     1
                 }
             },
             CliAction::Unregister => match windows_assoc::unregister() {
-                Ok(()) => 0,
+                Ok(()) => {
+                    println!(
+                        "{}",
+                        cli_loc.t_fmt(
+                            "caelmark.cli.unregistered",
+                            &[("app", i18n::CAELMARK_META.display_name)],
+                        )
+                    );
+                    0
+                }
                 Err(e) => {
-                    eprintln!("Unregistration failed: {e}");
+                    eprintln!(
+                        "{}",
+                        cli_loc.t_fmt(
+                            "caelmark.cli.unregister_failed",
+                            &[("error", &e.to_string())],
+                        )
+                    );
                     1
                 }
             },
         };
         std::process::exit(code);
     }
-
-    let config_path = config::default_config_path();
-    let mut initial_cfg = config::load_from(&config_path);
 
     // Configure Linux WebKit compositing env BEFORE spawning any threads or GTK/EventLoop
     // (concurrent setenv/getenv across threads is POSIX UB). Track when CaelMark set it so child
@@ -864,6 +929,11 @@ fn main() {
         };
         std::process::exit(code);
     }
+    if cli.export_pdf_missing_output {
+        let (cli_loc, _) = i18n::load_runtime_i18n(&initial_cfg.language);
+        eprintln!("{}", cli_loc.t("caelmark.cli.export_pdf_output_required"));
+        std::process::exit(1);
+    }
 
     let force_new_window = cli.new_window || cli.diff_files.is_some();
     let mut pending_startup_diff: Option<(PathBuf, PathBuf)> = None;
@@ -880,7 +950,8 @@ fn main() {
                 Some(clean_right)
             }
             _ => {
-                eprintln!("--diff requires two existing, safe local Markdown files.");
+                let (cli_loc, _) = i18n::load_runtime_i18n(&initial_cfg.language);
+                eprintln!("{}", cli_loc.t("caelmark.cli.diff_requires_two_files"));
                 std::process::exit(1);
             }
         }
@@ -1226,6 +1297,7 @@ fn main() {
 
     let preview_epoch = Arc::new(AtomicU64::new(0));
     let latest_preview_seq = Arc::new(AtomicU64::new(0));
+    let initial_localizer = i18n::load_builtin_localizer(&initial_cfg.language);
     let shared = Arc::new(RwLock::new(SharedDocState {
         config: initial_cfg,
         system_dark,
@@ -1238,6 +1310,7 @@ fn main() {
         nav_version: 1,
         preview_epoch: Arc::clone(&preview_epoch),
         latest_preview_seq: Arc::clone(&latest_preview_seq),
+        localizer: initial_localizer,
     }));
 
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
@@ -2444,10 +2517,14 @@ mod tests {
         assert!(exp.offline);
         assert_eq!(exp.theme.as_deref(), Some("nord"));
 
-        let cfg = config::AppConfig::default();
+        let cfg = config::AppConfig {
+            language: "ar".to_string(),
+            ..config::AppConfig::default()
+        };
         run_cli_export_html(&exp, &cfg).expect("headless export should succeed");
         let html = std::fs::read_to_string(&out_path).unwrap();
-        assert!(html.contains("data-theme=\"dark\""));
+        assert!(html.contains("<html lang=\"en\" data-theme=\"dark\">"));
+        assert!(!html.contains("dir=\"rtl\""));
         assert!(html.contains("data:image/png;base64,"));
         assert!(html.contains("img-src data:;"));
     }

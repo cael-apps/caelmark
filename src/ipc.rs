@@ -7,14 +7,16 @@ use crate::app_state::{
     open_path_in_background_tab, open_path_in_new_or_existing_tab, open_path_in_new_tab,
     push_tabs_and_title, read_state, reload_current_file, resolve_open_document_path,
     save_exit_state, save_scroll_for_active_tab, save_session_state, save_session_state_with,
-    show_app_dialog, show_app_notice, spawn_workspace_folder_scan, sync_window_for_active_tab,
-    validate_external_open_path, write_state, AfterDirtyPrompt, AppDialogSpec, AuditJob,
-    BackgroundWorkers, BacklinksJob, CompletionTargetsJob, DiffJob, ExportedFileKind,
-    FileHeadingsJob, HistoryStatePayload, HtmlExportJob, HtmlPasteJob, LinkPreviewPayload,
-    LoadDocOptions, PendingDialog, PendingDialogEntry, PendingExternalAction, PreviewJob,
-    PreviewWorker, SaveTabOutcome, SearchJob, SharedDocState, UserEvent, WorkspaceScanJob,
+    show_app_dialog, show_app_notice, show_toast, spawn_workspace_folder_scan,
+    sync_window_for_active_tab, validate_external_open_path, write_state, AfterDirtyPrompt,
+    AppDialogSpec, AuditJob, BackgroundWorkers, BacklinksJob, CompletionTargetsJob, DiffJob,
+    ExportedFileKind, FileHeadingsJob, HistoryStatePayload, HtmlExportJob, HtmlPasteJob,
+    LinkPreviewPayload, LoadDocOptions, PendingDialog, PendingDialogEntry, PendingExternalAction,
+    PreviewJob, PreviewWorker, SaveTabOutcome, SearchJob, SharedDocState, UserEvent,
+    WorkspaceScanJob,
 };
 use caelmark::config::{self, ViewMode};
+use caelmark::i18n;
 use caelmark::markdown::{self, RenderOptions};
 use caelmark::protocol::{self, HistoryEntry, LinkAction};
 use caelmark::single_instance;
@@ -80,17 +82,25 @@ fn present_pending_dialog(ctx: &mut IpcContext<'_>, spec: AppDialogSpec, pending
     show_app_dialog(ctx.webview, &spec);
 }
 
+fn emit_i18n_updated(webview: &wry::WebView, payload: &cael_core::i18n::I18nBootPayload) {
+    let json = template::safe_json_for_script_tag(payload);
+    let _ = webview.evaluate_script(&format!(
+        "window.__caelmarkI18nUpdated && window.__caelmarkI18nUpdated({json});"
+    ));
+}
+
 fn prompt_or_replace_active_tab(ctx: &mut IpcContext<'_>, after: AfterDirtyPrompt) {
     let dirty_info = {
         let st = read_state(ctx.shared);
         let tab = st.active_tab();
-        tab.dirty.then(|| (tab.id, tab.display_title()))
+        tab.dirty
+            .then(|| (tab.id, tab.display_title(), st.localizer.clone()))
     };
-    if let Some((tab_id, title)) = dirty_info {
+    if let Some((tab_id, title, loc)) = dirty_info {
         let id = alloc_dialog_id(ctx);
         present_pending_dialog(
             ctx,
-            AppDialogSpec::unsaved_changes(id, &title, false),
+            AppDialogSpec::unsaved_changes_i18n(&loc, id, &title, false),
             PendingDialog::UnsavedChanges { tab_id, after },
         );
     } else {
@@ -166,10 +176,11 @@ fn execute_after_dirty_prompt(ctx: &mut IpcContext<'_>, after: AfterDirtyPrompt)
                     } else {
                         title
                     };
+                    let loc = read_state(ctx.shared).localizer.clone();
                     let id = alloc_dialog_id(ctx);
                     present_pending_dialog(
                         ctx,
-                        AppDialogSpec::unsaved_changes(id, &display, true),
+                        AppDialogSpec::unsaved_changes_i18n(&loc, id, &display, true),
                         PendingDialog::UnsavedChanges {
                             tab_id,
                             after: AfterDirtyPrompt::CloseWindow {
@@ -368,10 +379,11 @@ fn dispatch_non_markdown_link(
     match action {
         LinkAction::External(url) => {
             if confirm_ext {
+                let loc = read_state(ctx.shared).localizer.clone();
                 let id = alloc_dialog_id(ctx);
                 present_pending_dialog(
                     ctx,
-                    AppDialogSpec::confirm_external_link(id, &url),
+                    AppDialogSpec::confirm_external_link_i18n(&loc, id, &url),
                     PendingDialog::ConfirmExternalLink { url },
                 );
             } else {
@@ -712,10 +724,11 @@ pub fn handle_ipc_message(msg: &str, ctx: &mut IpcContext<'_>) {
                         .map(crate::app_state::TabState::display_title)
                 };
                 if let Some(title) = dirty_title {
+                    let loc = read_state(ctx.shared).localizer.clone();
                     let dialog_id = alloc_dialog_id(ctx);
                     present_pending_dialog(
                         ctx,
-                        AppDialogSpec::unsaved_changes(dialog_id, &title, true),
+                        AppDialogSpec::unsaved_changes_i18n(&loc, dialog_id, &title, true),
                         PendingDialog::UnsavedChanges {
                             tab_id: id,
                             after: AfterDirtyPrompt::CloseTab(id),
@@ -1009,9 +1022,11 @@ pub fn handle_ipc_message(msg: &str, ctx: &mut IpcContext<'_>) {
                 return;
             };
             if b64.is_empty() || b64.len() > 21 * 1024 * 1024 {
-                let _ = ctx.webview.evaluate_script(
-                    "window.__caelmarkToast && window.__caelmarkToast(\"Image exceeds maximum paste size (15 MB).\");",
-                );
+                let msg = read_state(ctx.shared)
+                    .localizer
+                    .t("caelmark.toast.paste_too_large")
+                    .to_string();
+                show_toast(ctx.webview, &msg);
                 return;
             }
             let (tab_id, doc_version, doc_path_opt, assets_folder) = {
@@ -1755,10 +1770,11 @@ pub fn handle_ipc_message(msg: &str, ctx: &mut IpcContext<'_>) {
             };
             if let Some(p) = cur {
                 if dirty {
+                    let loc = read_state(ctx.shared).localizer.clone();
                     let id = alloc_dialog_id(ctx);
                     present_pending_dialog(
                         ctx,
-                        AppDialogSpec::confirm_discard_reload(id, &title),
+                        AppDialogSpec::confirm_discard_reload_i18n(&loc, id, &title),
                         PendingDialog::ConfirmDiscardReload { tab_id, path: p },
                     );
                     return;
@@ -1939,8 +1955,150 @@ pub fn handle_ipc_message(msg: &str, ctx: &mut IpcContext<'_>) {
         "open_themes_folder" => {
             themes::invalidate_themes_cache();
             let dir = themes::user_themes_dir();
-            let _ = std::fs::create_dir_all(&dir);
-            let _ = windows_assoc::open_folder(&dir);
+            let open_res = util::ensure_safe_dir(&dir)
+                .and_then(|()| windows_assoc::open_folder(&dir).map_err(|e| e.to_string()));
+            if let Err(err) = open_res {
+                let loc = read_state(ctx.shared).localizer.clone();
+                show_app_dialog(
+                    ctx.webview,
+                    &AppDialogSpec::notice_i18n(
+                        &loc,
+                        "warning",
+                        loc.t("common.dialog.notice_title"),
+                        err,
+                        None,
+                    ),
+                );
+            }
+        }
+        "set_language" => {
+            if let Some(raw_lang) = val.get("language").and_then(|v| v.as_str()) {
+                let next_lang = cael_core::i18n::sanitize_config_language(raw_lang);
+                let persist_lang = next_lang.clone();
+                config::schedule_update_at(ctx.config_path, move |cfg| {
+                    cfg.language = persist_lang;
+                });
+                let (new_localizer, i18n_payload) = i18n::load_runtime_i18n(&next_lang);
+                let lang_label = i18n_payload
+                    .available_locales
+                    .iter()
+                    .find(|s| s.code == i18n_payload.active_locale)
+                    .map(|s| s.native_name.clone())
+                    .unwrap_or_else(|| i18n_payload.active_locale.clone());
+                {
+                    let mut st = write_state(ctx.shared);
+                    st.config.language = next_lang;
+                    st.localizer = new_localizer.clone();
+                }
+                emit_i18n_updated(ctx.webview, &i18n_payload);
+                show_toast(
+                    ctx.webview,
+                    &new_localizer.t_fmt(
+                        "common.prefs.language.changed",
+                        &[("language", lang_label.as_str())],
+                    ),
+                );
+            }
+        }
+        "reload_locales" => {
+            let cfg_lang = read_state(ctx.shared).config.language.clone();
+            let (new_localizer, i18n_payload) = i18n::load_runtime_i18n(&cfg_lang);
+            write_state(ctx.shared).localizer = new_localizer.clone();
+            emit_i18n_updated(ctx.webview, &i18n_payload);
+            show_toast(
+                ctx.webview,
+                new_localizer.t("common.prefs.language.reloaded"),
+            );
+        }
+        "open_locales_folder" => {
+            let dir = i18n::CAELMARK_META.locales_dir();
+            let open_res = util::ensure_safe_dir(&dir)
+                .and_then(|()| windows_assoc::open_folder(&dir).map_err(|e| e.to_string()));
+            if let Err(err) = open_res {
+                let loc = read_state(ctx.shared).localizer.clone();
+                show_app_dialog(
+                    ctx.webview,
+                    &AppDialogSpec::notice_i18n(
+                        &loc,
+                        "warning",
+                        loc.t("common.dialog.notice_title"),
+                        err,
+                        None,
+                    ),
+                );
+            }
+        }
+        "export_locale_template" => {
+            let mode = val
+                .get("mode")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            let (cfg_lang, loc) = {
+                let st = read_state(ctx.shared);
+                (st.config.language.clone(), st.localizer.clone())
+            };
+            match i18n::build_export_locale_json(mode, &cfg_lang) {
+                Ok((default_name, json)) => {
+                    let title_key = if mode == "english" {
+                        "common.prefs.language.export_template"
+                    } else {
+                        "common.prefs.language.export_current"
+                    };
+                    let dir = i18n::CAELMARK_META.locales_dir();
+                    let mut dialog = rfd::FileDialog::new()
+                        .set_title(loc.t(title_key))
+                        .add_filter("JSON", &["json"])
+                        .set_file_name(&default_name);
+                    if util::ensure_safe_dir(&dir).is_ok() {
+                        dialog = dialog.set_directory(&dir);
+                    }
+                    if let Some(target) = dialog.save_file() {
+                        match cael_core::i18n::write_exported_locale_atomic(&target, &json) {
+                            Ok(()) => {
+                                let saved_name = target
+                                    .file_name()
+                                    .map(|n| {
+                                        cael_core::i18n::strip_unsafe_bidi_controls(
+                                            &n.to_string_lossy(),
+                                        )
+                                    })
+                                    .unwrap_or_else(|| {
+                                        cael_core::i18n::strip_unsafe_bidi_controls(&default_name)
+                                    });
+                                show_toast(
+                                    ctx.webview,
+                                    &format!("{}: {saved_name}", loc.t("common.dialog.save")),
+                                );
+                            }
+                            Err(err) => {
+                                show_app_dialog(
+                                    ctx.webview,
+                                    &AppDialogSpec::notice_i18n(
+                                        &loc,
+                                        "warning",
+                                        loc.t("common.dialog.notice_title"),
+                                        err.to_string(),
+                                        None,
+                                    ),
+                                );
+                            }
+                        }
+                    }
+                }
+                Err(err) => {
+                    show_app_dialog(
+                        ctx.webview,
+                        &AppDialogSpec::notice_i18n(
+                            &loc,
+                            "warning",
+                            loc.t("common.dialog.notice_title"),
+                            err,
+                            None,
+                        ),
+                    );
+                }
+            }
         }
         "check_updates" => {
             ctx.bg_workers.submit_update_check();
@@ -1963,10 +2121,11 @@ pub fn handle_ipc_message(msg: &str, ctx: &mut IpcContext<'_>) {
                     if safe_scheme && !util::contains_bidi_control(trimmed) {
                         let confirm_ext = read_state(ctx.shared).config.confirm_external_links;
                         if confirm_ext {
+                            let loc = read_state(ctx.shared).localizer.clone();
                             let id = alloc_dialog_id(ctx);
                             present_pending_dialog(
                                 ctx,
-                                AppDialogSpec::confirm_external_link(id, trimmed),
+                                AppDialogSpec::confirm_external_link_i18n(&loc, id, trimmed),
                                 PendingDialog::ConfirmExternalLink {
                                     url: trimmed.to_string(),
                                 },
