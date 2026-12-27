@@ -64,7 +64,7 @@ pub fn handle_mdapp_request(
     if path == "/doc" || path == "/" {
         let available_themes = themes::list_themes();
         let is_pdf_export = query_param(req.uri().query(), "export_pdf").as_deref() == Some("1");
-        let (localizer, i18n_payload) = if is_pdf_export {
+        let (cfg_language, localizer, i18n_payload) = if is_pdf_export {
             // Keep `--export-pdf` deterministic English without reading user drop-in catalogs.
             let empty = std::collections::BTreeMap::new();
             let loc = caelmark::i18n::load_builtin_localizer(cael_core::i18n::DEFAULT_LOCALE);
@@ -78,16 +78,23 @@ pub fn handle_mdapp_request(
                 &empty,
                 Vec::new(),
             );
-            (loc, payload)
+            (None, loc, payload)
         } else {
             let cfg_language = read_state(state).config.language.clone();
             // Load runtime i18n (including drop-in catalogs) strictly on HTML page renders
             // and outside the SharedDocState lock so disk I/O never blocks concurrent readers.
-            caelmark::i18n::load_runtime_i18n(&cfg_language)
+            let (loc, payload) = caelmark::i18n::load_runtime_i18n(&cfg_language);
+            (Some(cfg_language), loc, payload)
         };
         let page = {
-            let mut st = crate::app_state::write_state(state);
-            st.localizer = localizer.clone();
+            if let Some(ref loaded_lang) = cfg_language {
+                let mut st = crate::app_state::write_state(state);
+                // Guard against stale in-flight renders overwriting a concurrent `set_language`.
+                if st.config.language == *loaded_lang {
+                    st.localizer = localizer.clone();
+                }
+            }
+            let st = read_state(state);
             let tab = st.active_tab();
             let tabs = st.tab_summaries();
             match (&tab.rendered, tab.current_file.is_some() || tab.is_untitled) {
@@ -455,5 +462,36 @@ mod tests {
             etag
         ));
         assert!(!if_none_match_matches("\"other\", \"third\"", etag));
+    }
+
+    #[test]
+    fn test_pdf_export_request_does_not_downgrade_shared_localizer() {
+        let cfg = caelmark::config::AppConfig {
+            language: "ar".to_string(),
+            ..caelmark::config::AppConfig::default()
+        };
+        let shared = Arc::new(RwLock::new(SharedDocState {
+            config: cfg,
+            system_dark: false,
+            is_associated: false,
+            tabs: vec![crate::app_state::TabState::empty(1)],
+            active_tab_id: 1,
+            next_tab_id: 2,
+            next_untitled_num: 1,
+            doc_version: 1,
+            nav_version: 1,
+            preview_epoch: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            latest_preview_seq: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            localizer: caelmark::i18n::load_builtin_localizer("ar"),
+        }));
+        let req = Request::builder()
+            .uri("http://mdapp.localhost/doc?export_pdf=1")
+            .body(Vec::new())
+            .unwrap();
+        let resp = handle_mdapp_request(&shared, &req);
+        assert_eq!(resp.status(), StatusCode::OK);
+        let html = std::str::from_utf8(resp.body()).unwrap();
+        assert!(html.contains("lang=\"en-US\" dir=\"ltr\""));
+        assert_eq!(read_state(&shared).localizer.active_locale(), "ar");
     }
 }

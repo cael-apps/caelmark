@@ -2047,7 +2047,9 @@ pub fn handle_ipc_message(msg: &str, ctx: &mut IpcContext<'_>) {
                     };
                     let dir = i18n::CAELMARK_META.locales_dir();
                     let mut dialog = rfd::FileDialog::new()
-                        .set_title(loc.t(title_key))
+                        .set_title(cael_core::i18n::strip_unsafe_bidi_controls(
+                            loc.t(title_key),
+                        ))
                         .add_filter("JSON", &["json"])
                         .set_file_name(&default_name);
                     if util::ensure_safe_dir(&dir).is_ok() {
@@ -2068,7 +2070,7 @@ pub fn handle_ipc_message(msg: &str, ctx: &mut IpcContext<'_>) {
                                     });
                                 show_toast(
                                     ctx.webview,
-                                    &format!("{}: {saved_name}", loc.t("common.dialog.save")),
+                                    &format!("{}: {saved_name}", loc.t("caelmark.status.saved")),
                                 );
                             }
                             Err(err) => {

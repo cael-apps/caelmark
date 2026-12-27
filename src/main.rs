@@ -121,11 +121,11 @@ where
         }
         if s == "-h" || s == "--help" {
             parsed.action = Some(CliAction::Help);
-            continue;
+            return parsed;
         }
         if s == "-V" || s == "--version" {
             parsed.action = Some(CliAction::Version);
-            continue;
+            return parsed;
         }
         if s == "--register" {
             parsed.action = Some(CliAction::Register);
@@ -2569,5 +2569,20 @@ mod tests {
         assert!(validate_pdf_output_path(Path::new(r"\\server\share\out.pdf")).is_err());
         assert!(validate_pdf_output_path(Path::new("out.exe")).is_err());
         assert!(validate_pdf_output_path(Path::new("out.txt")).is_err());
+    }
+
+    #[test]
+    fn test_cli_help_and_version_short_circuit_later_actions() {
+        let p_help = parse_cli_args(os(&["--help", "--register"]));
+        assert_eq!(p_help.action, Some(CliAction::Help));
+
+        let p_help_short = parse_cli_args(os(&["-h", "--unregister"]));
+        assert_eq!(p_help_short.action, Some(CliAction::Help));
+
+        let p_ver = parse_cli_args(os(&["--version", "--unregister"]));
+        assert_eq!(p_ver.action, Some(CliAction::Version));
+
+        let p_ver_short = parse_cli_args(os(&["-V", "--register"]));
+        assert_eq!(p_ver_short.action, Some(CliAction::Version));
     }
 }

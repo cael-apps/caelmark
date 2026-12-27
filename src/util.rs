@@ -462,7 +462,7 @@ pub fn ensure_safe_dir_with_base(base: Option<&Path>, dir: &Path) -> Result<(), 
     let raw = dir.to_string_lossy();
     if cael_core::util::is_unc_or_device_path_str(&raw)
         || cael_core::util::has_ntfs_ads_colon(dir)
-        || symlink_targets_unc(dir)
+        || cael_core::util::symlink_targets_unc(dir)
     {
         return Err("Invalid directory path".to_string());
     }
@@ -480,7 +480,7 @@ pub fn ensure_safe_dir_with_base(base: Option<&Path>, dir: &Path) -> Result<(), 
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             std::fs::create_dir_all(dir).map_err(|err| err.to_string())?;
-            if symlink_targets_unc(dir) {
+            if cael_core::util::symlink_targets_unc(dir) {
                 return Err("Invalid directory path".to_string());
             }
             if let Some(b) = base {

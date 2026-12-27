@@ -36,10 +36,15 @@ fn load_dropins() -> (
 
 pub fn load_builtin_localizer(code: &str) -> Localizer {
     let clean = sanitize_config_language(code);
+    let system_locale = if clean == "system" {
+        detect_system_locale()
+    } else {
+        DEFAULT_LOCALE.to_string()
+    };
     let empty = BTreeMap::new();
     let (localizer, _warnings) = build_localizer(
         &clean,
-        DEFAULT_LOCALE,
+        &system_locale,
         BUILTIN_APP_LOCALES,
         BUILTIN_COMMON_LOCALES,
         &empty,
