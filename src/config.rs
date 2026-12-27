@@ -144,6 +144,7 @@ pub struct AppConfig {
     pub color_theme: String,
     pub language: String,
     pub zoom_percent: u32,
+    pub ui_font: String,
     pub body_font: String,
     pub code_font: String,
     pub base_font_size: u32,
@@ -199,8 +200,9 @@ impl Default for AppConfig {
             color_theme: "default".to_string(),
             language: "system".to_string(),
             zoom_percent: 100,
-            body_font: "System UI".to_string(),
-            code_font: "Cascadia Mono".to_string(),
+            ui_font: cael_core::fonts::FONT_VALUE_DEFAULT.to_string(),
+            body_font: cael_core::fonts::FONT_VALUE_DEFAULT.to_string(),
+            code_font: cael_core::fonts::FONT_VALUE_DEFAULT.to_string(),
             base_font_size: 16,
             toc_font_size: 13,
             reading_width: ReadingWidth::Standard,
@@ -248,6 +250,28 @@ impl Default for AppConfig {
     }
 }
 
+/// Sanitizes CaelMark's content/reading font preference while migrating legacy presets
+/// (`"System UI"` → `"system"`, `"Serif"` → `"serif"`, `"Monospace"` → `"monospace"`).
+pub fn sanitize_content_font_pref(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case(cael_core::fonts::FONT_VALUE_DEFAULT) {
+        return cael_core::fonts::FONT_VALUE_DEFAULT.to_string();
+    }
+    if trimmed.eq_ignore_ascii_case("System UI")
+        || trimmed.eq_ignore_ascii_case(cael_core::fonts::FONT_VALUE_SYSTEM)
+    {
+        return cael_core::fonts::FONT_VALUE_SYSTEM.to_string();
+    }
+    if trimmed.eq_ignore_ascii_case("serif") {
+        return "serif".to_string();
+    }
+    if trimmed.eq_ignore_ascii_case("monospace") {
+        return "monospace".to_string();
+    }
+    cael_core::fonts::sanitize_font_family(trimmed)
+        .unwrap_or_else(|| cael_core::fonts::FONT_VALUE_DEFAULT.to_string())
+}
+
 fn paths_match(a: &str, b: &str) -> bool {
     if cfg!(target_os = "windows") {
         a.eq_ignore_ascii_case(b)
@@ -262,6 +286,9 @@ impl AppConfig {
             self.color_theme = "default".to_string();
         }
         self.language = cael_core::i18n::sanitize_config_language(&self.language);
+        self.ui_font = cael_core::fonts::sanitize_font_pref(&self.ui_font);
+        self.body_font = sanitize_content_font_pref(&self.body_font);
+        self.code_font = cael_core::fonts::sanitize_font_pref(&self.code_font);
         self.zoom_percent = self.zoom_percent.clamp(50, 300);
         self.base_font_size = self.base_font_size.clamp(12, 24);
         self.toc_font_size = self.toc_font_size.clamp(10, 20);
@@ -415,15 +442,14 @@ impl AppConfig {
         if let Some(v) = obj.get("zoom_percent").and_then(|v| v.as_u64()) {
             self.zoom_percent = v.min(u32::MAX as u64) as u32;
         }
+        if let Some(v) = obj.get("ui_font").and_then(|v| v.as_str()) {
+            self.ui_font = cael_core::fonts::sanitize_font_pref(v);
+        }
         if let Some(v) = obj.get("body_font").and_then(|v| v.as_str()) {
-            if !v.trim().is_empty() {
-                self.body_font = v.to_string();
-            }
+            self.body_font = sanitize_content_font_pref(v);
         }
         if let Some(v) = obj.get("code_font").and_then(|v| v.as_str()) {
-            if !v.trim().is_empty() {
-                self.code_font = v.to_string();
-            }
+            self.code_font = cael_core::fonts::sanitize_font_pref(v);
         }
         if let Some(v) = obj.get("base_font_size").and_then(|v| v.as_u64()) {
             self.base_font_size = v.min(u32::MAX as u64) as u32;
@@ -981,8 +1007,9 @@ mod tests {
         assert_eq!(cfg.theme, ThemeMode::System);
         assert_eq!(cfg.color_theme, "default");
         assert_eq!(cfg.zoom_percent, 100);
-        assert_eq!(cfg.body_font, "System UI");
-        assert_eq!(cfg.code_font, "Cascadia Mono");
+        assert_eq!(cfg.ui_font, "default");
+        assert_eq!(cfg.body_font, "default");
+        assert_eq!(cfg.code_font, "default");
         assert_eq!(cfg.base_font_size, 16);
         assert_eq!(cfg.toc_font_size, 13);
         assert_eq!(cfg.reading_width, ReadingWidth::Standard);
@@ -1503,5 +1530,42 @@ mod tests {
         cfg.language = "ar".to_string();
         cfg.clamp();
         assert_eq!(cfg.language, "ar");
+    }
+
+    #[test]
+    fn test_font_prefs_default_migration_and_sanitization() {
+        let mut cfg = AppConfig::default();
+        assert_eq!(cfg.ui_font, "default");
+        assert_eq!(cfg.body_font, "default");
+        assert_eq!(cfg.code_font, "default");
+
+        cfg.body_font = "System UI".to_string();
+        cfg.clamp();
+        assert_eq!(cfg.body_font, "system");
+
+        cfg.body_font = "Serif".to_string();
+        cfg.clamp();
+        assert_eq!(cfg.body_font, "serif");
+
+        cfg.body_font = "Monospace".to_string();
+        cfg.clamp();
+        assert_eq!(cfg.body_font, "monospace");
+
+        cfg.ui_font = "Bad; background:url(x)".to_string();
+        cfg.body_font = "Evil<script>".to_string();
+        cfg.code_font = "Roboto\u{202E}Mono".to_string();
+        cfg.clamp();
+        assert_eq!(cfg.ui_font, "default");
+        assert_eq!(cfg.body_font, "default");
+        assert_eq!(cfg.code_font, "RobotoMono");
+
+        cfg.apply_json_patch(&serde_json::json!({
+            "ui_font": "system",
+            "body_font": "Georgia",
+            "code_font": "Bad\"quote"
+        }));
+        assert_eq!(cfg.ui_font, "system");
+        assert_eq!(cfg.body_font, "Georgia");
+        assert_eq!(cfg.code_font, "default");
     }
 }

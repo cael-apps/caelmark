@@ -2,10 +2,12 @@
 
 CaelMark embeds the following offline frontend libraries inside the release binary and builds on open-source Rust crates.
 
-## Embedded Offline Assets (`assets/vendor/`)
+## Embedded Offline Assets (`assets/vendor/` & `cael-kit`)
 
 | Project | Version | License | Source |
 | --- | --- | --- | --- |
+| **Atkinson Hyperlegible Next** (variable `.woff2`, weights `200 800`, via `cael-ui`) | `7925f50f` | SIL OFL 1.1 (`cael-kit`: `crates/cael-ui/assets/fonts/OFL.txt`, https://openfontlicense.org/) | https://github.com/googlefonts/atkinson-hyperlegible-next |
+| **Atkinson Hyperlegible Mono** (variable `.woff2`, weights `200 800`, via `cael-ui`) | `154d5036` | SIL OFL 1.1 (`cael-kit`: `crates/cael-ui/assets/fonts/OFL.txt`, https://openfontlicense.org/) | https://github.com/googlefonts/atkinson-hyperlegible-next-mono |
 | **KaTeX** (CSS, JS, WOFF2 fonts) | `0.19.1` | MIT License | https://github.com/KaTeX/KaTeX |
 | **Mermaid** | `11.17.2` | MIT License | https://github.com/mermaid-js/mermaid |
 

@@ -1,7 +1,9 @@
 :root {
   --toolbar-height: 36px;
-  --body-font: "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
-  --code-font: "Cascadia Mono", "Consolas", "Courier New", monospace;
+  --ui-font: "Atkinson Hyperlegible Next", "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --body-font: "Atkinson Hyperlegible Next", "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --content-font: var(--body-font);
+  --code-font: "Atkinson Hyperlegible Mono", "Cascadia Mono", "Consolas", "Courier New", monospace;
   --base-font-size: 16px;
   --toc-font-size: 13px;
   --sidebar-width: 250px;
@@ -107,7 +109,7 @@ body {
   height: 100%;
   background: var(--bg);
   color: var(--text);
-  font-family: var(--body-font);
+  font-family: var(--ui-font);
   overflow: clip;
 }
 
@@ -628,6 +630,7 @@ ul.toc-list {
 #doc-wrapper {
   max-width: var(--reading-width);
   margin: 0 auto;
+  font-family: var(--content-font, var(--body-font));
   font-size: var(--base-font-size);
   zoom: var(--zoom-scale);
 }
@@ -676,6 +679,7 @@ ul.toc-list {
 
 /* Markdown Body Typography */
 .markdown-body {
+  font-family: var(--content-font, var(--body-font));
   line-height: 1.65;
   word-wrap: break-word;
   overflow-wrap: break-word;
@@ -925,7 +929,7 @@ ul.toc-list {
   border-radius: 4px;
   background: var(--bg);
   color: var(--text-muted);
-  font-family: var(--body-font);
+  font-family: var(--ui-font);
   font-size: 11px;
   cursor: pointer;
   opacity: 0;
@@ -974,7 +978,7 @@ ul.toc-list {
   border-radius: 4px;
   background: var(--bg);
   color: var(--text-muted);
-  font-family: var(--body-font);
+  font-family: var(--ui-font);
   font-size: 11px;
   cursor: pointer;
 }

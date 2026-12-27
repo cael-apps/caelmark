@@ -1952,6 +1952,7 @@ pub struct SharedDocState {
     /// Monotonic counter incremented on every `set_language` and `reload_locales` commit so
     /// in-flight HTML renders can detect stale loads (including `A -> B -> A` transitions).
     pub i18n_generation: u64,
+    pub user_fonts: Arc<cael_core::fonts::UserFontStore>,
 }
 
 impl SharedDocState {
@@ -3927,6 +3928,7 @@ mod tests {
             latest_preview_seq: Arc::new(AtomicU64::new(0)),
             localizer: i18n::load_builtin_localizer("en-US"),
             i18n_generation: 0,
+            user_fonts: Arc::new(cael_core::fonts::UserFontStore::new()),
         };
 
         let t2 = st.add_empty_tab();
@@ -3959,6 +3961,7 @@ mod tests {
             latest_preview_seq: Arc::new(AtomicU64::new(0)),
             localizer: i18n::load_builtin_localizer("en-US"),
             i18n_generation: 0,
+            user_fonts: Arc::new(cael_core::fonts::UserFontStore::new()),
         };
 
         assert!(!st.reorder_tab(1, 1));
@@ -3984,6 +3987,7 @@ mod tests {
             latest_preview_seq: Arc::new(AtomicU64::new(0)),
             localizer: i18n::load_builtin_localizer("en-US"),
             i18n_generation: 0,
+            user_fonts: Arc::new(cael_core::fonts::UserFontStore::new()),
         };
 
         let id = st.add_untitled_tab();
@@ -4053,6 +4057,7 @@ mod tests {
             latest_preview_seq: Arc::new(AtomicU64::new(0)),
             localizer: i18n::load_builtin_localizer("en-US"),
             i18n_generation: 0,
+            user_fonts: Arc::new(cael_core::fonts::UserFontStore::new()),
         };
 
         let initial_bytes = b"# Hello\r\n";
@@ -4163,6 +4168,7 @@ mod tests {
             latest_preview_seq: Arc::new(AtomicU64::new(0)),
             localizer: i18n::load_builtin_localizer("en-US"),
             i18n_generation: 0,
+            user_fonts: Arc::new(cael_core::fonts::UserFontStore::new()),
         };
         let id = st.add_untitled_tab();
         assert!(st.apply_tab_draft(id, "# Edited while saving").unwrap());
@@ -4202,6 +4208,7 @@ mod tests {
             latest_preview_seq: Arc::new(AtomicU64::new(0)),
             localizer: i18n::load_builtin_localizer("en-US"),
             i18n_generation: 0,
+            user_fonts: Arc::new(cael_core::fonts::UserFontStore::new()),
         };
         let id = st.add_untitled_tab();
         assert!(st.set_tab_dirty_flag(id, true));
@@ -4239,6 +4246,7 @@ mod tests {
             latest_preview_seq: Arc::new(AtomicU64::new(0)),
             localizer: i18n::load_builtin_localizer("en-US"),
             i18n_generation: 0,
+            user_fonts: Arc::new(cael_core::fonts::UserFontStore::new()),
         };
         let loaded = LoadedFile {
             text: "\u{FEFF}# Double BOM".to_string(),
@@ -4288,6 +4296,7 @@ mod tests {
             latest_preview_seq: Arc::new(AtomicU64::new(0)),
             localizer: i18n::load_builtin_localizer("en-US"),
             i18n_generation: 0,
+            user_fonts: Arc::new(cael_core::fonts::UserFontStore::new()),
         }));
 
         assert!(hydrate_active_tab_if_needed(&shared));
@@ -4437,6 +4446,7 @@ mod tests {
             latest_preview_seq: Arc::new(AtomicU64::new(0)),
             localizer: i18n::load_builtin_localizer("en-US"),
             i18n_generation: 0,
+            user_fonts: Arc::new(cael_core::fonts::UserFontStore::new()),
         }));
         assert_eq!(history_step_needs_dirty_confirm(&shared, true), Some(true));
         assert_eq!(history_step_needs_dirty_confirm(&shared, false), None);
@@ -4498,6 +4508,7 @@ mod tests {
             latest_preview_seq: Arc::new(AtomicU64::new(0)),
             localizer: i18n::load_builtin_localizer("en-US"),
             i18n_generation: 0,
+            user_fonts: Arc::new(cael_core::fonts::UserFontStore::new()),
         };
 
         // Off: nothing evicted.
@@ -4559,6 +4570,7 @@ mod tests {
             latest_preview_seq: Arc::new(AtomicU64::new(0)),
             localizer: i18n::load_builtin_localizer("en-US"),
             i18n_generation: 0,
+            user_fonts: Arc::new(cael_core::fonts::UserFontStore::new()),
         };
         let initial = LoadedFile {
             text: "# Initial".to_string(),

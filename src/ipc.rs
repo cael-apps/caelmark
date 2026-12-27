@@ -2400,6 +2400,37 @@ pub fn handle_ipc_message(msg: &str, ctx: &mut IpcContext<'_>) {
         "list_fonts" => {
             ctx.bg_workers.submit_list_fonts();
         }
+        "reload_fonts" => {
+            let store = Arc::clone(&read_state(ctx.shared).user_fonts);
+            let payload = store.reload(
+                &i18n::CAELMARK_META.fonts_dir(),
+                &cael_core::app_meta::AppMeta::shared_fonts_dir(),
+            );
+            let json = template::safe_json_for_script_tag(&payload);
+            let _ = ctx.webview.evaluate_script(&format!(
+                "window.__caelmarkUserFonts && window.__caelmarkUserFonts({json});"
+            ));
+            let loc = read_state(ctx.shared).localizer.clone();
+            show_toast(ctx.webview, loc.t("common.prefs.font.reloaded"));
+        }
+        "open_fonts_folder" => {
+            let dir = i18n::CAELMARK_META.fonts_dir();
+            let open_res = cael_core::util::ensure_safe_dir(&dir)
+                .and_then(|()| windows_assoc::open_folder(&dir).map_err(|e| e.to_string()));
+            if let Err(err) = open_res {
+                let loc = read_state(ctx.shared).localizer.clone();
+                show_app_dialog(
+                    ctx.webview,
+                    &AppDialogSpec::notice_i18n(
+                        &loc,
+                        "warning",
+                        loc.t("common.dialog.notice_title"),
+                        err,
+                        None,
+                    ),
+                );
+            }
+        }
         "list_completion_targets" => {
             let job_opt = {
                 let st = read_state(ctx.shared);

@@ -120,6 +120,7 @@ fn render_page_with_state(
                 themes: available_themes,
                 localizer,
                 i18n: i18n_payload,
+                user_fonts: &st.user_fonts.snapshot(),
             })
         }
         _ => template::render_empty_state_page(&EmptyPageContext {
@@ -130,6 +131,7 @@ fn render_page_with_state(
             themes: available_themes,
             localizer,
             i18n: i18n_payload,
+            user_fonts: &st.user_fonts.snapshot(),
         }),
     }
 }
@@ -215,6 +217,30 @@ pub fn handle_mdapp_request(
             None,
             true,
             true,
+        );
+    }
+
+    if let Some(id) = path.strip_prefix(cael_core::fonts::USER_FONT_ROUTE_PREFIX) {
+        if cael_core::fonts::is_valid_user_font_id(id) {
+            let store = Arc::clone(&read_state(state).user_fonts);
+            if let Some((bytes, mime)) = store.get_asset(id) {
+                return build_http_response(
+                    StatusCode::OK,
+                    mime,
+                    Cow::Owned(bytes.to_vec()),
+                    None,
+                    true,
+                    false,
+                );
+            }
+        }
+        return build_http_response(
+            StatusCode::NOT_FOUND,
+            "text/plain; charset=utf-8",
+            Cow::Borrowed(b"Not Found"),
+            None,
+            true,
+            false,
         );
     }
 
@@ -518,6 +544,7 @@ mod tests {
             latest_preview_seq: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             localizer: caelmark::i18n::load_builtin_localizer("ar"),
             i18n_generation: 0,
+            user_fonts: Arc::new(cael_core::fonts::UserFontStore::new()),
         }));
         let req = Request::builder()
             .uri("http://mdapp.localhost/doc?export_pdf=1")
@@ -549,6 +576,7 @@ mod tests {
             latest_preview_seq: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             localizer: caelmark::i18n::load_builtin_localizer("ar"),
             i18n_generation: 2,
+            user_fonts: Arc::new(cael_core::fonts::UserFontStore::new()),
         };
         let empty = std::collections::BTreeMap::new();
         let stale_loc = caelmark::i18n::load_builtin_localizer("en-US");
@@ -595,5 +623,95 @@ mod tests {
         assert_eq!(st.localizer.active_locale(), "uk");
         assert_eq!(render_loc2.active_locale(), "uk");
         assert_eq!(render_payload2.active_locale, "uk");
+    }
+
+    #[test]
+    fn test_mdapp_serves_bundled_and_opaque_user_fonts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let shared_dir = tmp.path().join("Cael").join("fonts");
+        let app_dir = tmp.path().join("Cael").join("CaelMark").join("fonts");
+        std::fs::create_dir_all(&shared_dir).unwrap();
+        std::fs::create_dir_all(&app_dir).unwrap();
+        let mut fake = vec![0u8; 64];
+        fake[0..4].copy_from_slice(b"wOF2");
+        std::fs::write(app_dir.join("MyFace-Regular.woff2"), &fake).unwrap();
+
+        let store = Arc::new(cael_core::fonts::UserFontStore::new());
+        let payload = store.reload(&app_dir, &shared_dir);
+        let id = payload.faces[0].id.clone();
+
+        let shared = Arc::new(RwLock::new(SharedDocState {
+            config: caelmark::config::AppConfig::default(),
+            system_dark: false,
+            is_associated: false,
+            tabs: vec![crate::app_state::TabState::empty(1)],
+            active_tab_id: 1,
+            next_tab_id: 2,
+            next_untitled_num: 1,
+            doc_version: 1,
+            nav_version: 1,
+            preview_epoch: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            latest_preview_seq: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            localizer: caelmark::i18n::load_builtin_localizer("en-US"),
+            i18n_generation: 0,
+            user_fonts: Arc::clone(&store),
+        }));
+
+        let bundled_req = Request::builder()
+            .uri("http://mdapp.localhost/cael/fonts/AtkinsonHyperlegibleNext-Variable.woff2")
+            .body(Vec::new())
+            .unwrap();
+        let bundled_resp = handle_mdapp_request(&shared, &bundled_req);
+        assert_eq!(bundled_resp.status(), StatusCode::OK);
+        assert_eq!(
+            bundled_resp.headers().get("Content-Type").unwrap(),
+            "font/woff2"
+        );
+        assert_eq!(
+            bundled_resp
+                .headers()
+                .get("X-Content-Type-Options")
+                .unwrap(),
+            "nosniff"
+        );
+
+        let user_req = Request::builder()
+            .uri(format!("http://mdapp.localhost/cael/user-fonts/{id}"))
+            .body(Vec::new())
+            .unwrap();
+        let user_resp = handle_mdapp_request(&shared, &user_req);
+        assert_eq!(user_resp.status(), StatusCode::OK);
+        assert_eq!(
+            user_resp.headers().get("Content-Type").unwrap(),
+            "font/woff2"
+        );
+        assert_eq!(
+            user_resp.headers().get("Cache-Control").unwrap(),
+            "no-store"
+        );
+        assert_eq!(
+            user_resp.headers().get("X-Content-Type-Options").unwrap(),
+            "nosniff"
+        );
+        assert_eq!(user_resp.body().as_ref(), fake.as_slice());
+
+        // Reload invalidates old generation ID; traversal/invalid IDs return 404.
+        let _ = store.reload(&app_dir, &shared_dir);
+        for bad in [
+            format!("/cael/user-fonts/{id}"),
+            "/cael/user-fonts/../secret".to_string(),
+            "/cael/user-fonts/UF-1-0".to_string(),
+        ] {
+            let req = Request::builder()
+                .uri(format!("http://mdapp.localhost{bad}"))
+                .body(Vec::new())
+                .unwrap();
+            let resp = handle_mdapp_request(&shared, &req);
+            assert_eq!(
+                resp.status(),
+                StatusCode::NOT_FOUND,
+                "expected 404 for {bad}"
+            );
+        }
     }
 }

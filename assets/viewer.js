@@ -209,6 +209,146 @@
   let activeModalEl = null;
   let activeModalKeyHandler = null;
   let cachedFonts = null;
+  let cachedUserFonts =
+    state.user_fonts && typeof state.user_fonts === "object"
+      ? state.user_fonts
+      : { generation: 0, families: [], faces: [], warnings: [] };
+  const loadedUserFontFaces = [];
+  const USER_FONT_ID_RE = /^[a-z0-9-]+$/;
+  const FONT_WEIGHT_RE = /^[0-9]{3}(?: [0-9]{3})?$/;
+  const FORBIDDEN_FONT_CHARS_RE = /[;{}\\"'<>`]/;
+  const BIDI_CONTROL_FONT_RE = /[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/g;
+
+  function stripFontControlChars(str) {
+    let out = "";
+    for (let i = 0; i < str.length; i += 1) {
+      const code = str.charCodeAt(i);
+      if (code >= 0x20 && code !== 0x7f) out += str[i];
+    }
+    return out;
+  }
+
+  function sanitizeFontFamily(raw) {
+    if (typeof raw !== "string") return null;
+    const cleaned = stripFontControlChars(
+      raw.replace(BIDI_CONTROL_FONT_RE, "").replace(/\s+/g, " "),
+    ).trim();
+    if (!cleaned || Array.from(cleaned).length > 100) return null;
+    if (FORBIDDEN_FONT_CHARS_RE.test(cleaned)) return null;
+    if (cleaned.includes("/*") || cleaned.includes("*/")) return null;
+    return cleaned;
+  }
+
+  function resolveFontStack(value, kind) {
+    const raw = typeof value === "string" ? value.trim() : "";
+    const lower = raw.toLowerCase();
+    if (!raw || lower === "default") return null;
+    if (lower === "system" || (kind === "content" && lower === "system ui")) {
+      return kind === "mono"
+        ? '"Cascadia Mono", "Consolas", "Courier New", monospace'
+        : '"Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif';
+    }
+    if (kind === "content" && lower === "serif") {
+      return '"Georgia", "Cambria", "Times New Roman", serif';
+    }
+    if (kind === "content" && lower === "monospace") {
+      return '"Cascadia Mono", "Consolas", "Courier New", monospace';
+    }
+    const clean = sanitizeFontFamily(raw);
+    if (!clean) return null;
+    const fallback =
+      kind === "mono"
+        ? '"Cascadia Mono", "Consolas", "Courier New", monospace'
+        : '"Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif';
+    return `${JSON.stringify(clean)}, ${fallback}`;
+  }
+
+  function setOrRemoveCssVar(style, name, value) {
+    if (value) style.setProperty(name, value);
+    else style.removeProperty(name);
+  }
+
+  function syncUserFontFaces(faces) {
+    if (typeof document === "undefined" || !document.fonts || typeof FontFace !== "function") {
+      return;
+    }
+    while (loadedUserFontFaces.length > 0) {
+      const prev = loadedUserFontFaces.pop();
+      try {
+        document.fonts.delete(prev);
+      } catch (_err) {}
+    }
+    if (!Array.isArray(faces) || faces.length === 0) return;
+    faces.forEach((entry) => {
+      if (!entry || typeof entry !== "object") return;
+      const id = typeof entry.id === "string" ? entry.id : "";
+      if (!id || id.length > 64 || !USER_FONT_ID_RE.test(id)) return;
+      const family = sanitizeFontFamily(entry.family);
+      if (!family) return;
+      const fmt =
+        entry.format === "woff2"
+          ? "woff2"
+          : entry.format === "truetype" || entry.format === "ttf"
+            ? "truetype"
+            : entry.format === "opentype" || entry.format === "otf"
+              ? "opentype"
+              : null;
+      if (!fmt) return;
+      const style = entry.style === "italic" ? "italic" : "normal";
+      const weight =
+        typeof entry.weight === "string" && FONT_WEIGHT_RE.test(entry.weight.trim())
+          ? entry.weight.trim()
+          : "100 900";
+      try {
+        const ff = new FontFace(
+          JSON.stringify(family),
+          `url("/cael/user-fonts/${id}") format("${fmt}")`,
+          { weight, style, display: "swap" },
+        );
+        document.fonts.add(ff);
+        loadedUserFontFaces.push(ff);
+        if (typeof ff.load === "function") ff.load().catch(() => {});
+      } catch (_err) {}
+    });
+  }
+
+  function makeFontCollator() {
+    const locale = getActiveLocale();
+    if (typeof Intl !== "undefined" && typeof Intl.Collator === "function") {
+      try {
+        return new Intl.Collator(locale, { sensitivity: "base", numeric: true });
+      } catch (_err) {}
+    }
+    return null;
+  }
+
+  function sortedUniqueFonts(names, collator) {
+    const seen = new Set();
+    const out = [];
+    if (!Array.isArray(names)) return out;
+    names.forEach((raw) => {
+      const clean = sanitizeFontFamily(raw);
+      if (!clean) return;
+      const key = clean.toLowerCase();
+      if (seen.has(key)) return;
+      seen.add(key);
+      out.push(clean);
+    });
+    out.sort((a, b) => (collator ? collator.compare(a, b) : a.localeCompare(b)));
+    return out;
+  }
+
+  function normalizeFontPref(raw, allowContentPresets) {
+    const trimmed = typeof raw === "string" ? raw.trim() : "";
+    const lower = trimmed.toLowerCase();
+    if (!trimmed || lower === "default") return "default";
+    if (lower === "system" || (allowContentPresets && lower === "system ui")) return "system";
+    if (allowContentPresets && lower === "serif") return "serif";
+    if (allowContentPresets && lower === "monospace") return "monospace";
+    return sanitizeFontFamily(trimmed) || "default";
+  }
+
+  syncUserFontFaces(cachedUserFonts.faces);
   let findMatches = [];
   let findIndex = -1;
   let linkPreviewSeq = 0;
@@ -3504,24 +3644,6 @@
     return state.system_dark ? "dark" : "light";
   }
 
-  function bodyFontCss(name) {
-    if (!name || name === "System UI") {
-      return '"Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif';
-    }
-    if (name === "Serif") {
-      return '"Georgia", "Cambria", "Times New Roman", serif';
-    }
-    if (name === "Monospace") {
-      return '"Cascadia Mono", "Consolas", monospace';
-    }
-    return `"${name.replace(/"/g, "")}", "Segoe UI", sans-serif`;
-  }
-
-  function codeFontCss(name) {
-    const clean = (name || "Cascadia Mono").replace(/"/g, "");
-    return `"${clean}", "Consolas", "Courier New", monospace`;
-  }
-
   function readingWidthCss(w) {
     switch (w) {
       case "narrow": return "680px";
@@ -3555,8 +3677,11 @@
     html.setAttribute("data-print-cover", String(!!print.frontmatter_cover));
     html.setAttribute("data-print-page-numbers", String(!!print.page_numbers));
 
-    html.style.setProperty("--body-font", bodyFontCss(cfg.body_font));
-    html.style.setProperty("--code-font", codeFontCss(cfg.code_font));
+    setOrRemoveCssVar(html.style, "--ui-font", resolveFontStack(cfg.ui_font, "ui"));
+    const contentStack = resolveFontStack(cfg.body_font, "content");
+    setOrRemoveCssVar(html.style, "--body-font", contentStack);
+    setOrRemoveCssVar(html.style, "--content-font", contentStack);
+    setOrRemoveCssVar(html.style, "--code-font", resolveFontStack(cfg.code_font, "mono"));
     html.style.setProperty("--base-font-size", `${cfg.base_font_size || 16}px`);
     html.style.setProperty("--toc-font-size", `${cfg.toc_font_size || 13}px`);
     html.style.setProperty("--sidebar-width", `${cfg.toc_width || 250}px`);
@@ -8454,52 +8579,134 @@
         </div>` : ""}
       `;
     } else if (prefsTab === "reading") {
-      const bodyPresets = ["System UI", "Serif", "Monospace"];
-      const allFonts = cachedFonts ? cachedFonts.all : [];
-      const monoFonts = cachedFonts ? cachedFonts.monospace : [];
-      const presetsLabel = escapeHtml(tStr("caelmark.prefs.presets_group", null, "Presets"));
-      const installedFontsLabel = escapeHtml(tStr("caelmark.prefs.installed_fonts_group", null, "Installed Fonts"));
-      const monoGroupLabel = escapeHtml(tStr("caelmark.prefs.monospace_group", null, "Monospace"));
-      const allFontsLabel = escapeHtml(tStr("caelmark.prefs.all_fonts_group", null, "All Installed Fonts"));
+      const collator = makeFontCollator();
+      const customList = sortedUniqueFonts(cachedUserFonts?.families, collator);
+      const customKeys = new Set(customList.map((n) => n.toLowerCase()));
+      const allSorted = sortedUniqueFonts(cachedFonts?.all, collator).filter(
+        (n) => !customKeys.has(n.toLowerCase()),
+      );
+      const monoSorted = sortedUniqueFonts(cachedFonts?.monospace, collator).filter(
+        (n) => !customKeys.has(n.toLowerCase()),
+      );
+      const monoKeys = new Set(monoSorted.map((n) => n.toLowerCase()));
 
-      const bodyOpts = (() => {
-        const presetOpts = bodyPresets
-          .map((f) => `<option value="${escapeHtml(f)}" ${cfg.body_font === f ? "selected" : ""}>${escapeHtml(f)}</option>`)
-          .join("");
-        const sysOpts = allFonts
-          .filter((f) => !bodyPresets.includes(f))
-          .map((f) => `<option value="${escapeHtml(f)}" ${cfg.body_font === f ? "selected" : ""}>${escapeHtml(f)}</option>`)
-          .join("");
-        const customOpt =
-          !bodyPresets.includes(cfg.body_font) && !allFonts.includes(cfg.body_font)
-            ? `<option value="${escapeHtml(cfg.body_font)}" selected>${escapeHtml(cfg.body_font)}</option>`
-            : "";
-        return `<optgroup label="${presetsLabel}">${presetOpts}</optgroup>${customOpt}${sysOpts ? `<optgroup label="${installedFontsLabel}">${sysOpts}</optgroup>` : ""}`;
-      })();
+      const buildSelectOptions = (kind, rawValue) => {
+        const allowContent = kind === "content";
+        const isMono = kind === "mono";
+        const cur = normalizeFontPref(rawValue, allowContent);
+        const curLower = cur.toLowerCase();
+        const defaultLabel = isMono
+          ? tStr("common.prefs.font.default_mono", null, "Default (Atkinson Hyperlegible Mono)")
+          : tStr("common.prefs.font.default_ui", null, "Default (Atkinson Hyperlegible Next)");
+        const opts = [
+          `<option value="default" ${curLower === "default" ? "selected" : ""}>${escapeHtml(defaultLabel)}</option>`,
+          `<option value="system" ${curLower === "system" ? "selected" : ""}>${escapeHtml(tStr("common.prefs.font.system_default", null, "System Default"))}</option>`,
+        ];
+        if (allowContent) {
+          opts.push(
+            `<option value="serif" ${curLower === "serif" ? "selected" : ""}>${escapeHtml(tStr("common.prefs.font.preset_serif", null, "Serif"))}</option>`,
+            `<option value="monospace" ${curLower === "monospace" ? "selected" : ""}>${escapeHtml(tStr("common.prefs.font.preset_monospace", null, "Monospace"))}</option>`,
+          );
+        }
+        const known = new Set(["default", "system"]);
+        if (allowContent) {
+          known.add("serif");
+          known.add("monospace");
+        }
+        if (customList.length > 0) {
+          const customLabel = escapeHtml(tStr("common.prefs.font.group_custom", null, "Custom Fonts"));
+          const cOpts = customList
+            .map((f) => {
+              known.add(f.toLowerCase());
+              return `<option value="${escapeHtml(f)}" ${curLower === f.toLowerCase() ? "selected" : ""}>${escapeHtml(f)}</option>`;
+            })
+            .join("");
+          opts.push(`<optgroup label="${customLabel}">${cOpts}</optgroup>`);
+        }
+        if (!cachedFonts) {
+          opts.push(
+            `<option value="__loading__" disabled>${escapeHtml(tStr("common.prefs.font.loading", null, "Loading installed fonts…"))}</option>`,
+          );
+        } else if (isMono) {
+          if (monoSorted.length > 0) {
+            const mLabel = escapeHtml(tStr("common.prefs.font.group_monospace", null, "Monospace Fonts"));
+            const mOpts = monoSorted
+              .map((f) => {
+                known.add(f.toLowerCase());
+                return `<option value="${escapeHtml(f)}" ${curLower === f.toLowerCase() ? "selected" : ""}>${escapeHtml(f)}</option>`;
+              })
+              .join("");
+            opts.push(`<optgroup label="${mLabel}">${mOpts}</optgroup>`);
+          }
+          const others = allSorted.filter((f) => !monoKeys.has(f.toLowerCase()));
+          if (others.length > 0) {
+            const oLabel = escapeHtml(tStr("common.prefs.font.group_other_installed", null, "Other Installed Fonts"));
+            const oOpts = others
+              .map((f) => {
+                known.add(f.toLowerCase());
+                return `<option value="${escapeHtml(f)}" ${curLower === f.toLowerCase() ? "selected" : ""}>${escapeHtml(f)}</option>`;
+              })
+              .join("");
+            opts.push(`<optgroup label="${oLabel}">${oOpts}</optgroup>`);
+          }
+        } else if (allSorted.length > 0) {
+          const iLabel = escapeHtml(tStr("common.prefs.font.group_installed", null, "Installed Fonts"));
+          const iOpts = allSorted
+            .map((f) => {
+              known.add(f.toLowerCase());
+              return `<option value="${escapeHtml(f)}" ${curLower === f.toLowerCase() ? "selected" : ""}>${escapeHtml(f)}</option>`;
+            })
+            .join("");
+          opts.push(`<optgroup label="${iLabel}">${iOpts}</optgroup>`);
+        }
+        if (!known.has(curLower)) {
+          opts.push(`<option value="${escapeHtml(cur)}" selected>${escapeHtml(cur)}</option>`);
+        }
+        return opts.join("");
+      };
 
-      const codeOpts = (() => {
-        const codePresets = ["Cascadia Mono", "Consolas"];
-        const merged = Array.from(new Set([...codePresets, ...monoFonts]));
-        const monoOpts = merged
-          .map((f) => `<option value="${escapeHtml(f)}" ${cfg.code_font === f ? "selected" : ""}>${escapeHtml(f)}</option>`)
-          .join("");
-        const extraOpts = allFonts
-          .filter((f) => !merged.includes(f))
-          .map((f) => `<option value="${escapeHtml(f)}" ${cfg.code_font === f ? "selected" : ""}>${escapeHtml(f)}</option>`)
-          .join("");
-        return `<optgroup label="${monoGroupLabel}">${monoOpts}</optgroup>${extraOpts ? `<optgroup label="${allFontsLabel}">${extraOpts}</optgroup>` : ""}`;
-      })();
+      const uiOpts = buildSelectOptions("ui", cfg.ui_font);
+      const bodyOpts = buildSelectOptions("content", cfg.body_font);
+      const codeOpts = buildSelectOptions("mono", cfg.code_font);
+      const fontWarnings = Array.isArray(cachedUserFonts?.warnings) ? cachedUserFonts.warnings : [];
+      const fontWarnHtml =
+        fontWarnings.length > 0
+          ? `<div class="prefs-notice warn" id="pref-fonts-warnings" role="status"><strong>${escapeHtml(tStr("common.prefs.font.warnings_title", null, "Font warnings"))}</strong><ul>${fontWarnings
+              .filter((w) => w && typeof w === "object")
+              .map((w) => {
+                const sf =
+                  typeof w.file === "string"
+                    ? stripFontControlChars(w.file.replace(BIDI_CONTROL_FONT_RE, "")).slice(0, 128)
+                    : "";
+                const sm =
+                  typeof w.message === "string"
+                    ? stripFontControlChars(w.message.replace(BIDI_CONTROL_FONT_RE, ""))
+                    : "";
+                return `<li>${sf ? `<span class="cael-ltr-isolate">${escapeHtml(sf)}</span>: ` : ""}${escapeHtml(sm)}</li>`;
+              })
+              .join("")}</ul></div>`
+          : "";
 
       const baseFontSize = safeInt(cfg.base_font_size, 16);
       const tocFontSize = safeInt(cfg.toc_font_size, 13);
       panelHtml = `
         <div class="prefs-row">
-          <label class="prefs-row-label" for="pref-body-font"><span>${escapeHtml(tStr("caelmark.prefs.body_font", null, "Body Font"))}</span></label>
+          <label class="prefs-row-label" for="pref-ui-font"><span>${escapeHtml(tStr("common.prefs.font.ui_label", null, "UI Font"))}</span></label>
+          <select class="pop-select" id="pref-ui-font">${uiOpts}</select>
+        </div>
+        <div class="prefs-row">
+          <label class="prefs-row-label" for="pref-body-font"><span>${escapeHtml(tStr("common.prefs.font.content_label", null, "Content / Reading Font"))}</span></label>
           <select class="pop-select" id="pref-body-font">${bodyOpts}</select>
         </div>
         <div class="prefs-row">
-          <label class="prefs-row-label" for="pref-code-font"><span>${escapeHtml(tStr("caelmark.prefs.code_font", null, "Code Font"))}</span></label>
+          <label class="prefs-row-label" for="pref-code-font"><span>${escapeHtml(tStr("common.prefs.font.mono_label", null, "Monospace Font"))}</span></label>
           <select class="pop-select" id="pref-code-font">${codeOpts}</select>
+          <p class="prefs-desc">${escapeHtml(tStr("common.prefs.font.description", null, "Drop .woff2, .ttf, or .otf files into your fonts folder to use portable custom fonts."))}</p>
+          <div class="prefs-actions-row">
+            <button class="about-btn" id="btn-fonts-open-folder" type="button">${escapeHtml(tStr("common.prefs.font.open_folder", null, "Open Fonts Folder"))}</button>
+            <button class="about-btn" id="btn-fonts-reload" type="button">${escapeHtml(tStr("common.prefs.font.reload", null, "Reload Fonts"))}</button>
+          </div>
+          ${fontWarnHtml}
         </div>
         <div class="prefs-row">
           <div class="prefs-row-label" id="lbl-base-fs"><span>${escapeHtml(tStr("caelmark.prefs.base_font_size", null, "Base Font Size"))}</span><span dir="ltr">${escapeHtml(fmtNum(baseFontSize))}px</span></div>
@@ -8964,6 +9171,9 @@
     });
 
     // Reading events
+    modal.querySelector("#pref-ui-font")?.addEventListener("change", (e) => {
+      updateConfig({ ui_font: e.target.value });
+    });
     modal.querySelector("#pref-body-font")?.addEventListener("change", (e) => {
       updateConfig({ body_font: e.target.value });
     });
@@ -8973,6 +9183,12 @@
         if (rawMarkdownLoaded) renderSourceView();
         else ensureRawMarkdown(() => renderSourceView());
       }
+    });
+    modal.querySelector("#btn-fonts-open-folder")?.addEventListener("click", () => {
+      postIpc("open_fonts_folder");
+    });
+    modal.querySelector("#btn-fonts-reload")?.addEventListener("click", () => {
+      postIpc("reload_fonts");
     });
     modal.querySelector("#pref-fs-dec")?.addEventListener("click", () => {
       const next = Math.max(12, cfg.base_font_size - 1);
@@ -9383,7 +9599,11 @@
     closeContextMenu();
     hideLinkPreview();
 
-    const ver = escapeHtml(state.app_version || "0.14.0");
+    const ver = escapeHtml(state.app_version || "0.15.0");
+    const oflLinkHtml = `<a class="about-license-link" id="link-about-ofl" href="https://openfontlicense.org/">SIL OFL 1.1</a>`;
+    const fontsCreditHtml = escapeHtml(
+      tStr("common.about.fonts_credit", null, "Fonts: Atkinson Hyperlegible ({license})"),
+    ).replace("{license}", oflLinkHtml);
     modal.innerHTML = `
       <div class="about-card">
         <div class="about-header">
@@ -9401,7 +9621,7 @@
         </div>
         <div class="about-update-status hidden" id="about-update-status" role="status" aria-atomic="true"></div>
         <div class="about-credits">
-          <a class="about-license-link" id="link-about-license" href="https://opensource.org/license/mit">${escapeHtml(tStr("common.about.mit_license", null, "MIT License"))}</a>
+          <a class="about-license-link" id="link-about-license" href="https://opensource.org/license/mit">${escapeHtml(tStr("common.about.mit_license", null, "MIT License"))}</a> · ${fontsCreditHtml}
         </div>
       </div>
     `;
@@ -9417,6 +9637,10 @@
     modal.querySelector("#link-about-license")?.addEventListener("click", (e) => {
       e.preventDefault();
       postIpc("open_external", { url: "https://opensource.org/license/mit" });
+    });
+    modal.querySelector("#link-about-ofl")?.addEventListener("click", (e) => {
+      e.preventDefault();
+      postIpc("open_external", { url: "https://openfontlicense.org/" });
     });
     modal.querySelector("#btn-check-updates")?.addEventListener("click", () => {
       if (updateCheckInFlight || Date.now() < updateCooldownUntil) return;
@@ -11042,6 +11266,16 @@
 
   window.__caelmarkFonts = (fonts) => {
     cachedFonts = fonts;
+    const prefs = document.getElementById("prefs-modal");
+    if (prefs && !prefs.classList.contains("hidden") && prefsTab === "reading") {
+      renderPrefsModal();
+    }
+  };
+
+  window.__caelmarkUserFonts = (payload) => {
+    if (!payload || typeof payload !== "object") return;
+    cachedUserFonts = payload;
+    syncUserFontFaces(cachedUserFonts.faces);
     const prefs = document.getElementById("prefs-modal");
     if (prefs && !prefs.classList.contains("hidden") && prefsTab === "reading") {
       renderPrefsModal();

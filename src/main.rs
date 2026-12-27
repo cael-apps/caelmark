@@ -483,6 +483,7 @@ fn run_cli_export_pdf(args: &ExportPdfArgs, cfg: &config::AppConfig) -> Result<(
         latest_preview_seq,
         localizer: i18n::load_builtin_localizer(cael_core::i18n::DEFAULT_LOCALE),
         i18n_generation: 0,
+        user_fonts: Arc::new(cael_core::fonts::UserFontStore::new()),
     }));
 
     enum PdfEvent {
@@ -1299,6 +1300,11 @@ fn main() {
     let preview_epoch = Arc::new(AtomicU64::new(0));
     let latest_preview_seq = Arc::new(AtomicU64::new(0));
     let initial_localizer = i18n::load_builtin_localizer(&initial_cfg.language);
+    let user_fonts = Arc::new(cael_core::fonts::UserFontStore::new());
+    user_fonts.reload(
+        &i18n::CAELMARK_META.fonts_dir(),
+        &cael_core::app_meta::AppMeta::shared_fonts_dir(),
+    );
     let shared = Arc::new(RwLock::new(SharedDocState {
         config: initial_cfg,
         system_dark,
@@ -1313,6 +1319,7 @@ fn main() {
         latest_preview_seq: Arc::clone(&latest_preview_seq),
         localizer: initial_localizer,
         i18n_generation: 0,
+        user_fonts,
     }));
 
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();

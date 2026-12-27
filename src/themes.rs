@@ -1504,6 +1504,9 @@ mod tests {
         assert!(html.contains("<main id=\"doc-wrapper\">"));
         assert!(html.contains("Export Title"));
         assert!(!html.contains(crate::protocol::MDAPP_ORIGIN));
+        assert!(!html.contains("font/woff2"));
+        assert!(!html.contains("data:font/"));
+        assert!(!html.contains("/cael/fonts/"));
     }
 
     #[test]

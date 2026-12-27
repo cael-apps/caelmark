@@ -111,6 +111,7 @@ Inline math $E = mc^2$\n\n\
         themes: &[],
         localizer: &loc,
         i18n: &i18n_payload,
+        user_fonts: &cael_core::fonts::UserFontsPayload::default(),
     });
 
     assert!(page.html.contains("data-theme=\"dark\""));
@@ -238,6 +239,7 @@ fn test_arabic_page_rtl_and_standalone_export_stays_english() {
         themes: &[],
         localizer: &ar_loc,
         i18n: &ar_i18n,
+        user_fonts: &cael_core::fonts::UserFontsPayload::default(),
     });
     assert!(ar_page.html.contains("lang=\"ar\" dir=\"rtl\""));
     assert!(ar_page

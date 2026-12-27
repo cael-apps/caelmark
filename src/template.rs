@@ -6,6 +6,7 @@ use crate::storage::LineEnding;
 use crate::themes::ThemeInfo;
 use base64::engine::general_purpose::STANDARD_NO_PAD;
 use base64::Engine;
+use cael_core::fonts::UserFontsPayload;
 use cael_core::i18n::{strip_unsafe_bidi_controls, I18nBootPayload, Localizer};
 use cael_core::util::escape_html_text;
 use cael_ui::render_html_root_attrs_with_locale;
@@ -46,6 +47,7 @@ pub struct DocumentPageContext<'a> {
     pub themes: &'a [ThemeInfo],
     pub localizer: &'a Localizer,
     pub i18n: &'a I18nBootPayload,
+    pub user_fonts: &'a UserFontsPayload,
 }
 
 pub struct EmptyPageContext<'a> {
@@ -56,6 +58,7 @@ pub struct EmptyPageContext<'a> {
     pub themes: &'a [ThemeInfo],
     pub localizer: &'a Localizer,
     pub i18n: &'a I18nBootPayload,
+    pub user_fonts: &'a UserFontsPayload,
 }
 
 #[derive(Debug, Clone)]
@@ -73,6 +76,7 @@ pub struct FrontendConfig<'a> {
     pub theme: ThemeMode,
     pub color_theme: &'a str,
     pub zoom_percent: u32,
+    pub ui_font: &'a str,
     pub body_font: &'a str,
     pub code_font: &'a str,
     pub base_font_size: u32,
@@ -118,6 +122,7 @@ impl<'a> From<&'a AppConfig> for FrontendConfig<'a> {
             theme: c.theme,
             color_theme: &c.color_theme,
             zoom_percent: c.zoom_percent,
+            ui_font: &c.ui_font,
             body_font: &c.body_font,
             code_font: &c.code_font,
             base_font_size: c.base_font_size,
@@ -200,6 +205,7 @@ pub struct AppStatePayload<'a> {
     pub mdfile_origin: &'static str,
     pub platform: &'static str,
     pub i18n: &'a I18nBootPayload,
+    pub user_fonts: &'a UserFontsPayload,
 }
 
 fn current_platform_str() -> &'static str {
@@ -356,6 +362,7 @@ pub fn render_document_page(ctx: &DocumentPageContext<'_>) -> RenderedPage {
         mdfile_origin: crate::protocol::MDFILE_ORIGIN,
         platform: current_platform_str(),
         i18n: ctx.i18n,
+        user_fonts: ctx.user_fonts,
     };
 
     let state_json = safe_json_for_script_tag(&payload);
@@ -430,6 +437,7 @@ pub fn render_document_page(ctx: &DocumentPageContext<'_>) -> RenderedPage {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
 <title>{safe_page_title}</title>
+<link rel="stylesheet" href="{mdapp}/cael/fonts.css">
 <link rel="stylesheet" href="{mdapp}/viewer.css">
 <link rel="stylesheet" id="theme-css" href="{mdapp}/theme.css">
 {syntax_css_tag}
@@ -540,6 +548,7 @@ pub fn render_empty_state_page(ctx: &EmptyPageContext<'_>) -> RenderedPage {
         mdfile_origin: crate::protocol::MDFILE_ORIGIN,
         platform: current_platform_str(),
         i18n: ctx.i18n,
+        user_fonts: ctx.user_fonts,
     };
 
     let state_json = safe_json_for_script_tag(&payload);
@@ -571,6 +580,7 @@ pub fn render_empty_state_page(ctx: &EmptyPageContext<'_>) -> RenderedPage {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
 <title>CaelMark</title>
+<link rel="stylesheet" href="{mdapp}/cael/fonts.css">
 <link rel="stylesheet" href="{mdapp}/viewer.css">
 <link rel="stylesheet" id="theme-css" href="{mdapp}/theme.css">
 <link rel="stylesheet" id="custom-css" href="{mdapp}/custom.css">
@@ -687,6 +697,7 @@ mod tests {
             themes: &[],
             localizer: &loc,
             i18n: &i18n,
+            user_fonts: &UserFontsPayload::default(),
         });
         assert!(!page.csp.contains("https:"));
     }
@@ -722,6 +733,7 @@ mod tests {
             themes: &[],
             localizer: &loc,
             i18n: &i18n,
+            user_fonts: &UserFontsPayload::default(),
         });
         assert!(!page_plain.html.contains("katex.min.css"));
         assert!(!page_plain.html.contains("katex.min.js"));
@@ -762,6 +774,7 @@ mod tests {
             themes: &[],
             localizer: &loc,
             i18n: &i18n,
+            user_fonts: &UserFontsPayload::default(),
         });
         assert!(page_math.html.contains("katex.min.css"));
         assert!(page_math.html.contains(&format!(
@@ -796,6 +809,7 @@ mod tests {
             themes: &[],
             localizer: &loc,
             i18n: &i18n,
+            user_fonts: &UserFontsPayload::default(),
         });
         assert!(!page_mermaid.html.contains("katex.min.js"));
         assert!(page_mermaid.html.contains(&format!(
@@ -840,6 +854,7 @@ mod tests {
             themes: &[],
             localizer: &loc,
             i18n: &i18n,
+            user_fonts: &UserFontsPayload::default(),
         });
         assert!(read_page.html.contains("\"raw_markdown\":\"\""));
         assert!(read_page.html.contains("\"raw_markdown_loaded\":false"));
@@ -871,6 +886,7 @@ mod tests {
             themes: &[],
             localizer: &loc,
             i18n: &i18n,
+            user_fonts: &UserFontsPayload::default(),
         });
         let marker = "<script id=\"app-state\" type=\"application/json\">";
         let start = page.html.find(marker).unwrap() + marker.len();
@@ -900,6 +916,7 @@ mod tests {
             themes: &[],
             localizer: &loc,
             i18n: &i18n,
+            user_fonts: &UserFontsPayload::default(),
         });
         assert!(page.html.contains("data-empty=\"true\""));
         assert!(page.html.contains("data-theme=\"dark\""));
@@ -943,6 +960,7 @@ mod tests {
             themes: &[],
             localizer: &loc,
             i18n: &i18n,
+            user_fonts: &UserFontsPayload::default(),
         });
 
         let head_end = page.html.find("</head>").unwrap();
@@ -986,6 +1004,7 @@ mod tests {
             themes: &[],
             localizer: &loc,
             i18n: &i18n,
+            user_fonts: &UserFontsPayload::default(),
         });
         assert!(page.html.contains(
             r##"<a id="skip-link" class="skip-link" href="#reader-pane" data-i18n="caelmark.a11y.skip_to_document">"##
@@ -1016,6 +1035,7 @@ mod tests {
             themes: &[],
             localizer: &loc,
             i18n: &i18n,
+            user_fonts: &UserFontsPayload::default(),
         });
         assert!(empty.html.contains(
             r##"<a id="skip-link" class="skip-link" href="#empty-state" data-i18n="caelmark.a11y.skip_to_main">"##
@@ -1060,6 +1080,7 @@ mod tests {
             themes: &[],
             localizer: &loc,
             i18n: &i18n,
+            user_fonts: &UserFontsPayload::default(),
         });
         assert!(!read_page.html.contains("id=\"editor-pane\""));
         assert!(!read_page.html.contains("id=\"editor-resizer\""));
@@ -1094,6 +1115,7 @@ mod tests {
             themes: &[],
             localizer: &loc,
             i18n: &i18n,
+            user_fonts: &UserFontsPayload::default(),
         });
         assert!(code_read_page.html.contains("/syntax.css"));
 
@@ -1121,6 +1143,7 @@ mod tests {
             themes: &[],
             localizer: &loc,
             i18n: &i18n,
+            user_fonts: &UserFontsPayload::default(),
         });
         assert!(untitled_page
             .html
@@ -1178,6 +1201,7 @@ mod tests {
             themes: &[],
             localizer: &loc,
             i18n: &i18n,
+            user_fonts: &UserFontsPayload::default(),
         });
         assert!(!page_off.html.contains("data-contrast=\"high\""));
         assert!(!page_off.html.contains("data-backdrop-blur=\"on\""));
@@ -1211,6 +1235,7 @@ mod tests {
             themes: &[],
             localizer: &loc,
             i18n: &i18n,
+            user_fonts: &UserFontsPayload::default(),
         });
         assert!(page_on.html.contains("data-contrast=\"high\""));
         assert!(page_on.html.contains("data-backdrop-blur=\"on\""));
@@ -1248,6 +1273,7 @@ mod tests {
             themes: &[],
             localizer: &loc,
             i18n: &i18n,
+            user_fonts: &UserFontsPayload::default(),
         });
         assert!(page.html.contains("lang=\"ar\" dir=\"rtl\""));
         assert!(page
@@ -1273,6 +1299,7 @@ mod tests {
             themes: &[],
             localizer: &loc,
             i18n: &i18n,
+            user_fonts: &UserFontsPayload::default(),
         });
         assert!(empty.html.contains("lang=\"ar\" dir=\"rtl\""));
         let empty_i18n_pos = empty.html.find("/cael/i18n.js\"></script>").unwrap();
@@ -1349,6 +1376,7 @@ mod tests {
             themes: &[],
             localizer: &loc,
             i18n: &i18n,
+            user_fonts: &UserFontsPayload::default(),
         });
         assert!(!page.html.contains("<script>alert(1)</script>"));
         assert!(!page.html.contains("<img src=x"));

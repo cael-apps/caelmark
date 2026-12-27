@@ -124,6 +124,7 @@ CLI `--help` (along with `--register` / `--unregister` messages and CLI argument
 ### Data Locations
 - Settings & recent files: `%APPDATA%\Cael\CaelMark\config.toml` (Windows) / `~/.config/cael/caelmark/config.toml` (Linux)
 - Custom themes & CSS overrides: `%APPDATA%\Cael\CaelMark\themes\*.css` and `custom.css` (Windows) / `~/.config/cael/caelmark/themes/*.css` and `custom.css` (Linux)
+- Drop-in custom fonts (`.woff2`, `.ttf`, `.otf`): `%APPDATA%\Cael\CaelMark\fonts\` and shared `%APPDATA%\Cael\fonts\` (Windows) / `~/.config/cael/caelmark/fonts/` and shared `~/.config/cael/fonts/` (Linux)
 - Drop-in locale catalogs: `%APPDATA%\Cael\CaelMark\locales\*.json` and shared `%APPDATA%\Cael\locales\*.json` (Windows) / `~/.config/cael/caelmark/locales/*.json` and shared `~/.config/cael/locales/*.json` (Linux)
 - WebView profile cache: `%LOCALAPPDATA%\Cael\CaelMark\WebView2` (Windows) / `~/.local/share/cael/caelmark/WebKit` (Linux)
 
