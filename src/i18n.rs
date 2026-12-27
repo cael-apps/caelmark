@@ -142,7 +142,21 @@ mod tests {
     use serde_json::Value;
     use std::path::Path;
 
-    const EXPECTED_LOCALES: &[&str] = &["en-US", "en-GB", "ar", "uk", "ja"];
+    const EXPECTED_LOCALES: &[&str] = &[
+        "en-US", "en-GB", "en-CA", "en-AU", "es-ES", "es-419", "fr-FR", "fr-CA", "de-DE", "de-CH",
+        "pt-BR", "pt-PT", "ht", "nl", "it", "fi", "sv", "nb", "da", "ca", "uk", "pl", "cs", "sk",
+        "hr", "ro", "lt", "hu", "tr", "el", "bg", "et", "ar", "fa", "sw", "af", "am", "ha", "yo",
+        "ja", "ko", "zh-CN", "zh-TW", "hi", "id", "vi", "th",
+    ];
+    const DELTA_LOCALES: &[(&str, &str)] = &[
+        ("en-GB", "en-US"),
+        ("en-CA", "en-US"),
+        ("en-AU", "en-GB"),
+        ("es-419", "es-ES"),
+        ("fr-CA", "fr-FR"),
+        ("de-CH", "de-DE"),
+        ("pt-PT", "pt-BR"),
+    ];
 
     fn is_forbidden_bidi(ch: char) -> bool {
         matches!(ch, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
@@ -150,8 +164,15 @@ mod tests {
 
     #[test]
     fn test_all_builtin_locales_present_and_decompress() {
+        assert_eq!(EXPECTED_LOCALES.len(), 47);
         assert_eq!(BUILTIN_APP_LOCALES.first().map(|l| l.code), Some("en-US"));
         assert_eq!(BUILTIN_APP_LOCALES.len(), EXPECTED_LOCALES.len());
+        assert!(
+            !BUILTIN_APP_LOCALES
+                .iter()
+                .any(|l| matches!(l.code, "ru" | "he")),
+            "ru and he must remain excluded from default roster"
+        );
 
         for expected in EXPECTED_LOCALES {
             let entry = BUILTIN_APP_LOCALES
@@ -257,26 +278,27 @@ mod tests {
         assert_eq!(loc.active_locale(), "ar");
         assert_eq!(loc.dir(), TextDir::Rtl);
 
-        let f0 = loc.t_plural("caelmark.count.words", 0, &[]);
-        let f1 = loc.t_plural("caelmark.count.words", 1, &[]);
-        let f2 = loc.t_plural("caelmark.count.words", 2, &[]);
-        let f3 = loc.t_plural("caelmark.count.words", 3, &[]);
-        let f11 = loc.t_plural("caelmark.count.words", 11, &[]);
-        let f100 = loc.t_plural("caelmark.count.words", 100, &[]);
-        let forms: std::collections::HashSet<&str> = [
-            f0.as_str(),
-            f1.as_str(),
-            f2.as_str(),
-            f3.as_str(),
-            f11.as_str(),
-            f100.as_str(),
-        ]
-        .into_iter()
-        .collect();
+        let mut templates = std::collections::HashSet::new();
+        match loc.strings().get("caelmark.count.words") {
+            Some(cael_core::i18n::CatalogValue::Plural(p)) => {
+                for slot in [
+                    p.zero.as_deref(),
+                    p.one.as_deref(),
+                    p.two.as_deref(),
+                    p.few.as_deref(),
+                    p.many.as_deref(),
+                    Some(p.other.as_str()),
+                ] {
+                    let s = slot.expect("Arabic must define all 6 plural template slots");
+                    templates.insert(s);
+                }
+            }
+            other => panic!("expected plural object for ar words, got {other:?}"),
+        }
         assert_eq!(
-            forms.len(),
+            templates.len(),
             6,
-            "expected 6 distinct Arabic plural forms, got: {forms:?}"
+            "expected 6 distinct raw Arabic plural templates, got: {templates:?}"
         );
     }
 
@@ -293,12 +315,18 @@ mod tests {
         );
         assert_eq!(uk.active_locale(), "uk");
         assert_eq!(uk.dir(), TextDir::Ltr);
-        let u1 = uk.t_plural("caelmark.count.words", 1, &[]);
-        let u2 = uk.t_plural("caelmark.count.words", 2, &[]);
-        let u5 = uk.t_plural("caelmark.count.words", 5, &[]);
-        assert_ne!(u1, u2);
-        assert_ne!(u2, u5);
-        assert_ne!(u1, u5);
+        match uk.strings().get("caelmark.count.words") {
+            Some(cael_core::i18n::CatalogValue::Plural(p)) => {
+                let one = p.one.as_deref().expect("uk one");
+                let few = p.few.as_deref().expect("uk few");
+                let many = p.many.as_deref().expect("uk many");
+                assert_ne!(one, few, "uk one vs few template");
+                assert_ne!(few, many, "uk few vs many template");
+                assert_ne!(one, many, "uk one vs many template");
+                assert!(!p.other.is_empty(), "uk missing other template");
+            }
+            other => panic!("expected plural object for uk words, got {other:?}"),
+        }
 
         let (ja, _) = build_localizer(
             "ja",
@@ -333,5 +361,195 @@ mod tests {
         assert_eq!(cur_cat.meta.dir, TextDir::Rtl);
 
         assert!(build_export_locale_json("bogus", "en-US").is_err());
+    }
+
+    #[test]
+    fn test_wave5_deltas_rtl_de_ch_and_multi_plurals() {
+        let empty = BTreeMap::new();
+        let mut parsed = BTreeMap::new();
+        for entry in BUILTIN_APP_LOCALES {
+            let raw = decompress_catalog_gzip(entry.gzip_json, MAX_DECOMPRESSED_BYTES).unwrap();
+            let val: Value = serde_json::from_slice(&raw).unwrap();
+            parsed.insert(entry.code, (entry.fallback, val));
+        }
+
+        // All 7 sparse regional deltas must have expected fallback and zero parent duplicates.
+        for (code, expected_fb) in DELTA_LOCALES {
+            let (fb, val) = &parsed[code];
+            assert_eq!(*fb, Some(*expected_fb), "{code} fallback mismatch");
+            let strings = val["strings"].as_object().unwrap();
+            for (k, v) in strings {
+                let mut cur = *fb;
+                let mut parent_val = None;
+                while let Some(pcode) = cur {
+                    let (pfb, pval) = parsed
+                        .get(pcode)
+                        .unwrap_or_else(|| panic!("{code} unknown fallback {pcode}"));
+                    if let Some(pv) = pval["strings"].as_object().unwrap().get(k) {
+                        parent_val = Some(pv);
+                        break;
+                    }
+                    cur = *pfb;
+                }
+                assert!(parent_val.is_some(), "{code} contains orphan key {k}");
+                assert_ne!(
+                    parent_val,
+                    Some(v),
+                    "{code} duplicates identical parent value for {k}"
+                );
+            }
+        }
+
+        // Resolved de-CH Localizer must contain zero eszett ('ß').
+        let (de_ch, de_ch_warn) = build_localizer(
+            "de-CH",
+            "en-US",
+            BUILTIN_APP_LOCALES,
+            BUILTIN_COMMON_LOCALES,
+            &empty,
+            &empty,
+        );
+        assert!(de_ch_warn.is_empty(), "de-CH warnings: {de_ch_warn:?}");
+        assert_eq!(de_ch.active_locale(), "de-CH");
+        for (k, v) in de_ch.strings() {
+            match v {
+                cael_core::i18n::CatalogValue::Text(s) => {
+                    assert!(!s.contains('ß'), "resolved de-CH {k} contains ß")
+                }
+                cael_core::i18n::CatalogValue::Plural(p) => {
+                    for s in [
+                        p.zero.as_deref(),
+                        p.one.as_deref(),
+                        p.two.as_deref(),
+                        p.few.as_deref(),
+                        p.many.as_deref(),
+                        Some(p.other.as_str()),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    {
+                        assert!(!s.contains('ß'), "resolved de-CH {k} contains ß");
+                    }
+                }
+            }
+        }
+
+        // Persian RTL + concrete resolved string.
+        let (fa, fa_warn) = build_localizer(
+            "fa",
+            "en-US",
+            BUILTIN_APP_LOCALES,
+            BUILTIN_COMMON_LOCALES,
+            &empty,
+            &empty,
+        );
+        assert!(fa_warn.is_empty(), "fa warnings: {fa_warn:?}");
+        assert_eq!(fa.active_locale(), "fa");
+        assert_eq!(fa.dir(), TextDir::Rtl);
+        assert_eq!(fa.t("caelmark.a11y.skip_to_document"), "رفتن به محتوای سند");
+
+        // Concrete resolved strings for regional fallbacks.
+        for (tag, key, expected) in [
+            ("en-AU", "caelmark.prefs.color_theme", "Colour Theme"),
+            ("en-CA", "caelmark.prefs.color_theme", "Colour Theme"),
+            (
+                "es-419",
+                "caelmark.menu.clear_recent_files",
+                "Limpiar archivos recientes",
+            ),
+            (
+                "fr-CA",
+                "caelmark.menu.view_mode_split",
+                "Mode fractionné (éditeur + aperçu)",
+            ),
+            (
+                "de-CH",
+                "caelmark.a11y.resize_sidebar",
+                "Grösse der Seitenleiste ändern",
+            ),
+            (
+                "pt-PT",
+                "caelmark.a11y.skip_to_document",
+                "Saltar para o conteúdo do documento",
+            ),
+        ] {
+            let (loc, warns) = build_localizer(
+                tag,
+                "en-US",
+                BUILTIN_APP_LOCALES,
+                BUILTIN_COMMON_LOCALES,
+                &empty,
+                &empty,
+            );
+            assert!(warns.is_empty(), "{tag} warnings: {warns:?}");
+            assert_eq!(loc.active_locale(), tag, "{tag} active_locale mismatch");
+            assert_eq!(loc.t(key), expected, "{tag} {key} mismatch");
+        }
+
+        // Pairwise-distinct raw plural templates for 4-form (pl/cs/sk/lt) and 3-form (hr/ro).
+        for (code, expected_frac) in [
+            ("pl", cael_core::i18n::PluralCategory::Other),
+            ("cs", cael_core::i18n::PluralCategory::Many),
+            ("sk", cael_core::i18n::PluralCategory::Many),
+            ("lt", cael_core::i18n::PluralCategory::Many),
+        ] {
+            let (loc, warns) = build_localizer(
+                code,
+                "en-US",
+                BUILTIN_APP_LOCALES,
+                BUILTIN_COMMON_LOCALES,
+                &empty,
+                &empty,
+            );
+            assert!(warns.is_empty(), "{code} warnings: {warns:?}");
+            assert_eq!(loc.active_locale(), code);
+            match loc.strings().get("caelmark.count.words") {
+                Some(cael_core::i18n::CatalogValue::Plural(p)) => {
+                    let one = p.one.as_deref().unwrap_or_else(|| panic!("{code} one"));
+                    let few = p.few.as_deref().unwrap_or_else(|| panic!("{code} few"));
+                    let many = p.many.as_deref().unwrap_or_else(|| panic!("{code} many"));
+                    let other = p.other.as_str();
+                    let third = if expected_frac == cael_core::i18n::PluralCategory::Other {
+                        many
+                    } else {
+                        other
+                    };
+                    let fourth = if expected_frac == cael_core::i18n::PluralCategory::Other {
+                        other
+                    } else {
+                        many
+                    };
+                    assert_ne!(one, few, "{code} raw one vs few");
+                    assert_ne!(few, third, "{code} raw few vs third");
+                    assert_ne!(one, third, "{code} raw one vs third");
+                    assert!(!fourth.is_empty(), "{code} missing 4th plural form");
+                }
+                other => panic!("{code} expected plural object, got {other:?}"),
+            }
+        }
+        // Use caelmark.count.lines for hr (redak/retka/redaka) and ro (linie/linii/de linii).
+        for code in ["hr", "ro"] {
+            let (loc, warns) = build_localizer(
+                code,
+                "en-US",
+                BUILTIN_APP_LOCALES,
+                BUILTIN_COMMON_LOCALES,
+                &empty,
+                &empty,
+            );
+            assert!(warns.is_empty(), "{code} warnings: {warns:?}");
+            assert_eq!(loc.active_locale(), code);
+            match loc.strings().get("caelmark.count.lines") {
+                Some(cael_core::i18n::CatalogValue::Plural(p)) => {
+                    let one = p.one.as_deref().unwrap_or_else(|| panic!("{code} one"));
+                    let few = p.few.as_deref().unwrap_or_else(|| panic!("{code} few"));
+                    let other = p.other.as_str();
+                    assert_ne!(one, few, "{code} raw one vs few");
+                    assert_ne!(few, other, "{code} raw few vs other");
+                    assert_ne!(one, other, "{code} raw one vs other");
+                }
+                other => panic!("{code} expected plural object, got {other:?}"),
+            }
+        }
     }
 }

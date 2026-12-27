@@ -1,6 +1,6 @@
 [package]
 name = "caelmark"
-version = "0.13.0"
+version = "0.14.0"
 edition = "2021"
 description = "Fast, single-binary offline Markdown viewer and editor for Windows and Linux"
 license = "MIT"
@@ -8,8 +8,8 @@ readme = "README.md"
 repository = "https://github.com/cael-apps/caelmark"
 
 [dependencies]
-cael-core = { git = "https://github.com/cael-apps/cael-kit", tag = "v0.3.3" }
-cael-ui = { git = "https://github.com/cael-apps/cael-kit", tag = "v0.3.3" }
+cael-core = { git = "https://github.com/cael-apps/cael-kit", tag = "v0.4.0" }
+cael-ui = { git = "https://github.com/cael-apps/cael-kit", tag = "v0.4.0" }
 tao = "0.38"
 wry = "0.58"
 comrak = "1"

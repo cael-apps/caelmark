@@ -1,0 +1,31 @@
+{
+  "_meta": {
+    "code": "fr-CA",
+    "name": "French (Canada)",
+    "nativeName": "Français (Canada)",
+    "dir": "ltr",
+    "fallback": "fr-FR"
+  },
+  "strings": {
+    "caelmark.app.description": "Visionneuse et éditeur Markdown rapide et hors ligne avec aperçu fractionné en direct, coloration syntaxique, équations mathématiques, diagrammes, comparaison de versions, audit des liens, diaporama et export PDF/HTML.",
+    "caelmark.cli.diff_requires_two_files": "--diff nécessite deux fichiers Markdown locaux existants et sécuritaires.",
+    "caelmark.menu.view_mode_split": "Mode fractionné (éditeur + aperçu)",
+    "caelmark.toolbar.mode_split": "Fractionné",
+    "caelmark.toolbar.mode_split_title": "Éditeur et aperçu fractionnés (Ctrl+E pour changer)",
+    "caelmark.empty.default_app_label": "Application .md par défaut\u00a0:",
+    "caelmark.empty.unregister": "Désassocier",
+    "caelmark.sidebar.search_prompt": "Tapez pour rechercher dans tous les fichiers Markdown de cet espace de travail.",
+    "caelmark.prefs.boost_contrast_desc": "Conserve le thème de couleur sélectionné tout en renforçant le contraste pour l’accessibilité\u00a0: les onglets actifs, boutons de barre d’outils et éléments du plan passent à un texte net avec une bordure d’accentuation marquée; les bordures des formulaires atteignent au moins 3:1; et les surlignages de recherche ainsi que les couleurs d’alertes GitHub respectent WCAG AA (au moins 4,5:1).",
+    "caelmark.prefs.default_view_mode_desc": "Choisissez si les fichiers Markdown nouvellement ouverts démarrent en mode Lecture, mode Fractionné (éditeur + aperçu) ou mode Édition pleine largeur.",
+    "caelmark.prefs.typewriter_scroll_desc": "Maintient doucement la ligne active du curseur centrée verticalement lors de la saisie en mode Fractionné ou Édition.",
+    "caelmark.prefs.assets_folder_desc": "Nom d’un unique sous-dossier relatif à côté du fichier Markdown actuel (lettres, chiffres, -, _, .; sans barres obliques).",
+    "caelmark.prefs.tab_eviction_desc": "Libère la mémoire Rust des onglets inactifs non modifiés et les redessine lorsque vous y revenez. Auto conserve jusqu’à 5 onglets récents (~64 Mo); Agressif décharge immédiatement les onglets propres au changement. Les onglets non enregistrés ou sans titre ne sont jamais déchargés.",
+    "caelmark.prefs.confirm_external_desc": "Demande confirmation en affichant l’URL exacte avant d’ouvrir des liens http://, https:// ou mailto: dans votre navigateur ou client de courriel.",
+    "caelmark.prefs.ephemeral_desc": "Conserve les cookies, le stockage web et le cache HTTP en mémoire au lieu de les enregistrer d’une session à l’autre. Le moteur WebView conserve tout de même un répertoire local minimal de métadonnées; activer cette option efface les anciens dossiers de cache persistant.",
+    "caelmark.palette.cmd_cycle_mode": "Changer de mode d’affichage (Lecture / Fractionné / Édition)",
+    "caelmark.palette.cmd_mode_split": "Mode d’affichage\u00a0: Fractionné (éditeur + aperçu)",
+    "caelmark.dialog.discard_reload_message": "«\u00a0{name}\u00a0» contient des modifications non enregistrées.\n\nIgnorer vos modifications et recharger depuis le disque?",
+    "caelmark.dialog.overwrite_conflict_message": "«\u00a0{name}\u00a0» a été modifié de manière externe sur le disque.\n\nÉcraser le fichier sur le disque avec vos modifications?",
+    "caelmark.dialog.lossy_utf8_message": "«\u00a0{name}\u00a0» contenait des octets UTF-8 non valides à l’ouverture.\n\nL’enregistrement remplacera les séquences non valides par des caractères de remplacement (U+FFFD). Enregistrer quand même?"
+  }
+}

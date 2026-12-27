@@ -35,7 +35,7 @@ Open `.md`, `.markdown`, `.mdown`, and `.mkd` files directly from your file mana
   - Live **auto-reload** on disk changes (including atomic editor temp-file renames) plus `Ctrl+R` / `F5` manual reload.
   - **Export Standalone / Portable HTML…** (self-contained `.html` with active theme & optional inlined images), **Copy as Rich Text (HTML)**, **Print / Save as PDF** (with Force Light mode, print font scale, `@page` margin presets, code-line wrapping, frontmatter cover header, and page-number footer toggles), and headless CLI commands (`--export-html`, `--export-pdf`, `--diff`).
   - Lightweight **About** dialog with an opt-in **Check for Updates…** button (zero background/startup network requests).
-  - **Offline-First Localization:** 5 embedded seed locales (`en-US`, `en-GB`, `ar` with RTL chrome layout mirroring, `uk`, `ja`), live language switching under **Preferences → Language** (with localized `Default` / `High Contrast` theme names and alphabetical category ordering), and user drop-in `.json` catalogs.
+  - **Offline-First Localization:** 47 embedded locales (40 full base locales + 7 sparse regional deltas, excluding `ru` and `he`), RTL chrome layout mirroring (`ar`, `fa`), live language switching under **Preferences → Language** (with localized `Default` / `High Contrast` theme names and alphabetical category ordering), and user drop-in `.json` catalogs.
 - **No-Admin Desktop Integration:** Per-user `HKCU\Software\Classes` registration on Windows and XDG `.desktop` + `xdg-mime` registration (`~/.local/share/applications/caelmark.desktop`) on Linux for `.md`, `.markdown`, `.mdown`, and `.mkd`, plus `--register` / `--unregister` CLI flags.
 
 ---
@@ -104,13 +104,13 @@ winget install Cael.CaelMark
 
 ### Localization
 
-CaelMark embeds 5 seed locales completely offline (gzip-compressed at build time):
+CaelMark embeds **47 built-in locales** completely offline (**40 full base locales + 7 sparse regional deltas**, explicitly excluding `ru` and `he`; gzip-compressed at build time), keeping code blocks, KaTeX math, Mermaid diagrams, View Source, the Markdown editor, and diff tables LTR-isolated even under RTL (`ar`, `fa`):
 
-- `en-US` — English (US, default base catalog)
-- `en-GB` — English (UK, sparse regional delta)
-- `ar` — Arabic (full RTL chrome layout mirroring and 6-form CLDR plurals, while code blocks, KaTeX math, Mermaid diagrams, View Source, the Markdown editor, and diff tables stay LTR-isolated)
-- `uk` — Ukrainian (4-form CLDR plurals)
-- `ja` — Japanese
+- **Americas & English:** `en-US` (base), `en-GB` (delta → `en-US`), `en-CA` (delta → `en-US`), `en-AU` (delta → `en-GB`), `es-ES`, `es-419` (delta → `es-ES`), `fr-FR`, `fr-CA` (delta → `fr-FR`), `de-DE`, `de-CH` (delta → `de-DE`), `pt-BR`, `pt-PT` (delta → `pt-BR`), `ht`
+- **Europe:** `uk`, `pl`, `nl`, `it`, `fi`, `sv`, `nb`, `da`, `cs`, `tr`, `el`, `hu`, `ro`, `ca`, `sk`, `bg`, `hr`, `lt`, `et`
+- **Middle East (RTL):** `ar`, `fa`
+- **Africa:** `sw`, `af`, `am`, `ha`, `yo`
+- **Asia:** `ja`, `ko`, `zh-CN`, `zh-TW`, `hi`, `id`, `vi`, `th`
 
 Open **Preferences → Language** (`Ctrl+,`, identified by a globe icon; preference categories are sorted alphabetically for the active locale) to switch languages immediately without restarting, keep **System default** active to follow your OS locale, inspect any catalog load warnings, reload drop-in files (**Reload Locales**), open your locales folder (**Open Locales Folder**), or export a JSON catalog (**Export Translation Template…** as `caelmark-en-US.json`, or **Export Current Locale…**). The built-in `Default` and `High Contrast` theme names are localized in Preferences and the Command Palette while named palette themes and custom user `.css` themes keep their names.
 

@@ -9383,7 +9383,7 @@
     closeContextMenu();
     hideLinkPreview();
 
-    const ver = escapeHtml(state.app_version || "0.13.0");
+    const ver = escapeHtml(state.app_version || "0.14.0");
     modal.innerHTML = `
       <div class="about-card">
         <div class="about-header">
