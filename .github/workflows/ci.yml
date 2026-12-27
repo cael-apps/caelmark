@@ -65,6 +65,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - name: Validate localization catalogs
+        run: |
+          python3 -I scripts/ci/check_locales.py --self-test
+          python3 -I scripts/ci/check_locales.py --strict locales
+
       - name: Install GTK and WebKitGTK dependencies
         run: |
           sudo apt-get update

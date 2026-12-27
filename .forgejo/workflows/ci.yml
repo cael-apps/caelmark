@@ -22,6 +22,7 @@ jobs:
         run: |
           python3 -I scripts/ci/privacy_check.py --self-test
           python3 -I scripts/ci/already_passed.py --self-test
+          python3 -I scripts/ci/check_locales.py --self-test
 
       - name: Scan repository and history for privacy leaks
         env:
@@ -39,6 +40,10 @@ jobs:
         env:
           FORGEJO_TOKEN: ${{ github.token }}
         run: python3 -I scripts/ci/already_passed.py linux >> "$GITHUB_ENV" || echo "ALREADY_PASSED=0" >> "$GITHUB_ENV"
+
+      - name: Validate localization catalogs
+        if: env.ALREADY_PASSED != '1'
+        run: python3 -I scripts/ci/check_locales.py --strict locales
 
       - name: Install build, GTK, and WebKitGTK dependencies
         if: env.ALREADY_PASSED != '1'
