@@ -7,8 +7,10 @@
     "fallback": "en-US"
   },
   "strings": {
+    "caelmark.status.typewriter_title": "Keep cursor vertically centred while typing",
     "caelmark.prefs.color_theme": "Colour Theme",
     "caelmark.prefs.behavior": "Behaviour",
+    "caelmark.prefs.typewriter_scroll_desc": "Gently keeps the active cursor line vertically centred while typing in Split or Edit mode.",
     "caelmark.prefs.match_titlebar": "Match titlebar colour to active theme",
     "caelmark.prefs.boost_contrast_desc": "Keeps your selected colour theme while strengthening contrast for accessibility: active tabs, toolbar buttons, and outline items switch to crisp body text with a bold accent border; form borders sharpen to at least 3:1; and Find highlights and GitHub Alert colours meet WCAG AA (at least 4.5:1).",
     "caelmark.prefs.print_light_desc": "Prints crisp dark text and full colour on a white page even when viewing in Dark Mode. Uncheck to print using your active dark theme background.",
