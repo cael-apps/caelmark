@@ -10,6 +10,109 @@
   stateEl.textContent = "";
   const isWindows = (state.platform || "windows") === "windows";
   const fileManagerLabel = isWindows ? "Explorer" : "File Manager";
+  function tStr(key, vars, fallback) {
+    const i18n = window.CaelI18n;
+    if (i18n && typeof i18n.t === "function") {
+      const val = i18n.t(key, vars);
+      if (typeof val === "string" && val !== key) return val;
+    }
+    const base = typeof fallback === "string" ? fallback : key;
+    if (vars && typeof vars === "object") {
+      return base.replace(/\{([A-Za-z0-9_]+)\}/g, (match, name) =>
+        Object.hasOwn(vars, name) ? String(vars[name]) : match
+      );
+    }
+    return base;
+  }
+  function fmtNum(n, opts) {
+    const num = Number(n);
+    if (!Number.isFinite(num)) return String(n ?? "");
+    const i18n = window.CaelI18n;
+    if (i18n && typeof i18n.formatNumber === "function") {
+      return i18n.formatNumber(num, opts);
+    }
+    try {
+      const loc = i18n?.getLocale?.() || document.documentElement.lang || "en-US";
+      return new Intl.NumberFormat(loc, opts || undefined).format(num);
+    } catch (_err) {
+      return String(num);
+    }
+  }
+  function activeLocaleTag() {
+    return window.CaelI18n?.getLocale?.() || document.documentElement.lang || "en-US";
+  }
+  function isRtl() {
+    return document.documentElement.dir === "rtl";
+  }
+  function makeCollator() {
+    if (typeof Intl !== "undefined" && typeof Intl.Collator === "function") {
+      try {
+        return new Intl.Collator(activeLocaleTag(), { sensitivity: "base", numeric: true });
+      } catch (_err) {
+        return null;
+      }
+    }
+    return null;
+  }
+  function themeDisplayName(theme) {
+    if (!theme || typeof theme !== "object") {
+      return typeof theme === "string" ? theme : "";
+    }
+    const fallback = String(theme.name || theme.id || "");
+    if (theme.is_user) return fallback;
+    const id = typeof theme.id === "string" ? theme.id : "";
+    if (id === "default") {
+      return tStr("common.theme.default", null, fallback || "Default");
+    }
+    if (id === "high-contrast") {
+      return tStr("common.theme.high_contrast", null, fallback || "High Contrast");
+    }
+    return fallback;
+  }
+  function orderThemes(themes) {
+    if (!Array.isArray(themes)) return [];
+    const list = themes.filter((t) => t && typeof t === "object" && typeof t.id === "string");
+    const collator = makeCollator();
+    return list.slice().sort((a, b) => {
+      const aDef = a.id === "default";
+      const bDef = b.id === "default";
+      if (aDef !== bDef) return aDef ? -1 : 1;
+      const aUser = Boolean(a.is_user);
+      const bUser = Boolean(b.is_user);
+      if (aUser !== bUser) return aUser ? 1 : -1;
+      const la = themeDisplayName(a);
+      const lb = themeDisplayName(b);
+      if (collator) return collator.compare(la, lb);
+      return la.localeCompare(lb);
+    });
+  }
+  function resolveLocaleNativeName(availableLocales, code) {
+    if (!code) return "";
+    const target = String(code).toLowerCase();
+    const exact = availableLocales.find(
+      (entry) => entry && typeof entry.code === "string" && entry.code.toLowerCase() === target
+    );
+    if (exact) return String(exact.native_name || exact.name || exact.code);
+    const base = target.split("-")[0];
+    if (base) {
+      const prefix = availableLocales.find(
+        (entry) =>
+          entry &&
+          typeof entry.code === "string" &&
+          entry.code.toLowerCase().split("-")[0] === base
+      );
+      if (prefix) return String(prefix.native_name || prefix.name || prefix.code);
+    }
+    return String(code);
+  }
+  function themeModeLabel(mode) {
+    if (mode === "light") return tStr("common.toolbar.theme_light", null, "Light");
+    if (mode === "dark") return tStr("common.toolbar.theme_dark", null, "Dark");
+    return tStr("common.toolbar.theme_system", null, "System");
+  }
+  if (state.i18n && window.CaelI18n && typeof window.CaelI18n.init === "function") {
+    window.CaelI18n.init(state.i18n);
+  }
   const mdfileOrigin =
     state.mdfile_origin === "mdfile://localhost"
       ? "mdfile://localhost"
@@ -309,6 +412,7 @@
     code: '<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" focusable="false"><path d="m11.28 3.22 4.25 4.25a.75.75 0 0 1 0 1.06l-4.25 4.25a.749.749 0 0 1-1.275-.326.749.749 0 0 1 .215-.734L13.94 8l-3.72-3.72a.749.749 0 0 1 .326-1.275.749.749 0 0 1 .734.215Zm-6.56 0a.751.751 0 0 1 1.042.018.751.751 0 0 1 .018 1.042L2.06 8l3.72 3.72a.749.749 0 0 1-.326 1.275.749.749 0 0 1-.734-.215L.47 8.53a.75.75 0 0 1 0-1.06Z"/></svg>',
     sun: '<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" focusable="false"><path d="M8 12a4 4 0 1 1 0-8 4 4 0 0 1 0 8Zm0-1.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5Zm5.657-8.157a.75.75 0 0 1 0 1.061l-1.061 1.06a.749.749 0 0 1-1.275-.326.749.749 0 0 1 .215-.734l1.06-1.06a.75.75 0 0 1 1.061 0Zm-9.193 9.193a.75.75 0 0 1 0 1.06l-1.06 1.061a.75.75 0 1 1-1.061-1.06l1.06-1.061a.75.75 0 0 1 1.061 0ZM8 0a.75.75 0 0 1 .75.75v1.5a.75.75 0 0 1-1.5 0V.75A.75.75 0 0 1 8 0ZM3 8a.75.75 0 0 1-.75.75H.75a.75.75 0 0 1 0-1.5h1.5A.75.75 0 0 1 3 8Zm13 0a.75.75 0 0 1-.75.75h-1.5a.75.75 0 0 1 0-1.5h1.5A.75.75 0 0 1 16 8Zm-8 5a.75.75 0 0 1 .75.75v1.5a.75.75 0 0 1-1.5 0v-1.5A.75.75 0 0 1 8 13Z"/></svg>',
     pin: '<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" focusable="false"><path d="M4.456.734a1.75 1.75 0 0 1 2.826.504l.613 1.327a3.081 3.081 0 0 0 2.084 1.707l2.454.584c1.332.317 1.8 1.972.832 2.94L11.06 10l3.72 3.72a.75.75 0 1 1-1.06 1.06L10 11.06l-2.204 2.205c-.968.968-2.623.5-2.94-.832l-.584-2.454a3.081 3.081 0 0 0-1.707-2.084l-1.327-.613a1.75 1.75 0 0 1-.504-2.826L4.456.734ZM5.92 1.866a.25.25 0 0 0-.404-.072L1.794 5.516a.25.25 0 0 0 .072.404l1.327.613A4.582 4.582 0 0 1 5.73 9.63l.584 2.454a.25.25 0 0 0 .42.119L9.47 9.47l.53-.53 2.203-2.204a.25.25 0 0 0-.119-.42l-2.454-.584a4.582 4.582 0 0 1-3.098-2.539L5.92 1.866Z"/></svg>',
+    globe: '<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" focusable="false"><path d="M8 0a8 8 0 1 1 0 16A8 8 0 0 1 8 0ZM5.78 8.75a9.64 9.64 0 0 0 1.363 4.177c.255.426.542.832.857 1.215.245-.296.551-.705.857-1.215A9.64 9.64 0 0 0 10.22 8.75Zm4.44-1.5a9.64 9.64 0 0 0-1.363-4.177c-.307-.51-.612-.919-.857-1.215a9.927 9.927 0 0 0-.857 1.215A9.64 9.64 0 0 0 5.78 7.25Zm-5.944 1.5H1.543a6.507 6.507 0 0 0 4.666 5.5c-.123-.181-.24-.365-.352-.552-.715-1.192-1.437-2.874-1.581-4.948Zm-2.733-1.5h2.733c.144-2.074.866-3.756 1.58-4.948.12-.197.237-.381.353-.552a6.507 6.507 0 0 0-4.666 5.5Zm10.181 1.5c-.144 2.074-.866 3.756-1.58 4.948-.12.197-.237.381-.353.552a6.507 6.507 0 0 0 4.666-5.5Zm2.733-1.5a6.507 6.507 0 0 0-4.666-5.5c.123.181.24.365.353.552.714 1.192 1.436 2.874 1.58 4.948Z"/></svg>',
   };
 
   function postIpc(action, payload = {}) {
@@ -342,10 +446,11 @@
     const prefix = state.dirty ? "● " : "";
     const mode = state.config.title_bar_path || "filename";
     if (mode === "hidden") return `${prefix}CaelMark`;
+    const docFallback = tStr("caelmark.tabs.document_fallback", null, "Document");
     const label =
       mode === "full_path"
-        ? state.file_path || state.file_name || "Document"
-        : state.file_name || "Document";
+        ? state.file_path || state.file_name || docFallback
+        : state.file_name || docFallback;
     return `CaelMark - ${prefix}${label}`;
   }
 
@@ -466,10 +571,12 @@
         return;
       }
     }
+    const imagesText = tStr("caelmark.count.remote_images", { count: blockedCount }, `${blockedCount} remote ${blockedCount === 1 ? "image" : "images"}`);
+    const bannerMsg = tStr("caelmark.banner.remote_images", { images: imagesText }, `${imagesText} blocked by Strict Offline Mode.`);
     banner.innerHTML = `
-      <span class="remote-img-text">${blockedCount} remote ${blockedCount === 1 ? "image" : "images"} blocked by Strict Offline Mode.</span>
+      <span class="remote-img-text">${escapeHtml(bannerMsg)}</span>
       <div class="conflict-actions">
-        <button class="tb-btn" id="remote-img-allow-btn" type="button">Allow for this tab</button>
+        <button class="tb-btn" id="remote-img-allow-btn" type="button">${escapeHtml(tStr("caelmark.banner.allow_for_tab", null, "Allow for this tab"))}</button>
       </div>
     `;
     banner.querySelector("#remote-img-allow-btn")?.addEventListener("click", () => {
@@ -478,9 +585,7 @@
         ...editorPayloadFields(),
       });
     });
-    announce(
-      `${blockedCount} remote ${blockedCount === 1 ? "image" : "images"} blocked by Strict Offline Mode.`
-    );
+    announce(bannerMsg);
   }
 
   function renderConflictBanner() {
@@ -501,11 +606,11 @@
       }
     }
     banner.innerHTML = `
-      <span class="conflict-text">This file changed on disk while you have unsaved edits.</span>
+      <span class="conflict-text">${escapeHtml(tStr("caelmark.banner.conflict", null, "This file changed on disk while you have unsaved edits."))}</span>
       <div class="conflict-actions">
-        <button class="tb-btn" id="conflict-diff-btn" type="button">View Diff</button>
-        <button class="tb-btn conflict-btn-reload" id="conflict-reload-btn" type="button">Reload from disk</button>
-        <button class="tb-btn" id="conflict-keep-btn" type="button">Keep my edits</button>
+        <button class="tb-btn" id="conflict-diff-btn" type="button">${escapeHtml(tStr("caelmark.banner.view_diff", null, "View Diff"))}</button>
+        <button class="tb-btn conflict-btn-reload" id="conflict-reload-btn" type="button">${escapeHtml(tStr("caelmark.banner.reload_disk", null, "Reload from disk"))}</button>
+        <button class="tb-btn" id="conflict-keep-btn" type="button">${escapeHtml(tStr("caelmark.banner.keep_edits", null, "Keep my edits"))}</button>
       </div>
     `;
     banner.querySelector("#conflict-diff-btn")?.addEventListener("click", () => {
@@ -566,7 +671,7 @@
 
   function renderProseDiffHtml(prose) {
     if (!prose || typeof prose.html !== "string" || !prose.html.trim()) {
-      return `<div class="diff-empty">No differences found.</div>`;
+      return `<div class="diff-empty">${escapeHtml(tStr("caelmark.diff.no_differences", null, "No differences found."))}</div>`;
     }
     return `<div class="diff-prose markdown-body">${prose.html}</div>`;
   }
@@ -601,23 +706,25 @@
     const swapped = !!payload.swap;
     const summary = payload.summary || { added: 0, removed: 0, truncated: false, lines: [] };
     const prose = payload.prose || null;
-    const leftLabel = payload.left_label || "Baseline";
-    const rightLabel = payload.right_label || payload.title || state.file_name || "Current";
+    const leftLabel = payload.left_label || tStr("caelmark.diff.baseline_fallback", null, "Baseline");
+    const rightLabel = payload.right_label || payload.title || state.file_name || tStr("caelmark.diff.current_fallback", null, "Current");
     const otherTabs = (state.tabs || []).filter((t) => !t.active);
 
-    let titleText = `Compare — ${payload.title || state.file_name}`;
+    const diffName = payload.title || state.file_name;
+    let titleText = tStr("caelmark.diff.title_compare", { name: diffName }, `Compare — ${diffName}`);
     if (mode === "conflict") {
-      titleText = `External Changes Diff — ${payload.title || state.file_name}`;
+      titleText = tStr("caelmark.diff.title_conflict", { name: diffName }, `External Changes Diff — ${diffName}`);
     }
 
     const subtitleText =
       mode === "conflict" && payload.disk_missing
-        ? "File was deleted on disk. Comparing empty (−) against your in-memory edits (+)."
+        ? tStr("caelmark.diff.disk_missing", null, "File was deleted on disk. Comparing empty (−) against your in-memory edits (+).")
         : `${leftLabel} (−)  →  ${rightLabel} (+)`;
 
-    let statHtml = `<span class="diff-stat-pill"><span class="diff-stat-add">+${safeInt(summary.added, 0)}</span> / <span class="diff-stat-rem">−${safeInt(summary.removed, 0)}</span>${summary.truncated ? " (truncated)" : ""}</span>`;
+    const truncSuffix = ` ${tStr("caelmark.diff.truncated", null, "(truncated)")}`;
+    let statHtml = `<span class="diff-stat-pill" dir="ltr"><span class="diff-stat-add">+${safeInt(summary.added, 0)}</span> / <span class="diff-stat-rem">−${safeInt(summary.removed, 0)}</span>${summary.truncated ? escapeHtml(truncSuffix) : ""}</span>`;
     if (viewKind === "prose" && prose) {
-      statHtml = `<span class="diff-stat-pill"><span class="diff-stat-add">+${safeInt(prose.added_words, 0)}w</span> / <span class="diff-stat-rem">−${safeInt(prose.removed_words, 0)}w</span>${prose.truncated ? " (truncated)" : ""}</span>`;
+      statHtml = `<span class="diff-stat-pill" dir="ltr"><span class="diff-stat-add">+${safeInt(prose.added_words, 0)}w</span> / <span class="diff-stat-rem">−${safeInt(prose.removed_words, 0)}w</span>${prose.truncated ? escapeHtml(truncSuffix) : ""}</span>`;
     }
 
     let bodyHtml = "";
@@ -629,8 +736,8 @@
       const lines = Array.isArray(summary.lines) ? summary.lines : [];
       bodyHtml =
         lines.length === 0
-          ? `<div class="diff-empty">No differences found.</div>`
-          : `<table class="diff-table"><tbody>${lines
+          ? `<div class="diff-empty">${escapeHtml(tStr("caelmark.diff.no_differences", null, "No differences found."))}</div>`
+          : `<table class="diff-table" dir="ltr"><tbody>${lines
               .map((l) => {
                 if (l.kind === "separator") {
                   return `<tr class="diff-row diff-sep"><td class="diff-ln" colspan="2">⋯</td><td class="diff-sign"></td><td class="diff-code">${escapeHtml(l.text || "…")}</td></tr>`;
@@ -650,11 +757,11 @@
         ? `<select class="diff-select" id="diff-tab-select" aria-label="Select open tab to compare">
             ${
               otherTabs.length === 0
-                ? `<option value="">No other open tabs</option>`
+                ? `<option value="">${escapeHtml(tStr("caelmark.diff.no_other_tabs", null, "No other open tabs"))}</option>`
                 : otherTabs
                     .map(
                       (t) =>
-                        `<option value="${t.id}" ${Number(diffState.compareTabId) === Number(t.id) ? "selected" : ""}>${escapeHtml(t.title || "Untitled")}</option>`
+                        `<option value="${t.id}" ${Number(diffState.compareTabId) === Number(t.id) ? "selected" : ""}>${escapeHtml(t.title || tStr("common.tabs.untitled", null, "Untitled"))}</option>`
                     )
                     .join("")
             }
@@ -663,7 +770,7 @@
 
     const filePickHtml =
       baselineKind === "file"
-        ? `<button class="about-btn diff-pick-btn" id="diff-pick-file-btn" type="button">${escapeHtml(diffState.compareFileName || "Choose File…")}</button>`
+        ? `<button class="about-btn diff-pick-btn" id="diff-pick-file-btn" type="button">${escapeHtml(diffState.compareFileName || tStr("caelmark.diff.choose_file", null, "Choose File…"))}</button>`
         : "";
 
     const wasOpen = !modal.classList.contains("hidden");
@@ -680,33 +787,33 @@
             <div class="diff-subtitle">${escapeHtml(subtitleText)} ${statHtml}</div>
           </div>
           <div class="diff-header-actions">
-            ${mode === "conflict" && !payload.disk_missing ? '<button class="about-btn" id="diff-reload-btn" type="button">Reload from disk</button>' : ""}
-            ${state.dirty ? '<button class="about-btn about-btn-primary" id="diff-save-btn" type="button">Save</button>' : ""}
-            <button class="tb-btn" id="diff-close-btn" type="button" title="Close (Esc)" aria-label="Close compare overlay">✕</button>
+            ${mode === "conflict" && !payload.disk_missing ? `<button class="about-btn" id="diff-reload-btn" type="button">${escapeHtml(tStr("caelmark.banner.reload_disk", null, "Reload from disk"))}</button>` : ""}
+            ${state.dirty ? `<button class="about-btn about-btn-primary" id="diff-save-btn" type="button">${escapeHtml(tStr("common.dialog.save", null, "Save"))}</button>` : ""}
+            <button class="tb-btn" id="diff-close-btn" type="button" title="Close (Esc)" aria-label="${escapeHtml(tStr("caelmark.a11y.close_compare", null, "Close compare overlay"))}">✕</button>
           </div>
         </div>
-        <div class="diff-toolbar" role="toolbar" aria-label="Compare controls">
+        <div class="diff-toolbar" role="toolbar" aria-label="${escapeHtml(tStr("caelmark.a11y.compare_controls", null, "Compare controls"))}">
           <div class="diff-toolbar-group">
             <label class="sr-only" for="diff-baseline-select">Compare baseline</label>
             <select class="diff-select" id="diff-baseline-select" aria-label="Compare baseline">
-              <option value="unsaved" ${baselineKind === "unsaved" ? "selected" : ""}>Unsaved vs. Saved</option>
-              <option value="git_head" ${baselineKind === "git_head" ? "selected" : ""}>Current vs. Git HEAD</option>
-              <option value="tab" ${baselineKind === "tab" ? "selected" : ""}>Compare with Open Tab…</option>
-              <option value="file" ${baselineKind === "file" ? "selected" : ""}>Compare with File…</option>
-              ${mode === "conflict" ? `<option value="conflict" ${baselineKind === "conflict" ? "selected" : ""}>On Disk vs. Unsaved</option>` : ""}
+              <option value="unsaved" ${baselineKind === "unsaved" ? "selected" : ""}>${escapeHtml(tStr("caelmark.diff.baseline_unsaved", null, "Unsaved vs. Saved"))}</option>
+              <option value="git_head" ${baselineKind === "git_head" ? "selected" : ""}>${escapeHtml(tStr("caelmark.diff.baseline_git_head", null, "Current vs. Git HEAD"))}</option>
+              <option value="tab" ${baselineKind === "tab" ? "selected" : ""}>${escapeHtml(tStr("caelmark.diff.baseline_tab", null, "Compare with Open Tab…"))}</option>
+              <option value="file" ${baselineKind === "file" ? "selected" : ""}>${escapeHtml(tStr("caelmark.diff.baseline_file", null, "Compare with File…"))}</option>
+              ${mode === "conflict" ? `<option value="conflict" ${baselineKind === "conflict" ? "selected" : ""}>${escapeHtml(tStr("caelmark.diff.baseline_conflict", null, "On Disk vs. Unsaved"))}</option>` : ""}
             </select>
             ${tabSelectHtml}
             ${filePickHtml}
-            <button class="about-btn diff-swap-btn" id="diff-swap-btn" type="button" title="Swap left and right sides" aria-label="Swap comparison sides" aria-pressed="${swapped ? "true" : "false"}">⇄ Swap</button>
+            <button class="about-btn diff-swap-btn" id="diff-swap-btn" type="button" title="${escapeHtml(tStr("caelmark.diff.swap_title", null, "Swap left and right sides"))}" aria-label="${escapeHtml(tStr("caelmark.diff.swap_title", null, "Swap comparison sides"))}" aria-pressed="${swapped ? "true" : "false"}">⇄ ${escapeHtml(tStr("caelmark.diff.swap", null, "Swap"))}</button>
           </div>
           <div class="diff-toolbar-group">
-            <div class="seg-group" role="group" aria-label="Diff view mode">
-              <button class="seg-btn ${viewKind === "raw" ? "active" : ""}" id="diff-view-raw" type="button" aria-pressed="${viewKind === "raw" ? "true" : "false"}">Raw Line Diff</button>
-              <button class="seg-btn ${viewKind === "prose" ? "active" : ""}" id="diff-view-prose" type="button" aria-pressed="${viewKind === "prose" ? "true" : "false"}">Rendered Prose Diff</button>
+            <div class="seg-group" role="group" aria-label="${escapeHtml(tStr("caelmark.a11y.diff_view_mode", null, "Diff view mode"))}">
+              <button class="seg-btn ${viewKind === "raw" ? "active" : ""}" id="diff-view-raw" type="button" aria-pressed="${viewKind === "raw" ? "true" : "false"}">${escapeHtml(tStr("caelmark.diff.mode_raw", null, "Raw Line Diff"))}</button>
+              <button class="seg-btn ${viewKind === "prose" ? "active" : ""}" id="diff-view-prose" type="button" aria-pressed="${viewKind === "prose" ? "true" : "false"}">${escapeHtml(tStr("caelmark.diff.mode_prose", null, "Rendered Prose Diff"))}</button>
             </div>
           </div>
         </div>
-        <div class="diff-body" tabindex="0" aria-label="Diff contents">${bodyHtml}</div>
+        <div class="diff-body" tabindex="0" aria-label="${escapeHtml(tStr("caelmark.a11y.diff_contents", null, "Diff contents"))}">${bodyHtml}</div>
       </div>
     `;
     modal.classList.remove("hidden");
@@ -854,7 +961,9 @@
     const edRect = editorPaneEl.getBoundingClientRect();
     const barRect = bar.getBoundingClientRect();
     if (edRect.width <= 0 || barRect.width <= 0) return;
-    const editorEnd = Math.max(0, Math.min(barRect.width, edRect.right - barRect.left));
+    const editorEnd = isRtl()
+      ? Math.max(0, Math.min(barRect.width, barRect.right - edRect.left))
+      : Math.max(0, Math.min(barRect.width, edRect.right - barRect.left));
     const val = `${editorEnd.toFixed(2)}px`;
     if (val !== lastSbEditorEnd) {
       lastSbEditorEnd = val;
@@ -981,28 +1090,63 @@
           : countNewlines(text);
     const eol = state.line_ending === "crlf" ? "CRLF" : "LF";
     const bom = state.has_bom ? " · UTF-8 BOM" : "";
-    const statusLabel = state.dirty ? "Unsaved" : state.is_untitled ? "Draft" : "Saved";
+    const statusLabel = state.dirty
+      ? tStr("caelmark.status.unsaved", null, "Unsaved")
+      : state.is_untitled
+        ? tStr("caelmark.status.draft", null, "Draft")
+        : tStr("caelmark.status.saved", null, "Saved");
     const statusClass = state.dirty ? "ed-status-dirty" : "ed-status-clean";
 
-    let selStats = "";
+    const lineNum = safeInt(line, 1);
+    const colNum = safeInt(col, 1);
+    const totalNum = safeInt(totalLines, 1);
+    const linesText = tStr("caelmark.count.lines", { count: totalNum }, `${totalNum} lines`);
+    let cursorText;
     if (selLen > 0) {
       const { words: selWords, capped } = countWordsInRange(text, selStart, selEnd);
-      const wordLabel = capped ? `${selWords}+ words` : `${selWords} ${selWords === 1 ? "word" : "words"}`;
-      selStats = ` · ${wordLabel}, ${selLen} chars sel`;
+      const baseWordLabel = tStr(
+        "caelmark.count.words",
+        { count: selWords },
+        `${fmtNum(selWords)} ${selWords === 1 ? "word" : "words"}`
+      );
+      const formattedSel = fmtNum(selWords);
+      const wordLabel = capped
+        ? baseWordLabel.replace(formattedSel, `${formattedSel}+`)
+        : baseWordLabel;
+      const charsText = tStr("caelmark.count.chars", { count: selLen }, `${selLen} chars`);
+      cursorText = tStr(
+        "caelmark.status.cursor_sel",
+        { line: fmtNum(lineNum), col: fmtNum(colNum), words: wordLabel, chars: charsText, lines: linesText },
+        `Ln ${lineNum}, Col ${colNum} · ${wordLabel}, ${charsText} sel · ${linesText}`
+      );
+    } else {
+      cursorText = tStr(
+        "caelmark.status.cursor",
+        { line: fmtNum(lineNum), col: fmtNum(colNum), lines: linesText },
+        `Ln ${lineNum}, Col ${colNum} · ${linesText}`
+      );
     }
-
-    const cursorText = `Ln ${safeInt(line, 1)}, Col ${safeInt(col, 1)}${selStats} · ${safeInt(totalLines, 1)} lines`;
     edStatusLeftEl.textContent = cursorText;
     edStatusLeftEl.title = cursorText;
+    const onLabel = tStr("caelmark.status.on", null, "On");
+    const offLabel = tStr("caelmark.status.off", null, "Off");
     if (edStatusWrapBtn) {
       edStatusWrapBtn.classList.toggle("active", wrap);
       edStatusWrapBtn.setAttribute("aria-pressed", wrap ? "true" : "false");
-      edStatusWrapBtn.textContent = `Wrap: ${wrap ? "On" : "Off"}`;
+      edStatusWrapBtn.textContent = tStr(
+        "caelmark.status.wrap_state",
+        { state: wrap ? onLabel : offLabel },
+        `Wrap: ${wrap ? onLabel : offLabel}`
+      );
     }
     if (edStatusTypewriterBtn) {
       edStatusTypewriterBtn.classList.toggle("active", tw);
       edStatusTypewriterBtn.setAttribute("aria-pressed", tw ? "true" : "false");
-      edStatusTypewriterBtn.textContent = `Typewriter: ${tw ? "On" : "Off"}`;
+      edStatusTypewriterBtn.textContent = tStr(
+        "caelmark.status.typewriter_state",
+        { state: tw ? onLabel : offLabel },
+        `Typewriter: ${tw ? onLabel : offLabel}`
+      );
     }
     if (edStatusDiffBtn) {
       edStatusDiffBtn.classList.toggle("hidden", !state.dirty);
@@ -1749,7 +1893,8 @@
     editorTextarea.scrollTop = prevScroll;
     if (editorGutter) editorGutter.scrollTop = prevScroll;
     runEditorFind(query, false);
-    announce(`Replaced ${count} ${count === 1 ? "occurrence" : "occurrences"}`);
+    const occText = tStr("caelmark.count.occurrences", { count }, `${count} ${count === 1 ? "occurrence" : "occurrences"}`);
+    announce(tStr("caelmark.announce.replaced", { occurrences: occText }, `Replaced ${occText}`));
   }
 
   function wireEditorResizer() {
@@ -1782,7 +1927,8 @@
         if (dragRaf) return;
         dragRaf = requestAnimationFrame(() => {
           dragRaf = 0;
-          const deltaPct = ((pendingClientX - startX) / avail) * 100;
+          const deltaX = isRtl() ? startX - pendingClientX : pendingClientX - startX;
+          const deltaPct = (deltaX / avail) * 100;
           latestRatio = applySplitRatioStyle(startRatio + deltaPct);
         });
       };
@@ -1790,7 +1936,8 @@
         if (dragRaf) {
           cancelAnimationFrame(dragRaf);
           dragRaf = 0;
-          const deltaPct = ((pendingClientX - startX) / avail) * 100;
+          const deltaX = isRtl() ? startX - pendingClientX : pendingClientX - startX;
+          const deltaPct = (deltaX / avail) * 100;
           latestRatio = applySplitRatioStyle(startRatio + deltaPct);
         }
         window.removeEventListener("mousemove", onMove);
@@ -1959,7 +2106,7 @@
       return t.length >= 2 && hasUnescapedPipe(t);
     };
     if (!isTableRow(lines[curIdx])) {
-      showToast("Place the cursor inside a Markdown table to format it.");
+      showToast(tStr("caelmark.toast.table_cursor", null, "Place the cursor inside a Markdown table to format it."));
       return false;
     }
 
@@ -1980,7 +2127,7 @@
       }
     }
     if (headerIdx < 0 || curIdx < headerIdx) {
-      showToast("Table needs a header row followed by a valid GFM separator (e.g. | --- | --- |).");
+      showToast(tStr("caelmark.toast.table_needs_header", null, "Table needs a header row followed by a valid GFM separator (e.g. | --- | --- |)."));
       return false;
     }
     first = headerIdx;
@@ -1990,7 +2137,7 @@
       parsed.push(splitMarkdownTableCells(lines[i]));
     }
     if (parsed.length < 2 || !isSepRow(parsed[1])) {
-      showToast("Second line must be a valid GFM table separator (e.g. | --- | --- |).");
+      showToast(tStr("caelmark.toast.table_invalid_sep", null, "Second line must be a valid GFM table separator (e.g. | --- | --- |)."));
       return false;
     }
 
@@ -2043,7 +2190,7 @@
 
     const outText = formatted.join("\n");
     replaceEditorRange(blockStart, blockEnd, outText, nextCursor, nextCursor);
-    showToast("Formatted Markdown table");
+    showToast(tStr("caelmark.toast.table_formatted", null, "Formatted Markdown table"));
     return true;
   }
 
@@ -2242,7 +2389,7 @@
   function mutateTableAtCursor(op) {
     const info = findTableBoundsAtCursor();
     if (!info || !editorTextarea) {
-      showToast("Place the cursor inside a Markdown table first.");
+      showToast(tStr("caelmark.toast.table_cursor_first", null, "Place the cursor inside a Markdown table first."));
       return false;
     }
     const colCount = Math.max(1, ...info.parsed.map((r) => r.length));
@@ -2260,7 +2407,7 @@
       focusRow = insertAt;
     } else if (op === "del_row") {
       if (info.rowIdx <= 1 || info.parsed.length <= 2) {
-        showToast("Cannot delete the header or separator row.");
+        showToast(tStr("caelmark.toast.table_cannot_del_header", null, "Cannot delete the header or separator row."));
         return false;
       }
       info.parsed.splice(info.rowIdx, 1);
@@ -2272,7 +2419,7 @@
       }
     } else if (op === "del_col") {
       if (colCount <= 1) {
-        showToast("Cannot delete the only remaining column.");
+        showToast(tStr("caelmark.toast.table_cannot_del_last_col", null, "Cannot delete the only remaining column."));
         return false;
       }
       for (let r = 0; r < info.parsed.length; r++) {
@@ -2409,12 +2556,12 @@
     while (out.length > 0 && out[out.length - 1] === "") out.pop();
     const formatted = out.join("\n") + (text.endsWith("\n") && out.length > 0 ? "\n" : "");
     if (formatted === text) {
-      showToast("Markdown is already formatted.");
+      showToast(tStr("caelmark.toast.doc_already_formatted", null, "Markdown is already formatted."));
       return false;
     }
     const prevSel = Math.min(editorTextarea.selectionStart || 0, formatted.length);
     replaceEditorRange(0, text.length, formatted, prevSel, prevSel);
-    showToast("Formatted Markdown document");
+    showToast(tStr("caelmark.toast.doc_formatted", null, "Formatted Markdown document"));
     return true;
   }
 
@@ -2751,7 +2898,7 @@
       if (file) {
         e.preventDefault();
         if (file.size > 15 * 1024 * 1024) {
-          showToast("Image exceeds maximum paste size (15 MB).");
+          showToast(tStr("caelmark.toast.paste_too_large", null, "Image exceeds maximum paste size (15 MB)."));
           return;
         }
         const reader = new FileReader();
@@ -2830,6 +2977,7 @@
 
     editorPaneEl = document.createElement("section");
     editorPaneEl.id = "editor-pane";
+    editorPaneEl.setAttribute("dir", "ltr");
     editorPaneEl.setAttribute("aria-label", "Markdown editor");
     editorPaneEl.innerHTML = `
       <div id="editor-toolbar" role="toolbar" aria-label="Markdown formatting">
@@ -2859,17 +3007,17 @@
       </div>
       <div id="editor-find-bar" class="hidden" role="search" aria-label="Find and replace in editor">
         <div class="ed-find-row">
-          <input id="ed-find-input" type="search" placeholder="Find…" aria-label="Find in editor">
-          <button class="ed-btn" id="ed-find-case" type="button" title="Match case" aria-label="Match case" aria-pressed="false">Aa</button>
+          <input id="ed-find-input" type="search" placeholder="${escapeHtml(tStr("caelmark.find.placeholder", null, "Find…"))}" aria-label="Find in editor">
+          <button class="ed-btn" id="ed-find-case" type="button" title="${escapeHtml(tStr("caelmark.a11y.match_case", null, "Match case"))}" aria-label="${escapeHtml(tStr("caelmark.a11y.match_case", null, "Match case"))}" aria-pressed="false">Aa</button>
           <span id="ed-find-count" role="status" aria-atomic="true">0 / 0</span>
-          <button class="ed-btn" id="ed-find-prev" type="button" title="Previous match" aria-label="Previous match">↑</button>
-          <button class="ed-btn" id="ed-find-next" type="button" title="Next match" aria-label="Next match">↓</button>
-          <button class="ed-btn" id="ed-find-close" type="button" title="Close (Esc)" aria-label="Close find and replace">✕</button>
+          <button class="ed-btn" id="ed-find-prev" type="button" title="${escapeHtml(tStr("caelmark.find.prev_title", null, "Previous match"))}" aria-label="${escapeHtml(tStr("caelmark.a11y.previous_match", null, "Previous match"))}">↑</button>
+          <button class="ed-btn" id="ed-find-next" type="button" title="${escapeHtml(tStr("caelmark.find.next_title", null, "Next match"))}" aria-label="${escapeHtml(tStr("caelmark.a11y.next_match", null, "Next match"))}">↓</button>
+          <button class="ed-btn" id="ed-find-close" type="button" title="${escapeHtml(tStr("caelmark.find.close_title", null, "Close (Esc)"))}" aria-label="${escapeHtml(tStr("caelmark.a11y.close_find_bar", null, "Close find and replace"))}">✕</button>
         </div>
         <div class="ed-replace-row">
-          <input id="ed-replace-input" type="text" placeholder="Replace…" aria-label="Replace with">
-          <button class="ed-btn" id="ed-replace-one" type="button">Replace</button>
-          <button class="ed-btn" id="ed-replace-all" type="button">Replace All</button>
+          <input id="ed-replace-input" type="text" placeholder="${escapeHtml(tStr("caelmark.find.replace_placeholder", null, "Replace…"))}" aria-label="Replace with">
+          <button class="ed-btn" id="ed-replace-one" type="button">${escapeHtml(tStr("caelmark.find.replace", null, "Replace"))}</button>
+          <button class="ed-btn" id="ed-replace-all" type="button">${escapeHtml(tStr("caelmark.find.replace_all", null, "Replace All"))}</button>
         </div>
       </div>
       <div id="editor-body">
@@ -3221,7 +3369,9 @@
     if (skipLink) {
       skipLink.setAttribute("href", viewMode === "edit" ? "#editor-textarea" : "#reader-pane");
       skipLink.textContent =
-        viewMode === "edit" ? "Skip to Markdown editor" : "Skip to document content";
+        viewMode === "edit"
+          ? "Skip to Markdown editor"
+          : tStr("caelmark.a11y.skip_to_document", null, "Skip to document content");
     }
     if (viewMode !== "read") {
       ensureSyntaxCssLoaded();
@@ -3502,15 +3652,14 @@
         : null;
     const cfg = state.config;
     const zoomPercent = safeInt(cfg.zoom_percent, 100);
-    const themeLabel =
-      cfg.theme === "light" ? "Light" : cfg.theme === "dark" ? "Dark" : "System";
+    const themeLabel = themeModeLabel(cfg.theme || "system");
 
     const menuButtons = `
-      <button class="tb-btn tb-menu-btn ${activePopover?.kind === "menu_file" ? "active" : ""}" id="btn-menu-file" type="button" aria-haspopup="menu" aria-expanded="${activePopover?.kind === "menu_file" ? "true" : "false"}">File</button>
-      <button class="tb-btn tb-menu-btn ${activePopover?.kind === "menu_edit" ? "active" : ""}" id="btn-menu-edit" type="button" aria-haspopup="menu" aria-expanded="${activePopover?.kind === "menu_edit" ? "true" : "false"}">Edit</button>
-      <button class="tb-btn tb-menu-btn ${activePopover?.kind === "menu_view" ? "active" : ""}" id="btn-menu-view" type="button" aria-haspopup="menu" aria-expanded="${activePopover?.kind === "menu_view" ? "true" : "false"}">View</button>
-      <button class="tb-btn tb-menu-btn" id="btn-menu-commands" type="button" title="Command Palette (Ctrl+K)" aria-haspopup="dialog">Commands</button>
-      <button class="tb-btn tb-menu-btn" id="btn-menu-about" type="button" aria-haspopup="dialog">About</button>
+      <button class="tb-btn tb-menu-btn ${activePopover?.kind === "menu_file" ? "active" : ""}" id="btn-menu-file" type="button" aria-haspopup="menu" aria-expanded="${activePopover?.kind === "menu_file" ? "true" : "false"}">${escapeHtml(tStr("caelmark.menu.file", null, "File"))}</button>
+      <button class="tb-btn tb-menu-btn ${activePopover?.kind === "menu_edit" ? "active" : ""}" id="btn-menu-edit" type="button" aria-haspopup="menu" aria-expanded="${activePopover?.kind === "menu_edit" ? "true" : "false"}">${escapeHtml(tStr("caelmark.menu.edit", null, "Edit"))}</button>
+      <button class="tb-btn tb-menu-btn ${activePopover?.kind === "menu_view" ? "active" : ""}" id="btn-menu-view" type="button" aria-haspopup="menu" aria-expanded="${activePopover?.kind === "menu_view" ? "true" : "false"}">${escapeHtml(tStr("caelmark.menu.view", null, "View"))}</button>
+      <button class="tb-btn tb-menu-btn" id="btn-menu-commands" type="button" title="${escapeHtml(tStr("common.toolbar.commands_title", null, "Command Palette (Ctrl+K)"))}" aria-haspopup="dialog">${escapeHtml(tStr("common.toolbar.commands", null, "Commands"))}</button>
+      <button class="tb-btn tb-menu-btn" id="btn-menu-about" type="button" aria-haspopup="dialog">${escapeHtml(tStr("common.toolbar.about", null, "About"))}</button>
     `;
 
     const leftHtml = state.is_empty
@@ -3518,35 +3667,36 @@
       : `<div class="tb-group">
            ${menuButtons}
            <span class="tb-sep" aria-hidden="true"></span>
-           <button class="tb-btn" id="btn-back" type="button" ${state.can_back ? "" : "disabled"} title="Back (Alt+Left)" aria-label="Back">${ICONS.back}</button>
-           <button class="tb-btn" id="btn-fwd" type="button" ${state.can_forward ? "" : "disabled"} title="Forward (Alt+Right)" aria-label="Forward">${ICONS.fwd}</button>
-           <button class="tb-btn" id="btn-reload" type="button" ${state.file_path ? "" : "disabled"} title="Reload (Ctrl+R)" aria-label="Reload document">${ICONS.reload}</button>
-           <button class="tb-btn ${cfg.toc_open ? "active" : ""}" id="btn-toc" type="button" title="Outline (Ctrl+Shift+O)" aria-label="Outline" aria-pressed="${cfg.toc_open ? "true" : "false"}">${ICONS.toc}</button>
+           <button class="tb-btn" id="btn-back" type="button" ${state.can_back ? "" : "disabled"} title="${escapeHtml(tStr("caelmark.toolbar.back_title", null, "Back (Alt+Left)"))}" aria-label="${escapeHtml(tStr("caelmark.toolbar.back", null, "Back"))}">${ICONS.back}</button>
+           <button class="tb-btn" id="btn-fwd" type="button" ${state.can_forward ? "" : "disabled"} title="${escapeHtml(tStr("caelmark.toolbar.forward_title", null, "Forward (Alt+Right)"))}" aria-label="${escapeHtml(tStr("caelmark.toolbar.forward", null, "Forward"))}">${ICONS.fwd}</button>
+           <button class="tb-btn" id="btn-reload" type="button" ${state.file_path ? "" : "disabled"} title="${escapeHtml(tStr("caelmark.toolbar.reload_title", null, "Reload (Ctrl+R)"))}" aria-label="${escapeHtml(tStr("caelmark.toolbar.reload", null, "Reload document"))}">${ICONS.reload}</button>
+           <button class="tb-btn ${cfg.toc_open ? "active" : ""}" id="btn-toc" type="button" title="${escapeHtml(tStr("caelmark.toolbar.outline_title", null, "Outline (Ctrl+Shift+O)"))}" aria-label="${escapeHtml(tStr("caelmark.toolbar.outline", null, "Outline"))}" aria-pressed="${cfg.toc_open ? "true" : "false"}">${ICONS.toc}</button>
          </div>`;
 
     const modeSwitcherHtml = state.is_empty
       ? ""
-      : `<div class="mode-group" role="group" aria-label="View mode">
-           <button class="tb-btn mode-btn ${viewMode === "read" ? "active" : ""}" id="btn-mode-read" type="button" title="Read Mode (Ctrl+E to cycle)" aria-pressed="${viewMode === "read" ? "true" : "false"}">Read</button>
-           <button class="tb-btn mode-btn ${viewMode === "split" ? "active" : ""}" id="btn-mode-split" type="button" title="Split Editor &amp; Preview (Ctrl+E to cycle)" aria-pressed="${viewMode === "split" ? "true" : "false"}">Split</button>
-           <button class="tb-btn mode-btn ${viewMode === "edit" ? "active" : ""}" id="btn-mode-edit" type="button" title="Edit Mode (Ctrl+E to cycle)" aria-pressed="${viewMode === "edit" ? "true" : "false"}">Edit</button>
+      : `<div class="mode-group" role="group" aria-label="${escapeHtml(tStr("caelmark.a11y.view_mode", null, "View mode"))}">
+           <button class="tb-btn mode-btn ${viewMode === "read" ? "active" : ""}" id="btn-mode-read" type="button" title="${escapeHtml(tStr("caelmark.toolbar.mode_read_title", null, "Read Mode (Ctrl+E to cycle)"))}" aria-pressed="${viewMode === "read" ? "true" : "false"}">${escapeHtml(tStr("caelmark.toolbar.mode_read", null, "Read"))}</button>
+           <button class="tb-btn mode-btn ${viewMode === "split" ? "active" : ""}" id="btn-mode-split" type="button" title="${escapeHtml(tStr("caelmark.toolbar.mode_split_title", null, "Split Editor & Preview (Ctrl+E to cycle)"))}" aria-pressed="${viewMode === "split" ? "true" : "false"}">${escapeHtml(tStr("caelmark.toolbar.mode_split", null, "Split"))}</button>
+           <button class="tb-btn mode-btn ${viewMode === "edit" ? "active" : ""}" id="btn-mode-edit" type="button" title="${escapeHtml(tStr("caelmark.toolbar.mode_edit_title", null, "Edit Mode (Ctrl+E to cycle)"))}" aria-pressed="${viewMode === "edit" ? "true" : "false"}">${escapeHtml(tStr("caelmark.toolbar.mode_edit", null, "Edit"))}</button>
          </div>`;
+    const saveText = tStr("caelmark.toolbar.save", null, "Save");
     const showSaveBtn = !state.is_empty && (viewMode !== "read" || state.dirty);
     const saveBtnHtml = showSaveBtn
-      ? `<button class="tb-btn ${state.dirty ? "tb-save-dirty" : ""}" id="btn-save" type="button" title="Save (Ctrl+S)" aria-label="${state.dirty ? "Save unsaved changes" : "Save"}">${state.dirty ? "Save ●" : "Save"}</button>`
+      ? `<button class="tb-btn ${state.dirty ? "tb-save-dirty" : ""}" id="btn-save" type="button" title="${escapeHtml(tStr("caelmark.toolbar.save_title", null, "Save (Ctrl+S)"))}" aria-label="${escapeHtml(state.dirty ? tStr("caelmark.toolbar.save_unsaved_aria", null, "Save unsaved changes") : saveText)}">${escapeHtml(state.dirty ? `${saveText} ●` : saveText)}</button>`
       : "";
 
     const rightHtml = `<div class="tb-group">
       ${modeSwitcherHtml}
       ${saveBtnHtml}
-      ${state.is_empty || viewMode !== "read" ? "" : `<button class="tb-btn ${sourceMode ? "active" : ""}" id="btn-source" type="button" title="View Source (Ctrl+U)" aria-pressed="${sourceMode ? "true" : "false"}">${ICONS.code}<span>Source</span></button>`}
-      <div class="zoom-group" role="group" aria-label="Zoom">
-        <button class="tb-btn" id="btn-zoom-out" type="button" title="Zoom Out (Ctrl+-)" aria-label="Zoom out">−</button>
-        <button class="tb-btn" id="btn-zoom-reset" type="button" title="Reset Zoom (Ctrl+0)" aria-label="Reset zoom, ${zoomPercent}%">${zoomPercent}%</button>
-        <button class="tb-btn" id="btn-zoom-in" type="button" title="Zoom In (Ctrl+=)" aria-label="Zoom in">+</button>
+      ${state.is_empty || viewMode !== "read" ? "" : `<button class="tb-btn ${sourceMode ? "active" : ""}" id="btn-source" type="button" title="${escapeHtml(tStr("caelmark.toolbar.source_title", null, "View Source (Ctrl+U)"))}" aria-pressed="${sourceMode ? "true" : "false"}">${ICONS.code}<span>${escapeHtml(tStr("caelmark.toolbar.source", null, "Source"))}</span></button>`}
+      <div class="zoom-group" role="group" aria-label="${escapeHtml(tStr("common.toolbar.zoom_aria", null, "Zoom"))}">
+        <button class="tb-btn" id="btn-zoom-out" type="button" title="${escapeHtml(tStr("common.toolbar.zoom_out_title", null, "Zoom Out (Ctrl+-)"))}" aria-label="${escapeHtml(tStr("common.toolbar.zoom_out_aria", null, "Zoom out"))}">−</button>
+        <button class="tb-btn" id="btn-zoom-reset" type="button" title="${escapeHtml(tStr("common.toolbar.zoom_reset_title", null, "Reset Zoom (Ctrl+0)"))}" aria-label="${escapeHtml(tStr("common.toolbar.zoom_reset_aria", { percent: fmtNum(zoomPercent) }, `Reset zoom, ${zoomPercent}%`))}">${escapeHtml(`${fmtNum(zoomPercent)}%`)}</button>
+        <button class="tb-btn" id="btn-zoom-in" type="button" title="${escapeHtml(tStr("common.toolbar.zoom_in_title", null, "Zoom In (Ctrl+=)"))}" aria-label="${escapeHtml(tStr("common.toolbar.zoom_in_aria", null, "Zoom in"))}">+</button>
       </div>
-      <button class="tb-btn" id="btn-theme" type="button" title="Cycle Theme (Ctrl+Shift+T)" aria-label="Theme: ${themeLabel}. Cycle theme mode">${ICONS.sun}<span>${themeLabel}</span></button>
-      <button class="tb-btn ${cfg.always_on_top ? "active" : ""}" id="btn-pin" type="button" title="Always on Top (Ctrl+Shift+P)" aria-label="Always on top" aria-pressed="${cfg.always_on_top ? "true" : "false"}">${ICONS.pin}</button>
+      <button class="tb-btn" id="btn-theme" type="button" title="${escapeHtml(tStr("common.toolbar.theme_cycle_title", null, "Cycle Theme (Ctrl+Shift+T)"))}" aria-label="${escapeHtml(tStr("common.toolbar.theme_cycle_aria", { mode: themeLabel }, `Theme: ${themeLabel}. Cycle theme mode`))}">${ICONS.sun}<span>${escapeHtml(themeLabel)}</span></button>
+      <button class="tb-btn ${cfg.always_on_top ? "active" : ""}" id="btn-pin" type="button" title="${escapeHtml(tStr("common.toolbar.always_on_top_title", null, "Always on Top (Ctrl+Shift+P)"))}" aria-label="${escapeHtml(tStr("common.toolbar.always_on_top_aria", null, "Always on top"))}" aria-pressed="${cfg.always_on_top ? "true" : "false"}">${ICONS.pin}</button>
     </div>`;
 
     tb.innerHTML = leftHtml + rightHtml;
@@ -3583,7 +3733,11 @@
       if (state.is_empty) return;
       const next = !state.config.toc_open;
       updateConfig({ toc_open: next });
-      announce(next ? "Sidebar shown" : "Sidebar hidden");
+      announce(
+        next
+          ? tStr("caelmark.announce.sidebar_shown", null, "Sidebar shown")
+          : tStr("caelmark.announce.sidebar_hidden", null, "Sidebar hidden")
+      );
     });
     on("btn-mode-read", () => setViewMode("read"));
     on("btn-mode-split", () => setViewMode("split"));
@@ -3684,25 +3838,27 @@
     }
     bar.classList.remove("hidden");
     const controlsId = state.is_empty ? "empty-state" : viewMode === "edit" ? "editor-pane" : "reader-pane";
+    const unsavedSr = tStr("common.tabs.unsaved_sr", null, " (unsaved changes)");
+    const closeTitle = tStr("common.tabs.close_title", null, "Close Tab (Ctrl+W)");
     const itemsHtml = tabs
       .map((t) => {
         const tabId = safeInt(t.id, 0);
         const tooltip = t.file_path || t.title;
         const dirtyDot = t.dirty
-          ? '<span class="tab-dirty-dot" aria-hidden="true">●</span><span class="sr-only"> (unsaved changes)</span>'
+          ? `<span class="tab-dirty-dot" aria-hidden="true">●</span><span class="sr-only">${escapeHtml(unsavedSr)}</span>`
           : "";
         const closeLabel = t.dirty
-          ? `Close ${escapeHtml(t.title)} (unsaved changes)`
-          : `Close ${escapeHtml(t.title)}`;
+          ? tStr("common.tabs.close_unsaved_aria", { title: t.title }, `Close ${t.title} (unsaved changes)`)
+          : tStr("common.tabs.close_aria", { title: t.title }, `Close ${t.title}`);
         return `<div class="tab-wrapper ${t.active ? "active" : ""}" data-wrap-tab-id="${tabId}">
           <button class="tab-item ${t.active ? "active" : ""}" data-tab-id="${tabId}" type="button" role="tab" aria-selected="${t.active ? "true" : "false"}" aria-controls="${controlsId}" aria-keyshortcuts="Delete Control+W" tabindex="${t.active ? "0" : "-1"}" title="${escapeHtml(tooltip)}">
             ${dirtyDot}<span class="tab-title">${escapeHtml(t.title)}</span>
           </button>
-          ${tabs.length >= 2 ? `<button class="tab-close" type="button" tabindex="-1" data-close-id="${tabId}" title="Close Tab (Ctrl+W)" aria-label="${closeLabel}">×</button>` : ""}
+          ${tabs.length >= 2 ? `<button class="tab-close" type="button" tabindex="-1" data-close-id="${tabId}" title="${escapeHtml(closeTitle)}" aria-label="${escapeHtml(closeLabel)}">×</button>` : ""}
         </div>`;
       })
       .join("");
-    bar.innerHTML = `${itemsHtml}<button class="tab-add-btn" id="btn-new-tab" type="button" title="New Tab (Ctrl+T)" aria-label="New tab">+</button>`;
+    bar.innerHTML = `${itemsHtml}<button class="tab-add-btn" id="btn-new-tab" type="button" title="${escapeHtml(tStr("common.tabs.new_tab_title", null, "New Tab (Ctrl+T)"))}" aria-label="${escapeHtml(tStr("common.tabs.new_tab_aria", null, "New tab"))}">+</button>`;
 
     const tabWrappers = Array.from(bar.querySelectorAll(".tab-wrapper"));
     const tabEls = Array.from(bar.querySelectorAll(".tab-item"));
@@ -3902,8 +4058,11 @@
       document.documentElement.style.setProperty("--zoom-scale", String(next / 100));
       const resetBtn = document.getElementById("btn-zoom-reset");
       if (resetBtn) {
-        resetBtn.textContent = `${next}%`;
-        resetBtn.setAttribute("aria-label", `Reset zoom, ${next}%`);
+        resetBtn.textContent = `${fmtNum(next)}%`;
+        resetBtn.setAttribute(
+          "aria-label",
+          tStr("common.toolbar.zoom_reset_aria", { percent: fmtNum(next) }, `Reset zoom, ${next}%`)
+        );
       }
       if (zoomIpcDebounceTimer) clearTimeout(zoomIpcDebounceTimer);
       zoomIpcDebounceTimer = setTimeout(() => {
@@ -3930,7 +4089,7 @@
     const idx = order.indexOf(state.config.theme || "system");
     const next = order[(idx + 1) % order.length];
     updateConfig({ theme: next });
-    const label = next === "light" ? "Light" : next === "dark" ? "Dark" : "System";
+    const label = themeModeLabel(next);
     announce(`Theme mode: ${label}`);
   }
 
@@ -3957,7 +4116,7 @@
       } else if (tabName === "search") {
         announce("Workspace search shown");
       } else if (tabName === "links") {
-        announce("Links audit shown");
+        announce(tStr("caelmark.announce.links_audit_shown", null, "Links audit shown"));
       } else {
         announce("Outline shown");
       }
@@ -4015,14 +4174,16 @@
         if (dragRaf) return;
         dragRaf = requestAnimationFrame(() => {
           dragRaf = 0;
-          latestWidth = applyLiveWidth(startWidth + (pendingClientX - startX));
+          const deltaX = isRtl() ? startX - pendingClientX : pendingClientX - startX;
+          latestWidth = applyLiveWidth(startWidth + deltaX);
         });
       };
       const onUp = () => {
         if (dragRaf) {
           cancelAnimationFrame(dragRaf);
           dragRaf = 0;
-          latestWidth = applyLiveWidth(startWidth + (pendingClientX - startX));
+          const deltaX = isRtl() ? startX - pendingClientX : pendingClientX - startX;
+          latestWidth = applyLiveWidth(startWidth + deltaX);
         }
         window.removeEventListener("mousemove", onMove);
         window.removeEventListener("mouseup", onUp);
@@ -4134,10 +4295,11 @@
     if (!anchor) return;
     const rect = anchor.getBoundingClientRect();
     const popRect = pop.getBoundingClientRect();
-    let left = rect.left;
+    let left = isRtl() ? rect.right - popRect.width : rect.left;
     if (left + popRect.width > window.innerWidth - 10) {
       left = Math.max(10, rect.right - popRect.width);
     }
+    if (left < 10) left = 10;
     pop.style.left = `${left}px`;
     pop.style.top = `${Math.max(40, rect.bottom + 4)}px`;
   }
@@ -4193,31 +4355,31 @@
         })
         .join("");
       const recentsHeader = recents
-        ? `<div class="recent-header-row"><span class="menu-section-title">Recent Files</span></div>${recents}<button class="menu-item" id="fm-clear-recent" type="button" role="menuitem"><span>Clear Recent Files</span></button>`
+        ? `<div class="recent-header-row"><span class="menu-section-title">${escapeHtml(tStr("caelmark.menu.recent_files", null, "Recent Files"))}</span></div>${recents}<button class="menu-item" id="fm-clear-recent" type="button" role="menuitem"><span>${escapeHtml(tStr("caelmark.menu.clear_recent_files", null, "Clear Recent Files"))}</span></button>`
         : "";
       const tabs = state.tabs || [];
       pop.innerHTML = `
-        <button class="menu-item" id="fm-new-doc" type="button" role="menuitem" aria-keyshortcuts="Control+N"><span>New Document</span><span class="menu-shortcut" aria-hidden="true">Ctrl+N</span></button>
-        <button class="menu-item" id="fm-open" type="button" role="menuitem" aria-keyshortcuts="Control+O"><span>Open File…</span><span class="menu-shortcut" aria-hidden="true">Ctrl+O</span></button>
-        <button class="menu-item" id="fm-new-tab" type="button" role="menuitem" aria-keyshortcuts="Control+T"><span>New Tab</span><span class="menu-shortcut" aria-hidden="true">Ctrl+T</span></button>
+        <button class="menu-item" id="fm-new-doc" type="button" role="menuitem" aria-keyshortcuts="Control+N"><span>${escapeHtml(tStr("caelmark.menu.new_document", null, "New Document"))}</span><span class="menu-shortcut" aria-hidden="true">Ctrl+N</span></button>
+        <button class="menu-item" id="fm-open" type="button" role="menuitem" aria-keyshortcuts="Control+O"><span>${escapeHtml(tStr("caelmark.menu.open_file", null, "Open File…"))}</span><span class="menu-shortcut" aria-hidden="true">Ctrl+O</span></button>
+        <button class="menu-item" id="fm-new-tab" type="button" role="menuitem" aria-keyshortcuts="Control+T"><span>${escapeHtml(tStr("caelmark.menu.new_tab", null, "New Tab"))}</span><span class="menu-shortcut" aria-hidden="true">Ctrl+T</span></button>
         ${!state.is_empty ? `
           <div class="menu-divider" role="separator"></div>
-          <button class="menu-item" id="fm-save" type="button" role="menuitem" aria-keyshortcuts="Control+S"><span>Save</span><span class="menu-shortcut" aria-hidden="true">Ctrl+S</span></button>
-          <button class="menu-item" id="fm-save-as" type="button" role="menuitem" aria-keyshortcuts="Control+Shift+S"><span>Save As…</span><span class="menu-shortcut" aria-hidden="true">Ctrl+Shift+S</span></button>
+          <button class="menu-item" id="fm-save" type="button" role="menuitem" aria-keyshortcuts="Control+S"><span>${escapeHtml(tStr("caelmark.menu.save", null, "Save"))}</span><span class="menu-shortcut" aria-hidden="true">Ctrl+S</span></button>
+          <button class="menu-item" id="fm-save-as" type="button" role="menuitem" aria-keyshortcuts="Control+Shift+S"><span>${escapeHtml(tStr("caelmark.menu.save_as", null, "Save As…"))}</span><span class="menu-shortcut" aria-hidden="true">Ctrl+Shift+S</span></button>
         ` : ""}
-        ${tabs.length >= 2 ? `<button class="menu-item" id="fm-close-tab" type="button" role="menuitem" aria-keyshortcuts="Control+W"><span>Close Tab</span><span class="menu-shortcut" aria-hidden="true">Ctrl+W</span></button>` : ""}
+        ${tabs.length >= 2 ? `<button class="menu-item" id="fm-close-tab" type="button" role="menuitem" aria-keyshortcuts="Control+W"><span>${escapeHtml(tStr("caelmark.menu.close_tab", null, "Close Tab"))}</span><span class="menu-shortcut" aria-hidden="true">Ctrl+W</span></button>` : ""}
         ${!state.is_empty ? `<div class="menu-divider" role="separator"></div>
-          ${state.file_path ? `<button class="menu-item" id="fm-reveal" type="button" role="menuitem"><span>Reveal in ${fileManagerLabel}</span></button>` : ""}
-          <button class="menu-item" id="fm-export-html" type="button" role="menuitem"><span>Export Standalone HTML…</span></button>
-          <button class="menu-item" id="fm-export-portable" type="button" role="menuitem"><span>Export Portable HTML (Inline Images)…</span></button>
-          <button class="menu-item" id="fm-print" type="button" role="menuitem" aria-keyshortcuts="Control+P"><span>Print / Save as PDF…</span><span class="menu-shortcut" aria-hidden="true">Ctrl+P</span></button>` : ""}
+          ${state.file_path ? `<button class="menu-item" id="fm-reveal" type="button" role="menuitem"><span>${escapeHtml(tStr("caelmark.menu.reveal_in", { manager: fileManagerLabel }, `Reveal in ${fileManagerLabel}`))}</span></button>` : ""}
+          <button class="menu-item" id="fm-export-html" type="button" role="menuitem"><span>${escapeHtml(tStr("caelmark.menu.export_html", null, "Export Standalone HTML…"))}</span></button>
+          <button class="menu-item" id="fm-export-portable" type="button" role="menuitem"><span>${escapeHtml(tStr("caelmark.menu.export_portable_html", null, "Export Portable HTML (Inline Images)…"))}</span></button>
+          <button class="menu-item" id="fm-print" type="button" role="menuitem" aria-keyshortcuts="Control+P"><span>${escapeHtml(tStr("caelmark.menu.print_pdf", null, "Print / Save as PDF…"))}</span><span class="menu-shortcut" aria-hidden="true">Ctrl+P</span></button>` : ""}
         ${recentsHeader ? `<div class="menu-divider" role="separator"></div>${recentsHeader}` : ""}
         <div class="menu-divider" role="separator"></div>
-        <button class="menu-item" id="fm-prefs" type="button" role="menuitem" aria-keyshortcuts="Control+Comma"><span>Preferences…</span><span class="menu-shortcut" aria-hidden="true">Ctrl+,</span></button>
+        <button class="menu-item" id="fm-prefs" type="button" role="menuitem" aria-keyshortcuts="Control+Comma"><span>${escapeHtml(tStr("caelmark.menu.preferences", null, "Preferences…"))}</span><span class="menu-shortcut" aria-hidden="true">Ctrl+,</span></button>
         <div class="menu-divider" role="separator"></div>
-        <button class="menu-item" id="fm-exit" type="button" role="menuitem" aria-keyshortcuts="Alt+F4"><span>Exit</span><span class="menu-shortcut" aria-hidden="true">Alt+F4</span></button>
+        <button class="menu-item" id="fm-exit" type="button" role="menuitem" aria-keyshortcuts="Alt+F4"><span>${escapeHtml(tStr("caelmark.menu.exit", null, "Exit"))}</span><span class="menu-shortcut" aria-hidden="true">Alt+F4</span></button>
       `;
-      finalizeMenu("File menu");
+      finalizeMenu(tStr("caelmark.menu.file_aria", null, "File menu"));
 
       pop.querySelector("#fm-new-doc")?.addEventListener("click", () => {
         closePopover();
@@ -4284,18 +4446,18 @@
     if (kind === "menu_edit") {
       const sel = window.getSelection ? window.getSelection().toString() : "";
       pop.innerHTML = `
-        <button class="menu-item" id="em-copy" type="button" role="menuitem" aria-keyshortcuts="Control+C" ${sel ? "" : "disabled"}><span>Copy</span><span class="menu-shortcut" aria-hidden="true">Ctrl+C</span></button>
+        <button class="menu-item" id="em-copy" type="button" role="menuitem" aria-keyshortcuts="Control+C" ${sel ? "" : "disabled"}><span>${escapeHtml(tStr("caelmark.menu.copy", null, "Copy"))}</span><span class="menu-shortcut" aria-hidden="true">Ctrl+C</span></button>
         ${!state.is_empty ? `
-          <button class="menu-item" id="em-copy-md" type="button" role="menuitem"><span>Copy Raw Markdown</span></button>
-          <button class="menu-item" id="em-copy-rich" type="button" role="menuitem"><span>Copy as Rich Text (HTML)</span></button>
-          <button class="menu-item" id="em-copy-html" type="button" role="menuitem"><span>Copy HTML Source</span></button>
-          ${state.file_path ? `<button class="menu-item" id="em-copy-path" type="button" role="menuitem"><span>Copy File Path</span></button>` : ""}
+          <button class="menu-item" id="em-copy-md" type="button" role="menuitem"><span>${escapeHtml(tStr("caelmark.menu.copy_raw_markdown", null, "Copy Raw Markdown"))}</span></button>
+          <button class="menu-item" id="em-copy-rich" type="button" role="menuitem"><span>${escapeHtml(tStr("caelmark.menu.copy_rich_text", null, "Copy as Rich Text (HTML)"))}</span></button>
+          <button class="menu-item" id="em-copy-html" type="button" role="menuitem"><span>${escapeHtml(tStr("caelmark.menu.copy_html_source", null, "Copy HTML Source"))}</span></button>
+          ${state.file_path ? `<button class="menu-item" id="em-copy-path" type="button" role="menuitem"><span>${escapeHtml(tStr("caelmark.menu.copy_file_path", null, "Copy File Path"))}</span></button>` : ""}
           <div class="menu-divider" role="separator"></div>
-          <button class="menu-item" id="em-find" type="button" role="menuitem" aria-keyshortcuts="Control+F"><span>Find in Page…</span><span class="menu-shortcut" aria-hidden="true">Ctrl+F</span></button>
-          <button class="menu-item" id="em-ws-search" type="button" role="menuitem" aria-keyshortcuts="Control+Shift+F"><span>Search in Workspace…</span><span class="menu-shortcut" aria-hidden="true">Ctrl+Shift+F</span></button>
+          <button class="menu-item" id="em-find" type="button" role="menuitem" aria-keyshortcuts="Control+F"><span>${escapeHtml(tStr("caelmark.menu.find_in_page", null, "Find in Page…"))}</span><span class="menu-shortcut" aria-hidden="true">Ctrl+F</span></button>
+          <button class="menu-item" id="em-ws-search" type="button" role="menuitem" aria-keyshortcuts="Control+Shift+F"><span>${escapeHtml(tStr("caelmark.menu.search_workspace", null, "Search in Workspace…"))}</span><span class="menu-shortcut" aria-hidden="true">Ctrl+Shift+F</span></button>
         ` : ""}
       `;
-      finalizeMenu("Edit menu");
+      finalizeMenu(tStr("caelmark.menu.edit_aria", null, "Edit menu"));
 
       pop.querySelector("#em-copy")?.addEventListener("click", () => {
         if (sel) copyText(sel);
@@ -4303,7 +4465,7 @@
       });
       pop.querySelector("#em-copy-md")?.addEventListener("click", () => {
         closePopover(true);
-        ensureRawMarkdown(() => copyText(state.raw_markdown || "", null, "Raw Markdown copied to clipboard"));
+        ensureRawMarkdown(() => copyText(state.raw_markdown || "", null, tStr("caelmark.toast.copied_raw_md", null, "Raw Markdown copied to clipboard")));
       });
       pop.querySelector("#em-copy-rich")?.addEventListener("click", () => {
         closePopover(true);
@@ -4341,87 +4503,88 @@
       const filesOn = cfg.toc_open && curSbTab === "files";
       const searchOn = cfg.toc_open && curSbTab === "search";
       const linksOn = cfg.toc_open && curSbTab === "links";
-      const modeLabel =
-        cfg.theme === "light" ? "Light" : cfg.theme === "dark" ? "Dark" : "System";
+      const modeLabel = themeModeLabel(cfg.theme || "system");
+      const activeCheck = tStr("caelmark.menu.active_check", null, "Active");
+      const onCheck = tStr("caelmark.menu.on_check", null, "On");
       pop.innerHTML = `
         <button class="menu-item" id="vm-palette" type="button" role="menuitem" aria-keyshortcuts="Control+K">
-          <span>Command Palette…</span>
+          <span>${escapeHtml(tStr("caelmark.menu.command_palette", null, "Command Palette…"))}</span>
           <span class="menu-shortcut" aria-hidden="true">Ctrl+K</span>
         </button>
         <div class="menu-divider" role="separator"></div>
         ${!state.is_empty ? `
           <div class="menu-section-row">
-            <span class="menu-section-title">View Mode</span>
-            <span class="menu-shortcut" aria-hidden="true">Cycle · Ctrl+E</span>
+            <span class="menu-section-title">${escapeHtml(tStr("caelmark.menu.view_mode", null, "View Mode"))}</span>
+            <span class="menu-shortcut" aria-hidden="true">Ctrl+E</span>
           </div>
           <button class="menu-item" id="vm-mode-read" type="button" role="menuitemradio" aria-checked="${viewMode === "read" ? "true" : "false"}">
-            <span>Read Mode</span>
-            <span class="menu-shortcut" aria-hidden="true">${viewMode === "read" ? "Active ✓" : ""}</span>
+            <span>${escapeHtml(tStr("caelmark.menu.view_mode_read", null, "Read Mode"))}</span>
+            <span class="menu-shortcut" aria-hidden="true">${viewMode === "read" ? escapeHtml(`${activeCheck} ✓`) : ""}</span>
           </button>
           <button class="menu-item" id="vm-mode-split" type="button" role="menuitemradio" aria-checked="${viewMode === "split" ? "true" : "false"}">
-            <span>Split Mode (Editor + Preview)</span>
-            <span class="menu-shortcut" aria-hidden="true">${viewMode === "split" ? "Active ✓" : ""}</span>
+            <span>${escapeHtml(tStr("caelmark.menu.view_mode_split", null, "Split Mode (Editor + Preview)"))}</span>
+            <span class="menu-shortcut" aria-hidden="true">${viewMode === "split" ? escapeHtml(`${activeCheck} ✓`) : ""}</span>
           </button>
           <button class="menu-item" id="vm-mode-edit" type="button" role="menuitemradio" aria-checked="${viewMode === "edit" ? "true" : "false"}">
-            <span>Edit Mode</span>
-            <span class="menu-shortcut" aria-hidden="true">${viewMode === "edit" ? "Active ✓" : ""}</span>
+            <span>${escapeHtml(tStr("caelmark.menu.view_mode_edit", null, "Edit Mode"))}</span>
+            <span class="menu-shortcut" aria-hidden="true">${viewMode === "edit" ? escapeHtml(`${activeCheck} ✓`) : ""}</span>
           </button>
-          <button class="menu-item" id="vm-diff" type="button" role="menuitem"><span>Compare…</span></button>
+          <button class="menu-item" id="vm-diff" type="button" role="menuitem"><span>${escapeHtml(tStr("caelmark.menu.compare", null, "Compare…"))}</span></button>
           <button class="menu-item" id="vm-slides" type="button" role="menuitem" aria-keyshortcuts="Shift+F5">
-            <span>Present as Slides</span>
+            <span>${escapeHtml(tStr("caelmark.menu.present_slides", null, "Present as Slides"))}</span>
             <span class="menu-shortcut" aria-hidden="true">Shift+F5</span>
           </button>
           <div class="menu-divider" role="separator"></div>
           <button class="menu-item" id="vm-source" type="button" role="menuitemcheckbox" aria-checked="${sourceMode ? "true" : "false"}" aria-keyshortcuts="Control+U">
-            <span>${sourceMode ? "View Rendered ✓" : "View Source"}</span>
+            <span>${escapeHtml(sourceMode ? `${tStr("caelmark.menu.view_rendered", null, "View Rendered")} ✓` : tStr("caelmark.menu.view_source", null, "View Source"))}</span>
             <span class="menu-shortcut" aria-hidden="true">Ctrl+U</span>
           </button>
           <button class="menu-item" id="vm-toc" type="button" role="menuitemcheckbox" aria-checked="${outlineOn ? "true" : "false"}" aria-keyshortcuts="Control+Shift+O">
-            <span>Outline / TOC</span>
-            <span class="menu-shortcut" aria-hidden="true">${outlineOn ? "On ✓" : "Ctrl+Shift+O"}</span>
+            <span>${escapeHtml(tStr("caelmark.menu.outline_toc", null, "Outline / TOC"))}</span>
+            <span class="menu-shortcut" aria-hidden="true">${outlineOn ? escapeHtml(`${onCheck} ✓`) : "Ctrl+Shift+O"}</span>
           </button>
           <button class="menu-item" id="vm-files" type="button" role="menuitemcheckbox" aria-checked="${filesOn ? "true" : "false"}" aria-keyshortcuts="Control+Shift+E">
-            <span>Workspace Files</span>
-            <span class="menu-shortcut" aria-hidden="true">${filesOn ? "On ✓" : "Ctrl+Shift+E"}</span>
+            <span>${escapeHtml(tStr("caelmark.menu.workspace_files", null, "Workspace Files"))}</span>
+            <span class="menu-shortcut" aria-hidden="true">${filesOn ? escapeHtml(`${onCheck} ✓`) : "Ctrl+Shift+E"}</span>
           </button>
           <button class="menu-item" id="vm-search" type="button" role="menuitemcheckbox" aria-checked="${searchOn ? "true" : "false"}" aria-keyshortcuts="Control+Shift+F">
-            <span>Workspace Search</span>
-            <span class="menu-shortcut" aria-hidden="true">${searchOn ? "On ✓" : "Ctrl+Shift+F"}</span>
+            <span>${escapeHtml(tStr("caelmark.menu.workspace_search", null, "Workspace Search"))}</span>
+            <span class="menu-shortcut" aria-hidden="true">${searchOn ? escapeHtml(`${onCheck} ✓`) : "Ctrl+Shift+F"}</span>
           </button>
           <button class="menu-item" id="vm-links" type="button" role="menuitemcheckbox" aria-checked="${linksOn ? "true" : "false"}" aria-keyshortcuts="Control+Shift+L">
-            <span>Check Links &amp; Images</span>
-            <span class="menu-shortcut" aria-hidden="true">${linksOn ? "On ✓" : "Ctrl+Shift+L"}</span>
+            <span>${escapeHtml(tStr("caelmark.menu.check_links", null, "Check Links & Images"))}</span>
+            <span class="menu-shortcut" aria-hidden="true">${linksOn ? escapeHtml(`${onCheck} ✓`) : "Ctrl+Shift+L"}</span>
           </button>
           <button class="menu-item" id="vm-zen" type="button" role="menuitemcheckbox" aria-checked="${zenMode ? "true" : "false"}" aria-keyshortcuts="Control+Alt+Z">
-            <span>Focus / Zen Mode</span>
-            <span class="menu-shortcut" aria-hidden="true">${zenMode ? "On ✓" : "Ctrl+Alt+Z"}</span>
+            <span>${escapeHtml(tStr("caelmark.menu.zen_mode", null, "Focus / Zen Mode"))}</span>
+            <span class="menu-shortcut" aria-hidden="true">${zenMode ? escapeHtml(`${onCheck} ✓`) : "Ctrl+Alt+Z"}</span>
           </button>
           <button class="menu-item" id="vm-typewriter" type="button" role="menuitemcheckbox" aria-checked="${cfg.typewriter_scroll ? "true" : "false"}">
-            <span>Typewriter Scrolling</span>
-            <span class="menu-shortcut" aria-hidden="true">${cfg.typewriter_scroll ? "On ✓" : ""}</span>
+            <span>${escapeHtml(tStr("caelmark.menu.typewriter_scroll", null, "Typewriter Scrolling"))}</span>
+            <span class="menu-shortcut" aria-hidden="true">${cfg.typewriter_scroll ? escapeHtml(`${onCheck} ✓`) : ""}</span>
           </button>
           <button class="menu-item" id="vm-metrics" type="button" role="menuitemcheckbox" aria-checked="${cfg.show_metrics ? "true" : "false"}">
-            <span>Performance Metrics</span>
-            <span class="menu-shortcut" aria-hidden="true">${cfg.show_metrics ? "On ✓" : ""}</span>
+            <span>${escapeHtml(tStr("caelmark.menu.performance_metrics", null, "Performance Metrics"))}</span>
+            <span class="menu-shortcut" aria-hidden="true">${cfg.show_metrics ? escapeHtml(`${onCheck} ✓`) : ""}</span>
           </button>
           <div class="menu-divider" role="separator"></div>
         ` : ""}
-        <button class="menu-item" id="vm-zoom-in" type="button" role="menuitem" aria-keyshortcuts="Control+Equal"><span>Zoom In</span><span class="menu-shortcut" aria-hidden="true">Ctrl+=</span></button>
-        <button class="menu-item" id="vm-zoom-out" type="button" role="menuitem" aria-keyshortcuts="Control+Minus"><span>Zoom Out</span><span class="menu-shortcut" aria-hidden="true">Ctrl+-</span></button>
-        <button class="menu-item" id="vm-zoom-reset" type="button" role="menuitem" aria-keyshortcuts="Control+0"><span>Reset Zoom (${zoomPercent}%)</span><span class="menu-shortcut" aria-hidden="true">Ctrl+0</span></button>
+        <button class="menu-item" id="vm-zoom-in" type="button" role="menuitem" aria-keyshortcuts="Control+Equal"><span>${escapeHtml(tStr("caelmark.menu.zoom_in", null, "Zoom In"))}</span><span class="menu-shortcut" aria-hidden="true">Ctrl+=</span></button>
+        <button class="menu-item" id="vm-zoom-out" type="button" role="menuitem" aria-keyshortcuts="Control+Minus"><span>${escapeHtml(tStr("caelmark.menu.zoom_out", null, "Zoom Out"))}</span><span class="menu-shortcut" aria-hidden="true">Ctrl+-</span></button>
+        <button class="menu-item" id="vm-zoom-reset" type="button" role="menuitem" aria-keyshortcuts="Control+0"><span>${escapeHtml(tStr("caelmark.menu.reset_zoom", { percent: fmtNum(zoomPercent) }, `Reset Zoom (${zoomPercent}%)`))}</span><span class="menu-shortcut" aria-hidden="true">Ctrl+0</span></button>
         <div class="menu-divider" role="separator"></div>
         <button class="menu-item" id="vm-theme" type="button" role="menuitem" aria-keyshortcuts="Control+Shift+T">
-          <span>Cycle Theme Mode</span>
-          <span class="menu-shortcut" aria-hidden="true">${modeLabel} · Ctrl+Shift+T</span>
+          <span>${escapeHtml(tStr("caelmark.menu.cycle_theme", null, "Cycle Theme Mode"))}</span>
+          <span class="menu-shortcut" aria-hidden="true">${escapeHtml(modeLabel)} · Ctrl+Shift+T</span>
         </button>
         <button class="menu-item" id="vm-pin" type="button" role="menuitemcheckbox" aria-checked="${cfg.always_on_top ? "true" : "false"}" aria-keyshortcuts="Control+Shift+P">
-          <span>Always on Top</span>
-          <span class="menu-shortcut" aria-hidden="true">${cfg.always_on_top ? "On ✓" : "Ctrl+Shift+P"}</span>
+          <span>${escapeHtml(tStr("caelmark.menu.always_on_top", null, "Always on Top"))}</span>
+          <span class="menu-shortcut" aria-hidden="true">${cfg.always_on_top ? escapeHtml(`${onCheck} ✓`) : "Ctrl+Shift+P"}</span>
         </button>
-        <button class="menu-item" id="vm-fullscreen" type="button" role="menuitem" aria-keyshortcuts="F11"><span>Toggle Fullscreen</span><span class="menu-shortcut" aria-hidden="true">F11</span></button>
-        <button class="menu-item" id="vm-toolbar" type="button" role="menuitem" aria-keyshortcuts="Control+B"><span>Hide Toolbar</span><span class="menu-shortcut" aria-hidden="true">Ctrl+B</span></button>
+        <button class="menu-item" id="vm-fullscreen" type="button" role="menuitem" aria-keyshortcuts="F11"><span>${escapeHtml(tStr("caelmark.menu.toggle_fullscreen", null, "Toggle Fullscreen"))}</span><span class="menu-shortcut" aria-hidden="true">F11</span></button>
+        <button class="menu-item" id="vm-toolbar" type="button" role="menuitem" aria-keyshortcuts="Control+B"><span>${escapeHtml(tStr("caelmark.menu.hide_toolbar", null, "Hide Toolbar"))}</span><span class="menu-shortcut" aria-hidden="true">Ctrl+B</span></button>
       `;
-      finalizeMenu("View menu");
+      finalizeMenu(tStr("caelmark.menu.view_aria", null, "View menu"));
 
       pop.querySelector("#vm-palette")?.addEventListener("click", () => {
         closePopover(true);
@@ -4474,7 +4637,8 @@
       const refreshMenuZoomLabel = () => {
         const resetSpan = pop.querySelector("#vm-zoom-reset span:first-child");
         if (resetSpan) {
-          resetSpan.textContent = `Reset Zoom (${safeInt(state.config.zoom_percent, 100)}%)`;
+          const zp = safeInt(state.config.zoom_percent, 100);
+          resetSpan.textContent = tStr("caelmark.menu.reset_zoom", { percent: fmtNum(zp) }, `Reset Zoom (${zp}%)`);
         }
       };
       pop.querySelector("#vm-typewriter")?.addEventListener("click", () => {
@@ -4536,7 +4700,7 @@
   function renderOutlineInto(panel) {
     const items = state.toc || [];
     if (items.length === 0) {
-      panel.innerHTML = `<div class="toc-empty">No headings</div>`;
+      panel.innerHTML = `<div class="toc-empty">${escapeHtml(tStr("caelmark.sidebar.no_headings", null, "No headings"))}</div>`;
       appendBacklinksSection(panel);
       return;
     }
@@ -4609,11 +4773,11 @@
   function renderWorkspaceTreeList(container) {
     if (!container) return;
     if (workspaceLoading && !workspaceLoaded) {
-      container.innerHTML = `<div class="ws-empty">Scanning workspace…</div>`;
+      container.innerHTML = `<div class="ws-empty">${escapeHtml(tStr("caelmark.sidebar.scanning_workspace", null, "Scanning workspace…"))}</div>`;
       return;
     }
     if (!workspaceTree || !Array.isArray(workspaceTree.nodes) || workspaceTree.nodes.length === 0) {
-      container.innerHTML = `<div class="ws-empty">No Markdown files found in this folder.</div>`;
+      container.innerHTML = `<div class="ws-empty">${escapeHtml(tStr("caelmark.sidebar.no_md_files", null, "No Markdown files found in this folder."))}</div>`;
       return;
     }
 
@@ -4626,13 +4790,13 @@
         (f) => f.rel_path.toLowerCase().includes(filter) || f.name.toLowerCase().includes(filter)
       );
       if (matches.length === 0) {
-        container.innerHTML = `<div class="ws-empty">No matching Markdown files.</div>`;
+        container.innerHTML = `<div class="ws-empty">${escapeHtml(tStr("caelmark.sidebar.no_matching_files", null, "No matching Markdown files."))}</div>`;
         return;
       }
       const ul = document.createElement("ul");
       ul.className = "ws-tree";
       ul.setAttribute("role", "tree");
-      ul.setAttribute("aria-label", "Filtered workspace files");
+      ul.setAttribute("aria-label", tStr("caelmark.a11y.filtered_workspace_files", null, "Filtered workspace files"));
       matches.forEach((f, mIdx) => {
         const isCurrent = f.path.toLowerCase() === curPathLower;
         const slashIdx = f.rel_path.lastIndexOf("/");
@@ -4660,7 +4824,7 @@
         const ul = document.createElement("ul");
         ul.className = "ws-tree";
         ul.setAttribute("role", depth === 0 ? "tree" : "group");
-        if (depth === 0) ul.setAttribute("aria-label", "Workspace Markdown files");
+        if (depth === 0) ul.setAttribute("aria-label", tStr("caelmark.a11y.workspace_files", null, "Workspace Markdown files"));
 
         nodes.forEach((node, nIdx) => {
           const li = document.createElement("li");
@@ -4676,7 +4840,7 @@
             btn.setAttribute("aria-setsize", String(nodes.length));
             btn.setAttribute("aria-expanded", expanded ? "true" : "false");
             btn.setAttribute("data-ws-dir", node.rel_path);
-            btn.style.paddingLeft = `${8 + depth * 14}px`;
+            btn.style.paddingInlineStart = `${8 + depth * 14}px`;
             btn.title = node.rel_path;
             btn.innerHTML = `<span class="ws-chevron" aria-hidden="true">${expanded ? "▾" : "▸"}</span><span class="ws-item-label">${escapeHtml(node.name)}</span>`;
             li.appendChild(btn);
@@ -4693,7 +4857,7 @@
             btn.setAttribute("aria-posinset", String(nIdx + 1));
             btn.setAttribute("aria-setsize", String(nodes.length));
             btn.setAttribute("data-ws-path", node.path);
-            btn.style.paddingLeft = `${25 + depth * 14}px`;
+            btn.style.paddingInlineStart = `${25 + depth * 14}px`;
             if (isCurrent) btn.setAttribute("aria-current", "page");
             btn.title = node.rel_path;
             btn.innerHTML = `<span class="ws-item-label">${escapeHtml(node.name)}</span>`;
@@ -4709,7 +4873,11 @@
       if (workspaceTree.truncated) {
         const note = document.createElement("div");
         note.className = "ws-truncated";
-        note.textContent = `Showing first ${workspaceTree.total_files} Markdown files.`;
+        note.textContent = tStr(
+          "caelmark.sidebar.showing_first_files",
+          { count: fmtNum(workspaceTree.total_files) },
+          `Showing first ${workspaceTree.total_files} Markdown files.`
+        );
         container.appendChild(note);
       }
     }
@@ -4837,17 +5005,19 @@
     if (!workspaceLoaded && !workspaceLoading) {
       requestWorkspaceFiles();
     }
-    const rootName = workspaceTree?.root_name || "Workspace";
+    const rootName = workspaceTree?.root_name || tStr("caelmark.sidebar.workspace_fallback", null, "Workspace");
     const badgeHtml = workspaceTree?.is_git_root ? `<span class="ws-badge">git</span>` : "";
+    const refreshLabel = tStr("caelmark.sidebar.refresh_files", null, "Refresh workspace files");
+    const filterPh = tStr("caelmark.sidebar.filter_files_placeholder", null, "Filter files…");
     panel.innerHTML = `
       <div class="ws-header">
         <span class="ws-root-name" id="ws-root-name" title="${escapeHtml(workspaceTree?.root_path || "")}">
           <span>${escapeHtml(rootName)}</span>${badgeHtml}
         </span>
-        <button class="tb-btn" id="ws-refresh" type="button" title="Refresh Workspace Files" aria-label="Refresh workspace files">${ICONS.reload}</button>
+        <button class="tb-btn" id="ws-refresh" type="button" title="${escapeHtml(refreshLabel)}" aria-label="${escapeHtml(refreshLabel)}">${ICONS.reload}</button>
       </div>
       <div class="ws-filter-wrap">
-        <input class="ws-filter-input" id="ws-filter" type="search" placeholder="Filter files…" aria-label="Filter workspace files" value="${escapeHtml(wsFilterQuery)}">
+        <input class="ws-filter-input" id="ws-filter" type="search" placeholder="${escapeHtml(filterPh)}" aria-label="${escapeHtml(filterPh)}" value="${escapeHtml(wsFilterQuery)}">
       </div>
       <div id="ws-tree-container"></div>
     `;
@@ -4888,8 +5058,10 @@
 
   function renderBacklinksContent(wrap) {
     if (!wrap) return;
+    const blTitle = tStr("caelmark.sidebar.backlinks", null, "Backlinks");
+    const blRefresh = tStr("caelmark.sidebar.backlinks_refresh", null, "Refresh backlinks");
     const headerTitle = (countStr) =>
-      `<div class="backlinks-header"><span class="backlinks-title">Backlinks${countStr}</span><button class="ed-btn backlinks-refresh-btn" id="backlinks-refresh" type="button" title="Refresh backlinks" aria-label="Refresh backlinks">↻</button></div>`;
+      `<div class="backlinks-header"><span class="backlinks-title">${escapeHtml(blTitle)}${escapeHtml(countStr)}</span><button class="ed-btn backlinks-refresh-btn" id="backlinks-refresh" type="button" title="${escapeHtml(blRefresh)}" aria-label="${escapeHtml(blRefresh)}">↻</button></div>`;
     const wireRefresh = () => {
       wrap.querySelector("#backlinks-refresh")?.addEventListener("click", () => {
         backlinksList = null;
@@ -4898,19 +5070,19 @@
       });
     };
     if (!state.config.toc_open && backlinksList === null && !backlinksLoading) {
-      wrap.innerHTML = `${headerTitle("")}<div class="ws-empty">Open Outline to scan backlinks.</div>`;
+      wrap.innerHTML = `${headerTitle("")}<div class="ws-empty">${escapeHtml(tStr("caelmark.sidebar.backlinks_open_prompt", null, "Open Outline to scan backlinks."))}</div>`;
       wireRefresh();
       return;
     }
     if (backlinksLoading && backlinksList === null) {
-      wrap.innerHTML = `${headerTitle("")}<div class="ws-empty">Scanning…</div>`;
+      wrap.innerHTML = `${headerTitle("")}<div class="ws-empty">${escapeHtml(tStr("caelmark.sidebar.scanning", null, "Scanning…"))}</div>`;
       wireRefresh();
       return;
     }
     const list = Array.isArray(backlinksList) ? backlinksList : [];
-    const header = headerTitle(` (${list.length})`);
+    const header = headerTitle(` (${fmtNum(list.length)})`);
     if (list.length === 0) {
-      wrap.innerHTML = `${header}<div class="ws-empty">No workspace files link here.</div>`;
+      wrap.innerHTML = `${header}<div class="ws-empty">${escapeHtml(tStr("caelmark.sidebar.backlinks_empty", null, "No workspace files link here."))}</div>`;
       wireRefresh();
       return;
     }
@@ -5010,23 +5182,35 @@
     if (!container) return;
     const q = wsSearchQuery.trim();
     if (!q) {
-      container.innerHTML = `<div class="ws-empty">Type to search across all Markdown files in this workspace.</div>`;
+      container.innerHTML = `<div class="ws-empty">${escapeHtml(tStr("caelmark.sidebar.search_prompt", null, "Type to search across all Markdown files in this workspace."))}</div>`;
       return;
     }
     if (wsSearchLoading && !wsSearchResult) {
-      container.innerHTML = `<div class="ws-empty">Searching workspace…</div>`;
+      container.innerHTML = `<div class="ws-empty">${escapeHtml(tStr("caelmark.sidebar.searching_workspace", null, "Searching workspace…"))}</div>`;
       return;
     }
     if (!wsSearchResult || wsSearchResult.files.length === 0) {
       container.innerHTML = wsSearchLoading
-        ? `<div class="ws-empty">Searching workspace…</div>`
-        : `<div class="ws-empty">No matches found for “${escapeHtml(q)}”.</div>`;
+        ? `<div class="ws-empty">${escapeHtml(tStr("caelmark.sidebar.searching_workspace", null, "Searching workspace…"))}</div>`
+        : `<div class="ws-empty">${escapeHtml(tStr("caelmark.sidebar.no_matches_for", { query: q }, `No matches found for “${q}”.`))}</div>`;
       return;
     }
     const total = safeInt(wsSearchResult.total_matches, 0);
     const fileCount = wsSearchResult.files.length;
-    const loadingSuffix = wsSearchLoading ? " · Searching…" : "";
-    const status = `<div class="ws-search-meta">${total}${wsSearchResult.truncated ? "+" : ""} ${total === 1 ? "match" : "matches"} in ${fileCount} ${fileCount === 1 ? "file" : "files"}${loadingSuffix}</div>`;
+    const loadingSuffix = wsSearchLoading
+      ? ` · ${tStr("caelmark.sidebar.searching_short", null, "Searching…")}`
+      : "";
+    const matchesBase = tStr(
+      "caelmark.count.matches",
+      { count: total },
+      `${fmtNum(total)} ${total === 1 ? "match" : "matches"}`
+    );
+    const formattedTotal = fmtNum(total);
+    const matchesLabel = wsSearchResult.truncated
+      ? matchesBase.replace(formattedTotal, `${formattedTotal}+`)
+      : matchesBase;
+    const filesLabel = tStr("caelmark.count.files", { count: fileCount }, `${fileCount} ${fileCount === 1 ? "file" : "files"}`);
+    const status = `<div class="ws-search-meta">${escapeHtml(tStr("caelmark.sidebar.search_meta", { matches: matchesLabel, files: filesLabel }, `${matchesLabel} in ${filesLabel}`))}${escapeHtml(loadingSuffix)}</div>`;
     const groupsHtml = wsSearchResult.files
       .map((f) => {
         const hitsHtml = f.matches
@@ -5067,10 +5251,13 @@
   }
 
   function renderSearchInto(panel) {
+    const searchPh = tStr("caelmark.sidebar.search_placeholder", null, "Search workspace…");
+    const searchAria = tStr("caelmark.a11y.search_workspace_input", null, "Search text across workspace Markdown files");
+    const matchCaseLabel = tStr("caelmark.a11y.match_case", null, "Match case");
     panel.innerHTML = `
       <div class="ws-search-bar">
-        <input class="ws-filter-input" id="ws-search-input" type="search" placeholder="Search workspace…" aria-label="Search text across workspace Markdown files" value="${escapeHtml(wsSearchQuery)}">
-        <button class="ed-btn ${wsSearchCase ? "active" : ""}" id="ws-search-case" type="button" title="Match case" aria-label="Match case" aria-pressed="${wsSearchCase ? "true" : "false"}">Aa</button>
+        <input class="ws-filter-input" id="ws-search-input" type="search" placeholder="${escapeHtml(searchPh)}" aria-label="${escapeHtml(searchAria)}" value="${escapeHtml(wsSearchQuery)}">
+        <button class="ed-btn ${wsSearchCase ? "active" : ""}" id="ws-search-case" type="button" title="${escapeHtml(matchCaseLabel)}" aria-label="${escapeHtml(matchCaseLabel)}" aria-pressed="${wsSearchCase ? "true" : "false"}">Aa</button>
       </div>
       <div id="ws-search-results"></div>
     `;
@@ -5132,27 +5319,36 @@
   function renderLinkAuditResults(box) {
     if (!box) return;
     if (linkAuditLoading && !linkAuditReport) {
-      box.innerHTML = `<div class="ws-empty">Scanning links and images offline…</div>`;
+      box.innerHTML = `<div class="ws-empty">${escapeHtml(tStr("caelmark.sidebar.audit_scanning", null, "Scanning links and images offline…"))}</div>`;
       return;
     }
     if (!linkAuditReport) {
-      box.innerHTML = `<div class="ws-empty">Click Refresh to audit links, #anchors, [[wiki-links]], and local images offline.</div>`;
+      box.innerHTML = `<div class="ws-empty">${escapeHtml(tStr("caelmark.sidebar.audit_prompt", null, "Click Refresh to audit links, #anchors, [[wiki-links]], and local images offline."))}</div>`;
       return;
     }
     const r = linkAuditReport;
     const findings = Array.isArray(r.findings) ? r.findings : [];
     const extCount = safeInt(r.external_skipped, 0);
-    const meta = `<div class="audit-meta">${safeInt(r.files_scanned, 0)} ${r.files_scanned === 1 ? "file" : "files"} · ${safeInt(r.links_checked, 0)} links · ${safeInt(r.images_checked, 0)} images · ${extCount} external skipped${r.truncated ? " (truncated)" : ""}</div>`;
+    const filesLabel = tStr("caelmark.count.files", { count: safeInt(r.files_scanned, 0) }, `${safeInt(r.files_scanned, 0)} files`);
+    const linksLabel = tStr("caelmark.count.links", { count: safeInt(r.links_checked, 0) }, `${safeInt(r.links_checked, 0)} links`);
+    const imagesLabel = tStr("caelmark.count.images", { count: safeInt(r.images_checked, 0) }, `${safeInt(r.images_checked, 0)} images`);
+    const metaText = tStr(
+      "caelmark.sidebar.audit_meta",
+      { files: filesLabel, links: linksLabel, images: imagesLabel, external: fmtNum(extCount) },
+      `${filesLabel} · ${linksLabel} · ${imagesLabel} · ${extCount} external skipped`
+    );
+    const truncText = r.truncated ? ` ${tStr("caelmark.sidebar.audit_truncated", null, "(truncated)")}` : "";
+    const meta = `<div class="audit-meta">${escapeHtml(metaText)}${escapeHtml(truncText)}</div>`;
     if (findings.length === 0) {
-      box.innerHTML = `${meta}<div class="ws-empty audit-clean">No broken links or missing images found.</div>`;
+      box.innerHTML = `${meta}<div class="ws-empty audit-clean">${escapeHtml(tStr("caelmark.sidebar.audit_clean", null, "No broken links or missing images found."))}</div>`;
       return;
     }
 
     const groups = [
-      { key: "broken_file_link", title: "Broken File Links", items: [] },
-      { key: "missing_anchor", title: "Missing #Anchors", items: [] },
-      { key: "broken_wikilink", title: "Broken [[Wiki-Links]]", items: [] },
-      { key: "missing_image", title: "Missing Local Images", items: [] },
+      { key: "broken_file_link", title: tStr("caelmark.sidebar.audit_broken_files", null, "Broken File Links"), items: [] },
+      { key: "missing_anchor", title: tStr("caelmark.sidebar.audit_missing_anchors", null, "Missing #Anchors"), items: [] },
+      { key: "broken_wikilink", title: tStr("caelmark.sidebar.audit_broken_wikilinks", null, "Broken [[Wiki-Links]]"), items: [] },
+      { key: "missing_image", title: tStr("caelmark.sidebar.audit_missing_images", null, "Missing Local Images"), items: [] },
     ];
     const byKey = new Map(groups.map((g) => [g.key, g]));
     for (const f of findings) {
@@ -5198,15 +5394,16 @@
     if (!linkAuditReport && !linkAuditLoading) {
       requestLinkAudit();
     }
+    const linksRefreshLabel = tStr("caelmark.sidebar.links_refresh", null, "Re-run link audit");
     panel.innerHTML = `
       <div class="ws-header">
-        <span class="ws-root-name"><span>Links Audit</span></span>
-        <button class="tb-btn" id="links-refresh" type="button" title="Re-run link audit" aria-label="Re-run link audit">${ICONS.reload}</button>
+        <span class="ws-root-name"><span>${escapeHtml(tStr("caelmark.sidebar.links_audit", null, "Links Audit"))}</span></span>
+        <button class="tb-btn" id="links-refresh" type="button" title="${escapeHtml(linksRefreshLabel)}" aria-label="${escapeHtml(linksRefreshLabel)}">${ICONS.reload}</button>
       </div>
       <div class="audit-scope-row">
-        <div class="seg-group" role="group" aria-label="Audit scope">
-          <button class="seg-btn ${linkAuditScope === "current_file" ? "active" : ""}" id="links-scope-file" type="button" aria-pressed="${linkAuditScope === "current_file" ? "true" : "false"}">File</button>
-          <button class="seg-btn ${linkAuditScope === "workspace" ? "active" : ""}" id="links-scope-ws" type="button" aria-pressed="${linkAuditScope === "workspace" ? "true" : "false"}">Workspace</button>
+        <div class="seg-group" role="group" aria-label="${escapeHtml(tStr("caelmark.a11y.audit_scope", null, "Audit scope"))}">
+          <button class="seg-btn ${linkAuditScope === "current_file" ? "active" : ""}" id="links-scope-file" type="button" aria-pressed="${linkAuditScope === "current_file" ? "true" : "false"}">${escapeHtml(tStr("caelmark.sidebar.scope_file", null, "File"))}</button>
+          <button class="seg-btn ${linkAuditScope === "workspace" ? "active" : ""}" id="links-scope-ws" type="button" aria-pressed="${linkAuditScope === "workspace" ? "true" : "false"}">${escapeHtml(tStr("caelmark.sidebar.scope_workspace", null, "Workspace"))}</button>
         </div>
       </div>
       <div id="links-audit-results"></div>
@@ -5238,7 +5435,7 @@
     updateConfig({ toc_open: true, sidebar_tab: "links" });
     linkAuditReport = null;
     requestLinkAudit(true);
-    announce("Links audit shown");
+    announce(tStr("caelmark.announce.links_audit_shown", null, "Links audit shown"));
   }
 
   function renderToc() {
@@ -5267,11 +5464,11 @@
             : "sb-tab-outline";
 
     sidebar.innerHTML = `
-      <div class="sidebar-tabs" role="tablist" aria-label="Sidebar views">
-        <button class="sidebar-tab-btn ${tab === "outline" ? "active" : ""}" id="sb-tab-outline" type="button" role="tab" aria-selected="${tab === "outline" ? "true" : "false"}" aria-controls="sidebar-panel" tabindex="${tab === "outline" ? "0" : "-1"}">Outline</button>
-        <button class="sidebar-tab-btn ${tab === "files" ? "active" : ""}" id="sb-tab-files" type="button" role="tab" aria-selected="${tab === "files" ? "true" : "false"}" aria-controls="sidebar-panel" tabindex="${tab === "files" ? "0" : "-1"}">Files</button>
-        <button class="sidebar-tab-btn ${tab === "search" ? "active" : ""}" id="sb-tab-search" type="button" role="tab" aria-selected="${tab === "search" ? "true" : "false"}" aria-controls="sidebar-panel" tabindex="${tab === "search" ? "0" : "-1"}">Search</button>
-        <button class="sidebar-tab-btn ${tab === "links" ? "active" : ""}" id="sb-tab-links" type="button" role="tab" aria-selected="${tab === "links" ? "true" : "false"}" aria-controls="sidebar-panel" tabindex="${tab === "links" ? "0" : "-1"}">Links</button>
+      <div class="sidebar-tabs" role="tablist" aria-label="${escapeHtml(tStr("caelmark.a11y.sidebar", null, "Sidebar views"))}">
+        <button class="sidebar-tab-btn ${tab === "outline" ? "active" : ""}" id="sb-tab-outline" type="button" role="tab" aria-selected="${tab === "outline" ? "true" : "false"}" aria-controls="sidebar-panel" tabindex="${tab === "outline" ? "0" : "-1"}">${escapeHtml(tStr("caelmark.sidebar.tab_outline", null, "Outline"))}</button>
+        <button class="sidebar-tab-btn ${tab === "files" ? "active" : ""}" id="sb-tab-files" type="button" role="tab" aria-selected="${tab === "files" ? "true" : "false"}" aria-controls="sidebar-panel" tabindex="${tab === "files" ? "0" : "-1"}">${escapeHtml(tStr("caelmark.sidebar.tab_files", null, "Files"))}</button>
+        <button class="sidebar-tab-btn ${tab === "search" ? "active" : ""}" id="sb-tab-search" type="button" role="tab" aria-selected="${tab === "search" ? "true" : "false"}" aria-controls="sidebar-panel" tabindex="${tab === "search" ? "0" : "-1"}">${escapeHtml(tStr("caelmark.sidebar.tab_search", null, "Search"))}</button>
+        <button class="sidebar-tab-btn ${tab === "links" ? "active" : ""}" id="sb-tab-links" type="button" role="tab" aria-selected="${tab === "links" ? "true" : "false"}" aria-controls="sidebar-panel" tabindex="${tab === "links" ? "0" : "-1"}">${escapeHtml(tStr("caelmark.sidebar.tab_links", null, "Links"))}</button>
       </div>
       <div class="sidebar-panel" id="sidebar-panel" role="tabpanel" aria-labelledby="${labelledBy}"></div>
     `;
@@ -5339,28 +5536,40 @@
   function formatReadingStats() {
     const words = state.word_count || 0;
     const mins = state.reading_minutes || 0;
-    const wordLabel = `${words.toLocaleString()} ${words === 1 ? "word" : "words"}`;
-    const minLabel = mins > 0 ? `${mins} min read` : "< 1 min read";
-    return `${wordLabel} · ${minLabel}`;
+    const wordLabel = tStr(
+      "caelmark.count.words",
+      { count: words },
+      `${fmtNum(words)} ${words === 1 ? "word" : "words"}`
+    );
+    const minLabel =
+      mins > 0
+        ? tStr("caelmark.status.min_read", { minutes: fmtNum(mins) }, `${mins} min read`)
+        : tStr("caelmark.status.under_min_read", null, "Under 1 min read");
+    return tStr("caelmark.status.reading_stats", { words: wordLabel, time: minLabel }, `${wordLabel} · ${minLabel}`);
   }
 
   function formatBytesCompact(bytes) {
     const b = Math.max(0, Number(bytes) || 0);
-    if (b < 1024) return `${b} B`;
-    if (b < 1024 * 1024) return `${(b / 1024).toFixed(1)} KB`;
-    return `${(b / (1024 * 1024)).toFixed(1)} MB`;
+    if (window.CaelI18n && typeof window.CaelI18n.formatBytes === "function") {
+      return window.CaelI18n.formatBytes(b);
+    }
+    if (b < 1024) return `${fmtNum(b)} B`;
+    if (b < 1024 * 1024) return `${fmtNum(b / 1024, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} KB`;
+    return `${fmtNum(b / (1024 * 1024), { minimumFractionDigits: 1, maximumFractionDigits: 1 })} MB`;
   }
 
   function formatMbCompact(bytes) {
     const mb = Math.max(0, Number(bytes) || 0) / (1024 * 1024);
-    return mb >= 100 ? `${Math.round(mb)} MB` : `${mb.toFixed(mb < 10 ? 1 : 0)} MB`;
+    return mb >= 100
+      ? `${fmtNum(Math.round(mb))} MB`
+      : `${fmtNum(mb, { minimumFractionDigits: mb < 10 ? 1 : 0, maximumFractionDigits: mb < 10 ? 1 : 0 })} MB`;
   }
 
   function formatRenderTime(us) {
     const ms = Math.max(0, Number(us) || 0) / 1000;
-    if (ms < 0.1) return "< 0.1 ms";
-    if (ms < 10) return `${ms.toFixed(1)} ms`;
-    return `${Math.round(ms)} ms`;
+    if (ms < 0.1) return tStr("caelmark.status.render_under_tenth_ms", null, "Under 0.1 ms");
+    if (ms < 10) return `${fmtNum(ms, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} ms`;
+    return `${fmtNum(Math.round(ms))} ms`;
   }
 
   function formatMetricsText() {
@@ -5371,19 +5580,33 @@
           ? state.file_bytes
           : (state.raw_markdown || "").length;
       parts.push(formatBytesCompact(sizeBytes));
-      parts.push(`Render ${formatRenderTime(state.render_time_us)}`);
+      parts.push(tStr("caelmark.status.render_time", { time: formatRenderTime(state.render_time_us) }, `Render ${formatRenderTime(state.render_time_us)}`));
     }
     const tabCount = Array.isArray(state.tabs) ? state.tabs.length : 0;
     if (tabCount > 1) {
-      parts.push(`${tabCount} tabs`);
+      parts.push(tStr("caelmark.count.tabs", { count: tabCount }, `${tabCount} tabs`));
     }
     if (latestMemMetrics && latestMemMetrics.app_bytes > 0) {
       if (latestMemMetrics.webview_bytes > 0) {
         parts.push(
-          `RAM ${formatMbCompact(latestMemMetrics.total_bytes)} (App ${formatMbCompact(latestMemMetrics.app_bytes)} · WebView ${formatMbCompact(latestMemMetrics.webview_bytes)})`
+          tStr(
+            "caelmark.status.ram_both",
+            {
+              total: formatMbCompact(latestMemMetrics.total_bytes),
+              app: formatMbCompact(latestMemMetrics.app_bytes),
+              webview: formatMbCompact(latestMemMetrics.webview_bytes),
+            },
+            `RAM ${formatMbCompact(latestMemMetrics.total_bytes)} (App ${formatMbCompact(latestMemMetrics.app_bytes)} · WebView ${formatMbCompact(latestMemMetrics.webview_bytes)})`
+          )
         );
       } else {
-        parts.push(`RAM ${formatMbCompact(latestMemMetrics.app_bytes)}`);
+        parts.push(
+          tStr(
+            "caelmark.status.ram_app",
+            { app: formatMbCompact(latestMemMetrics.app_bytes) },
+            `RAM ${formatMbCompact(latestMemMetrics.app_bytes)}`
+          )
+        );
       }
     }
     return parts.join(" · ");
@@ -5402,9 +5625,10 @@
     el.classList.toggle("hidden", !txt);
     el.textContent = txt;
     if (txt) {
+      const procRaw = latestMemMetrics && latestMemMetrics.webview_processes > 0 ? latestMemMetrics.webview_processes : 0;
       const procCount =
-        latestMemMetrics && latestMemMetrics.webview_processes > 0
-          ? ` (${latestMemMetrics.webview_processes} WebView ${latestMemMetrics.webview_processes === 1 ? "process" : "processes"})`
+        procRaw > 0
+          ? ` (${tStr("caelmark.status.webview_procs", { processes: tStr("caelmark.count.webview_processes", { count: procRaw }, `${procRaw} WebView ${procRaw === 1 ? "process" : "processes"}`) }, `${procRaw} WebView processes`)})`
           : "";
       el.title = `${txt}${procCount}`;
     } else {
@@ -5455,18 +5679,22 @@
     const showEditorParts = !state.is_empty && viewMode !== "read" && editorInitialized;
 
     const metricsHtml = showMetrics
-      ? `<span class="sb-item sb-metrics sb-mono" id="sb-metrics"></span>`
+      ? `<span class="sb-item sb-metrics sb-mono" id="sb-metrics" dir="ltr"></span>`
       : "";
 
+    const diffLabel = tStr("caelmark.status.diff", null, "Diff");
+    const diffTitle = tStr("caelmark.status.diff_title", null, "View unsaved changes diff");
+    const twTitle = tStr("caelmark.status.typewriter_title", null, "Keep cursor vertically centered while typing");
+    const eolAria = tStr("caelmark.a11y.line_ending", null, "Line ending format");
     const editorGroupHtml = showEditorParts
       ? `<div class="sb-editor-group">
-           <button class="ed-status-btn hidden" id="ed-status-diff" type="button" title="View unsaved changes diff" aria-label="View unsaved changes diff">Diff</button>
-           <button class="ed-status-btn" id="ed-status-typewriter" type="button" aria-pressed="false" title="Keep cursor vertically centered while typing"></button>
+           <button class="ed-status-btn hidden" id="ed-status-diff" type="button" title="${escapeHtml(diffTitle)}" aria-label="${escapeHtml(diffTitle)}">${escapeHtml(diffLabel)}</button>
+           <button class="ed-status-btn" id="ed-status-typewriter" type="button" aria-pressed="false" title="${escapeHtml(twTitle)}"></button>
            <button class="ed-status-btn" id="ed-status-wrap" type="button" aria-pressed="true"></button>
-           <span class="ed-status-eol sb-mono" id="ed-status-eol" aria-label="Line ending format"></span>
+           <span class="ed-status-eol sb-mono" id="ed-status-eol" dir="ltr" aria-label="${escapeHtml(eolAria)}"></span>
            <span class="ed-status-state" id="ed-status-state"></span>
            <span class="sb-sep" aria-hidden="true"></span>
-           <span class="sb-item sb-editor-cursor sb-mono" id="ed-status-left"></span>
+           <span class="sb-item sb-editor-cursor sb-mono" id="ed-status-left" dir="ltr"></span>
          </div>`
       : "";
 
@@ -5495,7 +5723,11 @@
       const next = !state.config.typewriter_scroll;
       updateConfig({ typewriter_scroll: next });
       updateEditorStatus();
-      announce(next ? "Typewriter scrolling enabled" : "Typewriter scrolling disabled");
+      announce(
+        next
+          ? tStr("caelmark.announce.typewriter_enabled", null, "Typewriter scrolling enabled")
+          : tStr("caelmark.announce.typewriter_disabled", null, "Typewriter scrolling disabled")
+      );
     });
     edStatusDiffBtn?.addEventListener("click", () => requestDiffModal("unsaved"));
 
@@ -5877,7 +6109,7 @@
       });
       navigator.clipboard
         .write([item])
-        .then(() => showToast(strippedNote || "Copied as rich text (HTML)"))
+        .then(() => showToast(strippedNote || tStr("caelmark.toast.copied_rich_text", null, "Copied as rich text (HTML)")))
         .catch(() => copyText(plain, null, "Copied plain text fallback"));
     } else {
       copyText(plain, null, "Copied plain text");
@@ -5944,7 +6176,7 @@
 
     const rawButtons = Array.isArray(spec.buttons) && spec.buttons.length > 0
       ? spec.buttons
-      : [{ id: "ok", label: "OK", variant: "primary" }];
+      : [{ id: "ok", label: tStr("common.dialog.ok", null, "OK"), variant: "primary" }];
     const defaultFocusId = String(spec.default_focus_id || rawButtons[0].id || "ok");
     activeAppDialogId = Math.max(0, safeInt(spec.id, 0));
     activeAppDialogCancelId = String(spec.cancel_id || "cancel");
@@ -5952,7 +6184,7 @@
     const buttonsHtml = rawButtons
       .map((btn) => {
         const choiceId = String(btn.id || "ok");
-        const label = String(btn.label || "OK");
+        const label = String(btn.label || tStr("common.dialog.ok", null, "OK"));
         const cls =
           btn.variant === "primary"
             ? "about-btn about-btn-primary"
@@ -5966,7 +6198,7 @@
 
     const detailText = typeof spec.detail === "string" && spec.detail.length > 0 ? spec.detail : "";
     const detailHtml = detailText
-      ? `<div class="app-dialog-detail">${escapeHtml(detailText)}</div>`
+      ? `<div class="app-dialog-detail cael-ltr-isolate" dir="ltr">${escapeHtml(detailText)}</div>`
       : "";
 
     modal.setAttribute("role", level === "error" || level === "warning" ? "alertdialog" : "dialog");
@@ -5978,7 +6210,7 @@
             <span class="app-dialog-icon level-${level}" aria-hidden="true">${iconSvg}</span>
             <h2 id="app-dialog-title">${escapeHtml(spec.title || "CaelMark")}</h2>
           </div>
-          <button class="tb-btn" id="app-dialog-close" type="button" title="Close (Esc)" aria-label="Close dialog">✕</button>
+          <button class="tb-btn" id="app-dialog-close" type="button" title="Close (Esc)" aria-label="${escapeHtml(tStr("common.a11y.close_dialog", null, "Close dialog"))}">✕</button>
         </div>
         <p class="app-dialog-message" id="app-dialog-message">${escapeHtml(spec.message || "")}</p>
         ${detailHtml}
@@ -6022,29 +6254,34 @@
 
     const bullets = [];
     if (info.blockedRemoteCount > 0) {
+      const remText = tStr("caelmark.count.remote_images", { count: info.blockedRemoteCount }, `${info.blockedRemoteCount} remote images`);
       bullets.push(
-        `<li><strong>${info.blockedRemoteCount} remote ${info.blockedRemoteCount === 1 ? "image" : "images"}</strong> blocked by Strict Offline Mode — keeping these URLs may cause the receiving app to load external tracking pixels.</li>`
+        `<li>${escapeHtml(tStr("caelmark.copy_notice.remote_item", { images: remText }, `${remText} blocked by Strict Offline Mode — keeping these URLs may cause the receiving app to load external tracking pixels.`))}</li>`
       );
     }
     if (info.localMdfileCount > 0) {
+      const locText = tStr("caelmark.count.local_image_links", { count: info.localMdfileCount }, `${info.localMdfileCount} local workspace image links`);
       bullets.push(
-        `<li><strong>${info.localMdfileCount} local workspace ${info.localMdfileCount === 1 ? "image link" : "image links"}</strong> using internal CaelMark URLs that will not load in other apps.</li>`
+        `<li>${escapeHtml(tStr("caelmark.copy_notice.local_item", { images: locText }, `${locText} using internal CaelMark URLs that will not load in other apps.`))}</li>`
       );
     }
 
-    const actionLabel = kind === "html_source" ? "HTML source" : "rich text (HTML)";
+    const actionLabel =
+      kind === "html_source"
+        ? tStr("caelmark.copy_notice.kind_html", null, "HTML source")
+        : tStr("caelmark.copy_notice.kind_rich", null, "rich text (HTML)");
     modal.innerHTML = `
       <div class="copy-notice-card">
         <div class="copy-notice-header">
-          <h2 id="copy-notice-title">Image URLs in Copied Content</h2>
-          <button class="tb-btn" id="copy-notice-close" type="button" title="Close (Esc)" aria-label="Close notice">✕</button>
+          <h2 id="copy-notice-title">${escapeHtml(tStr("caelmark.copy_notice.title", null, "Image URLs in Copied Content"))}</h2>
+          <button class="tb-btn" id="copy-notice-close" type="button" title="Close (Esc)" aria-label="${escapeHtml(tStr("caelmark.a11y.close_notice", null, "Close notice"))}">✕</button>
         </div>
-        <p class="copy-notice-lead">Before copying ${escapeHtml(actionLabel)} to your clipboard, note that the content includes:</p>
+        <p class="copy-notice-lead">${escapeHtml(tStr("caelmark.copy_notice.lead", { kind: actionLabel }, `Before copying ${actionLabel} to your clipboard, note that the content includes:`))}</p>
         <ul class="copy-notice-list">${bullets.join("")}</ul>
         <div class="copy-notice-actions">
-          <button class="about-btn about-btn-primary" id="copy-notice-strip" type="button">Copy Without These Image URLs</button>
-          <button class="about-btn" id="copy-notice-raw" type="button">Copy As-Is (Keep URLs)</button>
-          <button class="about-btn" id="copy-notice-cancel" type="button">Cancel</button>
+          <button class="about-btn about-btn-primary" id="copy-notice-strip" type="button">${escapeHtml(tStr("caelmark.copy_notice.strip", null, "Copy Without These Image URLs"))}</button>
+          <button class="about-btn" id="copy-notice-raw" type="button">${escapeHtml(tStr("caelmark.copy_notice.keep", null, "Copy As-Is (Keep URLs)"))}</button>
+          <button class="about-btn" id="copy-notice-cancel" type="button">${escapeHtml(tStr("common.dialog.cancel", null, "Cancel"))}</button>
         </div>
       </div>
     `;
@@ -6062,8 +6299,8 @@
         cleaned.html,
         info.plain || cleaned.plain,
         kind === "html_source"
-          ? "Copied HTML source (blocked/local image URLs removed)"
-          : "Copied rich text (blocked/local image URLs removed)"
+          ? tStr("caelmark.toast.copied_html_stripped", null, "Copied HTML source (blocked/local image URLs removed)")
+          : tStr("caelmark.toast.copied_rich_stripped", null, "Copied rich text (blocked/local image URLs removed)")
       );
     });
     modal.querySelector("#copy-notice-raw")?.addEventListener("click", () => {
@@ -6190,9 +6427,11 @@
   function enhanceCodeBlocks(scopeNodes = null) {
     queryElementsInScope("pre", scopeNodes).forEach((pre) => {
       if (pre.classList.contains("mermaid")) return;
+      pre.setAttribute("dir", "ltr");
       if (pre.querySelector(".code-copy-btn")) return;
       const codeEl = pre.querySelector("code");
       if (!codeEl) return;
+      codeEl.setAttribute("dir", "ltr");
       const btn = document.createElement("button");
       btn.className = "code-copy-btn";
       btn.type = "button";
@@ -6203,6 +6442,58 @@
         copyText(codeEl.textContent || "", btn, "Code copied to clipboard");
       });
       pre.appendChild(btn);
+    });
+  }
+
+  const ALERT_TITLE_KEYS = {
+    "markdown-alert-note": ["caelmark.alert.note", "Note"],
+    "markdown-alert-tip": ["caelmark.alert.tip", "Tip"],
+    "markdown-alert-important": ["caelmark.alert.important", "Important"],
+    "markdown-alert-warning": ["caelmark.alert.warning", "Warning"],
+    "markdown-alert-caution": ["caelmark.alert.caution", "Caution"],
+  };
+
+  function localizeMarkdownAlerts(scopeNodes = null) {
+    if (isExportPdfMode || state.is_empty) return;
+    queryElementsInScope(".markdown-alert", scopeNodes).forEach((alertEl) => {
+      let spec = null;
+      for (const cls of Object.keys(ALERT_TITLE_KEYS)) {
+        if (alertEl.classList.contains(cls)) {
+          spec = ALERT_TITLE_KEYS[cls];
+          break;
+        }
+      }
+      if (!spec) return;
+      const titleEl = alertEl.querySelector(".markdown-alert-title");
+      if (!titleEl) return;
+      const label = tStr(spec[0], null, spec[1]);
+      // Update only the text node while preserving `<svg class="alert-icon">` intact.
+      let updated = false;
+      for (let i = 0; i < titleEl.childNodes.length; i++) {
+        const node = titleEl.childNodes[i];
+        if (node.nodeType === Node.TEXT_NODE && (node.nodeValue || "").trim().length > 0) {
+          node.nodeValue = label;
+          updated = true;
+          break;
+        }
+      }
+      if (!updated) {
+        titleEl.appendChild(document.createTextNode(label));
+      }
+    });
+  }
+
+  function applyDocumentContentBidi(scopeNodes = null) {
+    if (state.is_empty) return;
+    const autoSelector = "p, h1, h2, h3, h4, h5, h6, li, blockquote, th, td";
+    queryElementsInScope(autoSelector, scopeNodes).forEach((el) => {
+      if (el.classList.contains("markdown-alert-title")) return;
+      if (!el.hasAttribute("dir")) {
+        el.setAttribute("dir", "auto");
+      }
+    });
+    queryElementsInScope("pre, code, .katex, .mermaid", scopeNodes).forEach((el) => {
+      el.setAttribute("dir", "ltr");
     });
   }
 
@@ -6686,15 +6977,21 @@
     };
 
     const firstEnd = Math.min(lines.length, INITIAL_ROWS);
+    const srcLinesLabel = tStr("caelmark.count.lines", { count: lines.length }, `${lines.length} lines`);
+    const srcHeaderText = tStr(
+      "caelmark.source.header",
+      { name: state.file_name, lines: srcLinesLabel },
+      `${state.file_name} — ${srcLinesLabel}`
+    );
     view.innerHTML = `
       <div class="source-header">
-        <span>${escapeHtml(state.file_name)} — ${lines.length} lines</span>
+        <span>${escapeHtml(srcHeaderText)}</span>
         <div class="source-actions">
-          <button class="tb-btn ${wrap ? "active" : ""}" id="src-wrap-btn" type="button" aria-pressed="${wrap ? "true" : "false"}">Word Wrap</button>
-          <button class="tb-btn" id="src-copy-btn" type="button">Copy Raw Markdown</button>
+          <button class="tb-btn ${wrap ? "active" : ""}" id="src-wrap-btn" type="button" aria-pressed="${wrap ? "true" : "false"}">${escapeHtml(tStr("caelmark.source.word_wrap", null, "Word Wrap"))}</button>
+          <button class="tb-btn" id="src-copy-btn" type="button">${escapeHtml(tStr("caelmark.source.copy_raw", null, "Copy Raw Markdown"))}</button>
         </div>
       </div>
-      <table class="source-table ${wrap ? "" : "nowrap"}" id="source-table">
+      <table class="source-table ${wrap ? "" : "nowrap"}" id="source-table" dir="ltr">
         <tbody>${buildRows(0, firstEnd)}</tbody>
       </table>
     `;
@@ -6731,10 +7028,14 @@
         btn.classList.toggle("active", nextWrap);
         btn.setAttribute("aria-pressed", nextWrap ? "true" : "false");
       }
-      announce(nextWrap ? "Source word wrap enabled" : "Source word wrap disabled");
+      announce(
+        nextWrap
+          ? tStr("caelmark.announce.source_wrap_enabled", null, "Source word wrap enabled")
+          : tStr("caelmark.announce.source_wrap_disabled", null, "Source word wrap disabled")
+      );
     });
     view.querySelector("#src-copy-btn")?.addEventListener("click", (e) => {
-      copyText(raw, e.currentTarget, "Raw Markdown copied to clipboard");
+      copyText(raw, e.currentTarget, tStr("caelmark.toast.copied_raw_md", null, "Raw Markdown copied to clipboard"));
     });
   }
 
@@ -6954,12 +7255,17 @@
   function initFindBar() {
     const bar = document.getElementById("find-bar");
     if (!bar) return;
+    const findPh = tStr("caelmark.find.placeholder", null, "Find in page…");
+    const findAria = tStr("caelmark.a11y.find_in_page", null, "Find in page");
+    const prevAria = tStr("caelmark.a11y.previous_match", null, "Previous match");
+    const nextAria = tStr("caelmark.a11y.next_match", null, "Next match");
+    const closeAria = tStr("caelmark.a11y.close_find_bar", null, "Close find bar");
     bar.innerHTML = `
-      <input id="find-input" type="search" placeholder="Find in page…" aria-label="Find in page">
+      <input id="find-input" type="search" placeholder="${escapeHtml(findPh)}" aria-label="${escapeHtml(findAria)}">
       <span id="find-count" role="status" aria-live="polite" aria-atomic="true">0 / 0</span>
-      <button class="tb-btn" id="find-prev" type="button" title="Previous (Shift+Enter)" aria-label="Previous match">↑</button>
-      <button class="tb-btn" id="find-next" type="button" title="Next (Enter)" aria-label="Next match">↓</button>
-      <button class="tb-btn" id="find-close" type="button" title="Close (Esc)" aria-label="Close find bar">✕</button>
+      <button class="tb-btn" id="find-prev" type="button" title="${escapeHtml(tStr("caelmark.find.prev_title", null, "Previous (Shift+Enter)"))}" aria-label="${escapeHtml(prevAria)}">↑</button>
+      <button class="tb-btn" id="find-next" type="button" title="${escapeHtml(tStr("caelmark.find.next_title", null, "Next (Enter)"))}" aria-label="${escapeHtml(nextAria)}">↓</button>
+      <button class="tb-btn" id="find-close" type="button" title="${escapeHtml(tStr("caelmark.find.close_title", null, "Close (Esc)"))}" aria-label="${escapeHtml(closeAria)}">✕</button>
     `;
 
     const input = bar.querySelector("#find-input");
@@ -7031,35 +7337,41 @@
       recents.length > 0
         ? `<div class="recent-box">
              <div class="recent-header-row">
-               <span class="menu-section-title">Recent Files</span>
-               <button class="link-btn" id="empty-clear-recent" type="button">Clear</button>
+               <span class="menu-section-title">${escapeHtml(tStr("caelmark.empty.recent_files", null, "Recent Files"))}</span>
+               <button class="link-btn" id="empty-clear-recent" type="button">${escapeHtml(tStr("caelmark.empty.clear", null, "Clear"))}</button>
              </div>
              ${recents
                .map((p) => {
                  const name = p.split(/[\\/]/).pop() || p;
                  return `<button class="recent-item" type="button" data-path="${escapeHtml(p)}">
                    <span class="recent-name">${escapeHtml(name)}</span>
-                   <span class="recent-path">${escapeHtml(p)}</span>
+                   <span class="recent-path cael-ltr-isolate" dir="ltr">${escapeHtml(p)}</span>
                  </button>`;
                })
                .join("")}
            </div>`
         : "";
 
+    const assocStatusText = state.is_associated
+      ? tStr("caelmark.empty.registered", null, "Registered")
+      : tStr("caelmark.empty.not_registered", null, "Not registered");
+    const assocBtnText = state.is_associated
+      ? tStr("caelmark.empty.unregister", null, "Unregister")
+      : tStr("caelmark.empty.register", null, "Register");
     el.innerHTML = `
       <div class="empty-card">
         <h1>CaelMark</h1>
-        <p class="empty-subtitle">Drop a Markdown file (<code>.md</code>, <code>.markdown</code>, <code>.mdown</code>, <code>.mkd</code>) here to read or edit.</p>
+        <p class="empty-subtitle">${escapeHtml(tStr("caelmark.empty.subtitle", null, "Drop a Markdown file (.md, .markdown, .mdown, .mkd) here to read or edit."))}</p>
         <div class="empty-actions">
-          <button class="primary-btn" id="empty-open-btn" type="button">Open File…</button>
-          <button class="secondary-btn" id="empty-new-btn" type="button">New Document</button>
+          <button class="primary-btn" id="empty-open-btn" type="button">${escapeHtml(tStr("caelmark.empty.open_file", null, "Open File…"))}</button>
+          <button class="secondary-btn" id="empty-new-btn" type="button">${escapeHtml(tStr("caelmark.empty.new_document", null, "New Document"))}</button>
         </div>
         ${recentsHtml}
         <div class="assoc-box">
-          <span>Default <code>.md</code> app: <strong>${state.is_associated ? "Registered" : "Not registered"}</strong></span>
+          <span>${escapeHtml(tStr("caelmark.empty.default_app_label", null, "Default .md app:"))} <strong>${escapeHtml(assocStatusText)}</strong></span>
           <div>
-            <button class="secondary-btn" id="empty-assoc-btn" type="button">${state.is_associated ? "Unregister" : "Register"}</button>
-            ${isWindows ? '<button class="secondary-btn" id="empty-default-apps" type="button">Windows Defaults…</button>' : ""}
+            <button class="secondary-btn" id="empty-assoc-btn" type="button">${escapeHtml(assocBtnText)}</button>
+            ${isWindows ? `<button class="secondary-btn" id="empty-default-apps" type="button">${escapeHtml(tStr("caelmark.empty.windows_defaults", null, "Windows Defaults…"))}</button>` : ""}
           </div>
         </div>
       </div>
@@ -7078,24 +7390,30 @@
     el.querySelector("#empty-default-apps")?.addEventListener("click", () => postIpc("open_default_apps"));
   }
 
-  const PREVIEW_BADGES = {
-    anchor: "Section",
-    external: "External",
-    markdown: "Markdown",
-    missing: "Missing",
-    explorer: isWindows ? "Explorer" : "Reveal",
-    folder: "Folder",
-    blocked: "Blocked",
-  };
+  function previewBadgeText(kind) {
+    switch (kind) {
+      case "anchor": return tStr("caelmark.preview.badge_anchor", null, "Section");
+      case "external": return tStr("caelmark.preview.badge_external", null, "External");
+      case "markdown": return tStr("caelmark.preview.badge_markdown", null, "Markdown");
+      case "missing": return tStr("caelmark.preview.badge_missing", null, "Missing");
+      case "explorer":
+        return isWindows
+          ? tStr("caelmark.preview.badge_explorer", null, "Explorer")
+          : tStr("caelmark.preview.badge_reveal", null, "Reveal");
+      case "folder": return tStr("caelmark.preview.badge_folder", null, "Folder");
+      case "blocked": return tStr("caelmark.preview.badge_blocked", null, "Blocked");
+      default: return "";
+    }
+  }
 
   function showLinkPreview(anchorEl, kind, label) {
     const pill = document.getElementById("link-preview");
     if (!pill) return;
-    const badgeText = PREVIEW_BADGES[kind] || "";
+    const badgeText = previewBadgeText(kind);
     const badgeHtml = badgeText
       ? `<span class="lp-badge lp-badge-${escapeHtml(kind)}">${escapeHtml(badgeText)}</span>`
       : "";
-    pill.innerHTML = `${badgeHtml}<span class="lp-text">${escapeHtml(label)}</span>`;
+    pill.innerHTML = `${badgeHtml}<span class="lp-text cael-ltr-isolate" dir="ltr">${escapeHtml(label)}</span>`;
     pill.classList.remove("hidden");
 
     if (anchorEl && typeof anchorEl.getBoundingClientRect === "function") {
@@ -7496,13 +7814,14 @@
     slideDeckIndex = Math.max(0, Math.min(total - 1, slideDeckIndex));
     const noteText = (slideDeckNotes[slideDeckIndex] || "").trim();
 
+    const exitDeckAria = tStr("caelmark.a11y.exit_slide_deck", null, "Exit slide deck");
     if (slideDeckGrid) {
       deck.innerHTML = `
         <div class="slide-chrome">
-          <div class="slide-counter">Slide Overview (${total})</div>
+          <div class="slide-counter">${escapeHtml(tStr("caelmark.slides.overview", { count: fmtNum(total) }, `Slide Overview (${total})`))}</div>
           <div class="slide-controls">
-            <button class="about-btn" id="slide-grid-close" type="button">Back to Slide (G)</button>
-            <button class="tb-btn" id="slide-exit-btn" type="button" aria-label="Exit slide deck">✕</button>
+            <button class="about-btn" id="slide-grid-close" type="button">${escapeHtml(tStr("caelmark.slides.back_to_slide", null, "Back to Slide (G)"))}</button>
+            <button class="tb-btn" id="slide-exit-btn" type="button" aria-label="${escapeHtml(exitDeckAria)}">✕</button>
           </div>
         </div>
         <div class="slide-grid" id="slide-grid-list"></div>
@@ -7512,7 +7831,10 @@
         const card = document.createElement("button");
         card.type = "button";
         card.className = `slide-thumb ${idx === slideDeckIndex ? "active" : ""}`;
-        card.setAttribute("aria-label", `Go to slide ${idx + 1} of ${total}`);
+        card.setAttribute(
+          "aria-label",
+          tStr("caelmark.slides.go_to_slide", { index: fmtNum(idx + 1), total: fmtNum(total) }, `Go to slide ${idx + 1} of ${total}`)
+        );
         const num = document.createElement("span");
         num.className = "slide-thumb-num";
         num.textContent = String(idx + 1);
@@ -7536,28 +7858,30 @@
       return;
     }
 
+    const prevArrow = isRtl() ? "→" : "←";
+    const nextArrow = isRtl() ? "←" : "→";
     deck.innerHTML = `
       <div class="slide-stage-wrap">
         <div class="slide-stage markdown-body" id="slide-stage"></div>
       </div>
       ${
         slideDeckShowNotes
-          ? `<aside class="slide-notes-drawer" aria-label="Speaker notes">
-              <div class="slide-notes-title">Speaker Notes</div>
-              <div class="slide-notes-body">${noteText ? escapeHtml(noteText).replace(/\n/g, "<br>") : "<em>No speaker notes for this slide.</em>"}</div>
+          ? `<aside class="slide-notes-drawer" aria-label="${escapeHtml(tStr("caelmark.a11y.speaker_notes", null, "Speaker notes"))}">
+              <div class="slide-notes-title">${escapeHtml(tStr("caelmark.slides.speaker_notes", null, "Speaker Notes"))}</div>
+              <div class="slide-notes-body">${noteText ? escapeHtml(noteText).replace(/\n/g, "<br>") : `<em>${escapeHtml(tStr("caelmark.slides.no_notes", null, "No speaker notes for this slide."))}</em>`}</div>
             </aside>`
           : ""
       }
       <div class="slide-chrome slide-footer">
         <div class="slide-controls">
-          <button class="about-btn" id="slide-prev-btn" type="button" ${slideDeckIndex === 0 ? "disabled" : ""} aria-label="Previous slide">← Prev</button>
-          <span class="slide-counter" aria-live="polite">${slideDeckIndex + 1} / ${total}</span>
-          <button class="about-btn" id="slide-next-btn" type="button" ${slideDeckIndex >= total - 1 ? "disabled" : ""} aria-label="Next slide">Next →</button>
+          <button class="about-btn" id="slide-prev-btn" type="button" ${slideDeckIndex === 0 ? "disabled" : ""} aria-label="${escapeHtml(tStr("caelmark.slides.prev_aria", null, "Previous slide"))}">${prevArrow} ${escapeHtml(tStr("caelmark.slides.prev", null, "Prev"))}</button>
+          <span class="slide-counter" aria-live="polite" dir="ltr">${slideDeckIndex + 1} / ${total}</span>
+          <button class="about-btn" id="slide-next-btn" type="button" ${slideDeckIndex >= total - 1 ? "disabled" : ""} aria-label="${escapeHtml(tStr("caelmark.slides.next_aria", null, "Next slide"))}">${escapeHtml(tStr("caelmark.slides.next", null, "Next"))} ${nextArrow}</button>
         </div>
         <div class="slide-controls">
-          <button class="about-btn ${slideDeckShowNotes ? "active" : ""}" id="slide-notes-btn" type="button" aria-pressed="${slideDeckShowNotes ? "true" : "false"}">Notes (N)</button>
-          <button class="about-btn" id="slide-grid-btn" type="button">Grid (G)</button>
-          <button class="tb-btn" id="slide-exit-btn" type="button" title="Exit (Esc)" aria-label="Exit slide deck">✕</button>
+          <button class="about-btn ${slideDeckShowNotes ? "active" : ""}" id="slide-notes-btn" type="button" aria-pressed="${slideDeckShowNotes ? "true" : "false"}">${escapeHtml(tStr("caelmark.slides.notes_btn", null, "Notes (N)"))}</button>
+          <button class="about-btn" id="slide-grid-btn" type="button">${escapeHtml(tStr("caelmark.slides.grid_btn", null, "Grid (G)"))}</button>
+          <button class="tb-btn" id="slide-exit-btn" type="button" title="Exit (Esc)" aria-label="${escapeHtml(exitDeckAria)}">✕</button>
         </div>
       </div>
     `;
@@ -7588,7 +7912,7 @@
       renderSlideDeck();
     });
     deck.querySelector("#slide-exit-btn")?.addEventListener("click", () => closeSlideDeck());
-    announce(`Slide ${slideDeckIndex + 1} of ${total}`);
+    announce(tStr("caelmark.slides.announce", { index: fmtNum(slideDeckIndex + 1), total: fmtNum(total) }, `Slide ${slideDeckIndex + 1} of ${total}`));
   }
 
   function openSlideDeck() {
@@ -7600,7 +7924,7 @@
     hideLinkPreview();
     slideDeckSlides = buildSlidesFromDoc();
     if (slideDeckSlides.length === 0) {
-      showToast("No slide content available.");
+      showToast(tStr("caelmark.slides.empty", null, "No slide content available."));
       return;
     }
     slideDeckIndex = 0;
@@ -7641,12 +7965,12 @@
     let exportHtml = "";
     if (exportOpts && exportOpts.kind === "mermaid") {
       exportHtml = `
-        <button class="tb-btn" id="lb-save-svg" type="button" title="Save diagram as SVG">Save SVG…</button>
-        <button class="tb-btn" id="lb-save-png" type="button" title="Save diagram as PNG">Save PNG…</button>
+        <button class="tb-btn" id="lb-save-svg" type="button" title="${escapeHtml(tStr("caelmark.lightbox.save_svg_title", null, "Save diagram as SVG"))}">${escapeHtml(tStr("caelmark.lightbox.save_svg", null, "Save SVG…"))}</button>
+        <button class="tb-btn" id="lb-save-png" type="button" title="${escapeHtml(tStr("caelmark.lightbox.save_png_title", null, "Save diagram as PNG"))}">${escapeHtml(tStr("caelmark.lightbox.save_png", null, "Save PNG…"))}</button>
       `;
     } else if (exportOpts && exportOpts.kind === "mdfile") {
       exportHtml = `
-        <button class="tb-btn" id="lb-save-img" type="button" title="Save image copy">Save Image…</button>
+        <button class="tb-btn" id="lb-save-img" type="button" title="${escapeHtml(tStr("caelmark.lightbox.save_image_title", null, "Save image copy"))}">${escapeHtml(tStr("caelmark.lightbox.save_image", null, "Save Image…"))}</button>
       `;
     }
 
@@ -7857,7 +8181,7 @@
 
       const items = [];
       if (selectedText) {
-        items.push({ label: "Copy", shortcut: "Ctrl+C", fn: () => copyText(selectedText) });
+        items.push({ label: tStr("caelmark.menu.copy", null, "Copy"), shortcut: "Ctrl+C", fn: () => copyText(selectedText) });
       }
       if (anchor) {
         const href = anchor.getAttribute("href");
@@ -7915,22 +8239,24 @@
 
       if (!state.is_empty) {
         items.push({
-          label: sourceMode ? "View Rendered" : "View Source",
+          label: sourceMode
+            ? tStr("caelmark.menu.view_rendered", null, "View Rendered")
+            : tStr("caelmark.menu.view_source", null, "View Source"),
           shortcut: "Ctrl+U",
           fn: () => toggleSourceView(),
         });
-        items.push({ label: "Find in Page…", shortcut: "Ctrl+F", fn: () => openFindBar() });
-        items.push({ label: "Reload", shortcut: "Ctrl+R", fn: () => triggerManualReload() });
-        items.push({ label: "Print / Save as PDF…", shortcut: "Ctrl+P", fn: () => triggerPrint() });
+        items.push({ label: tStr("caelmark.menu.find_in_page", null, "Find in Page…"), shortcut: "Ctrl+F", fn: () => openFindBar() });
+        items.push({ label: tStr("caelmark.toolbar.reload", null, "Reload"), shortcut: "Ctrl+R", fn: () => triggerManualReload() });
+        items.push({ label: tStr("caelmark.menu.print_pdf", null, "Print / Save as PDF…"), shortcut: "Ctrl+P", fn: () => triggerPrint() });
         if (state.file_path) {
           items.push({ divider: true });
-          items.push({ label: "Copy as HTML", fn: () => copyDocumentHtml() });
-          items.push({ label: "Copy File Path", fn: () => copyText(state.file_path) });
-          items.push({ label: `Reveal in ${fileManagerLabel}`, fn: () => postIpc("reveal_current_file") });
+          items.push({ label: tStr("caelmark.menu.copy_html_source", null, "Copy as HTML"), fn: () => copyDocumentHtml() });
+          items.push({ label: tStr("caelmark.menu.copy_file_path", null, "Copy File Path"), fn: () => copyText(state.file_path) });
+          items.push({ label: tStr("caelmark.menu.reveal_in", { manager: fileManagerLabel }, `Reveal in ${fileManagerLabel}`), fn: () => postIpc("reveal_current_file") });
         }
       } else {
-        items.push({ label: "New Document", shortcut: "Ctrl+N", fn: () => openNewUntitledDocument() });
-        items.push({ label: "Open File…", shortcut: "Ctrl+O", fn: () => postIpc("open_file_dialog") });
+        items.push({ label: tStr("caelmark.menu.new_document", null, "New Document"), shortcut: "Ctrl+N", fn: () => openNewUntitledDocument() });
+        items.push({ label: tStr("caelmark.menu.open_file", null, "Open File…"), shortcut: "Ctrl+O", fn: () => postIpc("open_file_dialog") });
       }
 
       menu.innerHTML = items
@@ -8009,69 +8335,81 @@
     const cfg = state.config;
     const print = cfg.print || {};
 
+    const collator = makeCollator();
     const categories = [
-      { id: "appearance", label: "Appearance" },
-      { id: "reading", label: "Reading & Fonts" },
-      { id: "editor", label: "Editor" },
-      { id: "behavior", label: "Behavior" },
-      { id: "performance", label: "Performance" },
-      { id: "security", label: "Security" },
-      { id: "print", label: "Print" },
-      { id: "windows", label: isWindows ? "Windows" : "Desktop" },
-    ];
+      { id: "appearance", label: tStr("caelmark.prefs.appearance", null, "Appearance") },
+      { id: "reading", label: tStr("caelmark.prefs.reading", null, "Reading & Fonts") },
+      { id: "editor", label: tStr("caelmark.prefs.editor", null, "Editor") },
+      { id: "behavior", label: tStr("caelmark.prefs.behavior", null, "Behavior") },
+      { id: "performance", label: tStr("caelmark.prefs.performance", null, "Performance") },
+      { id: "security", label: tStr("caelmark.prefs.security", null, "Security") },
+      { id: "print", label: tStr("caelmark.prefs.print", null, "Print") },
+      { id: "windows", label: isWindows ? tStr("caelmark.prefs.windows", null, "Windows") : tStr("caelmark.prefs.desktop", null, "Desktop") },
+      { id: "language", icon: "globe", label: tStr("common.prefs.language.tab", null, "Language") },
+    ].sort((a, b) => (collator ? collator.compare(a.label, b.label) : a.label.localeCompare(b.label)));
 
     const navHtml = categories
-      .map(
-        (c) =>
-          `<button class="prefs-nav-btn ${prefsTab === c.id ? "active" : ""}" data-prefs-tab="${c.id}" type="button" ${prefsTab === c.id ? 'aria-current="page"' : ""}>${escapeHtml(c.label)}</button>`
-      )
+      .map((c) => {
+        const iconSvg =
+          typeof c.icon === "string" && Object.hasOwn(ICONS, c.icon) ? ICONS[c.icon] : "";
+        const iconHtml = iconSvg
+          ? `<span class="prefs-nav-icon" aria-hidden="true">${iconSvg}</span>`
+          : "";
+        return `<button class="prefs-nav-btn ${prefsTab === c.id ? "active" : ""}" data-prefs-tab="${c.id}" type="button" ${prefsTab === c.id ? 'aria-current="page"' : ""}>${iconHtml}<span class="prefs-nav-label">${escapeHtml(c.label)}</span></button>`;
+      })
       .join("");
 
     let panelHtml = "";
     if (prefsTab === "appearance") {
-      const themesList = (state.themes && state.themes.length > 0)
-        ? state.themes
-        : [{ id: "default", name: "Default", is_user: false }];
+      const themesList = orderThemes(
+        (state.themes && state.themes.length > 0)
+          ? state.themes
+          : [{ id: "default", name: "Default", is_user: false }]
+      );
       const currentColorTheme = cfg.color_theme || "default";
       const themeOpts = themesList
         .map((t) => {
-          const label = t.is_user ? `${t.name} (Custom)` : t.name;
+          const baseName = themeDisplayName(t);
+          const label = t.is_user
+            ? tStr("caelmark.prefs.theme_custom_suffix", { name: baseName }, `${baseName} (Custom)`)
+            : baseName;
           return `<option value="${escapeHtml(t.id)}" ${currentColorTheme === t.id ? "selected" : ""}>${escapeHtml(label)}</option>`;
         })
         .join("");
+      const themesPath = isWindows ? "%APPDATA%\\Cael\\CaelMark\\themes" : "~/.config/cael/caelmark/themes";
 
       panelHtml = `
         <div class="prefs-row">
-          <div class="prefs-row-label" id="lbl-theme-mode"><span>Theme Mode</span></div>
+          <div class="prefs-row-label" id="lbl-theme-mode"><span>${escapeHtml(tStr("caelmark.prefs.theme_mode", null, "Theme Mode"))}</span></div>
           <div class="seg-group three" role="group" aria-labelledby="lbl-theme-mode">
-            <button class="seg-btn ${(cfg.theme || "system") === "system" ? "active" : ""}" data-theme-mode="system" type="button" aria-pressed="${(cfg.theme || "system") === "system" ? "true" : "false"}">System</button>
-            <button class="seg-btn ${cfg.theme === "light" ? "active" : ""}" data-theme-mode="light" type="button" aria-pressed="${cfg.theme === "light" ? "true" : "false"}">Light</button>
-            <button class="seg-btn ${cfg.theme === "dark" ? "active" : ""}" data-theme-mode="dark" type="button" aria-pressed="${cfg.theme === "dark" ? "true" : "false"}">Dark</button>
+            <button class="seg-btn ${(cfg.theme || "system") === "system" ? "active" : ""}" data-theme-mode="system" type="button" aria-pressed="${(cfg.theme || "system") === "system" ? "true" : "false"}">${escapeHtml(tStr("common.toolbar.theme_system", null, "System"))}</button>
+            <button class="seg-btn ${cfg.theme === "light" ? "active" : ""}" data-theme-mode="light" type="button" aria-pressed="${cfg.theme === "light" ? "true" : "false"}">${escapeHtml(tStr("common.toolbar.theme_light", null, "Light"))}</button>
+            <button class="seg-btn ${cfg.theme === "dark" ? "active" : ""}" data-theme-mode="dark" type="button" aria-pressed="${cfg.theme === "dark" ? "true" : "false"}">${escapeHtml(tStr("common.toolbar.theme_dark", null, "Dark"))}</button>
           </div>
         </div>
         <div class="prefs-row">
-          <label class="prefs-row-label" for="pref-color-theme"><span>Color Theme</span></label>
+          <label class="prefs-row-label" for="pref-color-theme"><span>${escapeHtml(tStr("caelmark.prefs.color_theme", null, "Color Theme"))}</span></label>
           <select class="pop-select" id="pref-color-theme">${themeOpts}</select>
-          <div class="prefs-desc">Add custom <code>.css</code> themes in <code>${isWindows ? "%APPDATA%\\Cael\\CaelMark\\themes" : "~/.config/cael/caelmark/themes"}</code> or override styles in <code>custom.css</code>.</div>
+          <div class="prefs-desc">${escapeHtml(tStr("caelmark.prefs.color_theme_desc", { path: themesPath }, `Add custom .css themes in ${themesPath} or override styles in custom.css.`))}</div>
           <div class="prefs-actions-row">
-            <button class="about-btn" id="pref-open-themes" type="button">Open Themes Folder…</button>
+            <button class="about-btn" id="pref-open-themes" type="button">${escapeHtml(tStr("caelmark.prefs.open_themes_folder", null, "Open Themes Folder…"))}</button>
           </div>
         </div>
         <div class="prefs-row">
           <label class="pop-check">
             <input type="checkbox" id="pref-boost-contrast" ${cfg.boost_ui_contrast ? "checked" : ""}>
-            <span>Boost UI Contrast (WCAG 2.1 AA)</span>
+            <span>${escapeHtml(tStr("caelmark.prefs.boost_contrast", null, "Boost UI Contrast (WCAG 2.1 AA)"))}</span>
           </label>
-          <div class="prefs-desc">Keeps your selected color theme while strengthening contrast for accessibility: active tabs, toolbar buttons, and outline items switch to crisp body text with a bold accent border; form borders sharpen to ≥3:1; and Find highlights and GitHub Alert colors meet WCAG AA (≥4.5:1).</div>
+          <div class="prefs-desc">${escapeHtml(tStr("caelmark.prefs.boost_contrast_desc", null, "Keeps your selected color theme while strengthening contrast for accessibility: active tabs, toolbar buttons, and outline items switch to crisp body text with a bold accent border; form borders sharpen to at least 3:1; and Find highlights and GitHub Alert colors meet WCAG AA (at least 4.5:1)."))}</div>
         </div>
         ${isWindows ? `<div class="prefs-row">
           <label class="pop-check">
             <input type="checkbox" id="pref-match-titlebar" ${cfg.match_titlebar_color !== false ? "checked" : ""}>
-            <span>Match titlebar color to active theme</span>
+            <span>${escapeHtml(tStr("caelmark.prefs.match_titlebar", null, "Match titlebar color to active theme"))}</span>
           </label>
           <label class="pop-check">
             <input type="checkbox" id="pref-mica" ${cfg.mica_backdrop !== false ? "checked" : ""}>
-            <span>Windows 11 Mica titlebar backdrop</span>
+            <span>${escapeHtml(tStr("caelmark.prefs.mica_backdrop", null, "Windows 11 Mica titlebar backdrop"))}</span>
           </label>
         </div>` : ""}
       `;
@@ -8079,6 +8417,10 @@
       const bodyPresets = ["System UI", "Serif", "Monospace"];
       const allFonts = cachedFonts ? cachedFonts.all : [];
       const monoFonts = cachedFonts ? cachedFonts.monospace : [];
+      const presetsLabel = escapeHtml(tStr("caelmark.prefs.presets_group", null, "Presets"));
+      const installedFontsLabel = escapeHtml(tStr("caelmark.prefs.installed_fonts_group", null, "Installed Fonts"));
+      const monoGroupLabel = escapeHtml(tStr("caelmark.prefs.monospace_group", null, "Monospace"));
+      const allFontsLabel = escapeHtml(tStr("caelmark.prefs.all_fonts_group", null, "All Installed Fonts"));
 
       const bodyOpts = (() => {
         const presetOpts = bodyPresets
@@ -8092,7 +8434,7 @@
           !bodyPresets.includes(cfg.body_font) && !allFonts.includes(cfg.body_font)
             ? `<option value="${escapeHtml(cfg.body_font)}" selected>${escapeHtml(cfg.body_font)}</option>`
             : "";
-        return `<optgroup label="Presets">${presetOpts}</optgroup>${customOpt}${sysOpts ? `<optgroup label="Installed Fonts">${sysOpts}</optgroup>` : ""}`;
+        return `<optgroup label="${presetsLabel}">${presetOpts}</optgroup>${customOpt}${sysOpts ? `<optgroup label="${installedFontsLabel}">${sysOpts}</optgroup>` : ""}`;
       })();
 
       const codeOpts = (() => {
@@ -8105,84 +8447,84 @@
           .filter((f) => !merged.includes(f))
           .map((f) => `<option value="${escapeHtml(f)}" ${cfg.code_font === f ? "selected" : ""}>${escapeHtml(f)}</option>`)
           .join("");
-        return `<optgroup label="Monospace">${monoOpts}</optgroup>${extraOpts ? `<optgroup label="All Installed Fonts">${extraOpts}</optgroup>` : ""}`;
+        return `<optgroup label="${monoGroupLabel}">${monoOpts}</optgroup>${extraOpts ? `<optgroup label="${allFontsLabel}">${extraOpts}</optgroup>` : ""}`;
       })();
 
       const baseFontSize = safeInt(cfg.base_font_size, 16);
       const tocFontSize = safeInt(cfg.toc_font_size, 13);
       panelHtml = `
         <div class="prefs-row">
-          <label class="prefs-row-label" for="pref-body-font"><span>Body Font</span></label>
+          <label class="prefs-row-label" for="pref-body-font"><span>${escapeHtml(tStr("caelmark.prefs.body_font", null, "Body Font"))}</span></label>
           <select class="pop-select" id="pref-body-font">${bodyOpts}</select>
         </div>
         <div class="prefs-row">
-          <label class="prefs-row-label" for="pref-code-font"><span>Code Font</span></label>
+          <label class="prefs-row-label" for="pref-code-font"><span>${escapeHtml(tStr("caelmark.prefs.code_font", null, "Code Font"))}</span></label>
           <select class="pop-select" id="pref-code-font">${codeOpts}</select>
         </div>
         <div class="prefs-row">
-          <div class="prefs-row-label" id="lbl-base-fs"><span>Base Font Size</span><span>${baseFontSize}px</span></div>
+          <div class="prefs-row-label" id="lbl-base-fs"><span>${escapeHtml(tStr("caelmark.prefs.base_font_size", null, "Base Font Size"))}</span><span dir="ltr">${baseFontSize}px</span></div>
           <div class="seg-group three" role="group" aria-labelledby="lbl-base-fs">
             <button class="seg-btn" id="pref-fs-dec" type="button" aria-label="Decrease base font size">−</button>
-            <button class="seg-btn" id="pref-fs-reset" type="button" aria-label="Reset base font size to 16px">16px</button>
+            <button class="seg-btn" id="pref-fs-reset" type="button" aria-label="Reset base font size to 16px" dir="ltr">16px</button>
             <button class="seg-btn" id="pref-fs-inc" type="button" aria-label="Increase base font size">+</button>
           </div>
         </div>
         <div class="prefs-row">
-          <div class="prefs-row-label" id="lbl-toc-fs"><span>Outline / TOC Font Size</span><span>${tocFontSize}px</span></div>
+          <div class="prefs-row-label" id="lbl-toc-fs"><span>${escapeHtml(tStr("caelmark.prefs.toc_font_size", null, "Outline / TOC Font Size"))}</span><span dir="ltr">${tocFontSize}px</span></div>
           <div class="seg-group three" role="group" aria-labelledby="lbl-toc-fs">
             <button class="seg-btn" id="pref-toc-fs-dec" type="button" aria-label="Decrease outline font size">−</button>
-            <button class="seg-btn" id="pref-toc-fs-reset" type="button" aria-label="Reset outline font size to 13px">13px</button>
+            <button class="seg-btn" id="pref-toc-fs-reset" type="button" aria-label="Reset outline font size to 13px" dir="ltr">13px</button>
             <button class="seg-btn" id="pref-toc-fs-inc" type="button" aria-label="Increase outline font size">+</button>
           </div>
         </div>
         <div class="prefs-row">
-          <div class="prefs-row-label" id="lbl-reading-width"><span>Reading Width</span></div>
+          <div class="prefs-row-label" id="lbl-reading-width"><span>${escapeHtml(tStr("caelmark.prefs.reading_width", null, "Reading Width"))}</span></div>
           <div class="seg-group" role="group" aria-labelledby="lbl-reading-width">
-            <button class="seg-btn ${cfg.reading_width === "narrow" ? "active" : ""}" data-pref-width="narrow" type="button" aria-pressed="${cfg.reading_width === "narrow" ? "true" : "false"}">Narrow</button>
-            <button class="seg-btn ${cfg.reading_width === "standard" ? "active" : ""}" data-pref-width="standard" type="button" aria-pressed="${cfg.reading_width === "standard" ? "true" : "false"}">Std</button>
-            <button class="seg-btn ${cfg.reading_width === "wide" ? "active" : ""}" data-pref-width="wide" type="button" aria-pressed="${cfg.reading_width === "wide" ? "true" : "false"}">Wide</button>
-            <button class="seg-btn ${cfg.reading_width === "full" ? "active" : ""}" data-pref-width="full" type="button" aria-pressed="${cfg.reading_width === "full" ? "true" : "false"}">Full</button>
+            <button class="seg-btn ${cfg.reading_width === "narrow" ? "active" : ""}" data-pref-width="narrow" type="button" aria-pressed="${cfg.reading_width === "narrow" ? "true" : "false"}">${escapeHtml(tStr("caelmark.prefs.width_narrow", null, "Narrow"))}</button>
+            <button class="seg-btn ${cfg.reading_width === "standard" ? "active" : ""}" data-pref-width="standard" type="button" aria-pressed="${cfg.reading_width === "standard" ? "true" : "false"}">${escapeHtml(tStr("caelmark.prefs.width_standard", null, "Std"))}</button>
+            <button class="seg-btn ${cfg.reading_width === "wide" ? "active" : ""}" data-pref-width="wide" type="button" aria-pressed="${cfg.reading_width === "wide" ? "true" : "false"}">${escapeHtml(tStr("caelmark.prefs.width_wide", null, "Wide"))}</button>
+            <button class="seg-btn ${cfg.reading_width === "full" ? "active" : ""}" data-pref-width="full" type="button" aria-pressed="${cfg.reading_width === "full" ? "true" : "false"}">${escapeHtml(tStr("caelmark.prefs.width_full", null, "Full"))}</button>
           </div>
         </div>
         <div class="prefs-row">
           <label class="pop-check">
             <input type="checkbox" id="pref-source-wrap" ${cfg.source_wrap !== false ? "checked" : ""}>
-            <span>Word wrap lines in Editor &amp; View Source</span>
+            <span>${escapeHtml(tStr("caelmark.prefs.source_wrap", null, "Word wrap lines in Editor & View Source"))}</span>
           </label>
         </div>
       `;
     } else if (prefsTab === "editor") {
       panelHtml = `
         <div class="prefs-row">
-          <div class="prefs-row-label" id="lbl-default-view-mode"><span>Default View Mode</span></div>
+          <div class="prefs-row-label" id="lbl-default-view-mode"><span>${escapeHtml(tStr("caelmark.prefs.default_view_mode", null, "Default View Mode"))}</span></div>
           <div class="seg-group three" role="group" aria-labelledby="lbl-default-view-mode">
-            <button class="seg-btn ${(cfg.view_mode || "read") === "read" ? "active" : ""}" data-pref-view-mode="read" type="button" aria-pressed="${(cfg.view_mode || "read") === "read" ? "true" : "false"}">Read</button>
-            <button class="seg-btn ${cfg.view_mode === "split" ? "active" : ""}" data-pref-view-mode="split" type="button" aria-pressed="${cfg.view_mode === "split" ? "true" : "false"}">Split</button>
-            <button class="seg-btn ${cfg.view_mode === "edit" ? "active" : ""}" data-pref-view-mode="edit" type="button" aria-pressed="${cfg.view_mode === "edit" ? "true" : "false"}">Edit</button>
+            <button class="seg-btn ${(cfg.view_mode || "read") === "read" ? "active" : ""}" data-pref-view-mode="read" type="button" aria-pressed="${(cfg.view_mode || "read") === "read" ? "true" : "false"}">${escapeHtml(tStr("caelmark.toolbar.mode_read", null, "Read"))}</button>
+            <button class="seg-btn ${cfg.view_mode === "split" ? "active" : ""}" data-pref-view-mode="split" type="button" aria-pressed="${cfg.view_mode === "split" ? "true" : "false"}">${escapeHtml(tStr("caelmark.toolbar.mode_split", null, "Split"))}</button>
+            <button class="seg-btn ${cfg.view_mode === "edit" ? "active" : ""}" data-pref-view-mode="edit" type="button" aria-pressed="${cfg.view_mode === "edit" ? "true" : "false"}">${escapeHtml(tStr("caelmark.toolbar.mode_edit", null, "Edit"))}</button>
           </div>
-          <div class="prefs-desc">Choose whether newly opened Markdown files start in Read mode, Split editor + preview mode, or full-width Edit mode.</div>
+          <div class="prefs-desc">${escapeHtml(tStr("caelmark.prefs.default_view_mode_desc", null, "Choose whether newly opened Markdown files start in Read mode, Split editor + preview mode, or full-width Edit mode."))}</div>
         </div>
         <div class="prefs-row">
           <label class="pop-check">
             <input type="checkbox" id="pref-smart-html-paste" ${cfg.smart_html_paste !== false ? "checked" : ""}>
-            <span>Smart HTML Paste (convert rich clipboard HTML to GFM Markdown)</span>
+            <span>${escapeHtml(tStr("caelmark.prefs.smart_html_paste", null, "Smart HTML Paste (convert rich clipboard HTML to GFM Markdown)"))}</span>
           </label>
-          <div class="prefs-desc">Sanitizes pasted HTML (tables, headings, lists, links, emphasis, code) and converts it cleanly to GFM Markdown. Use <code>Ctrl+Shift+V</code> anytime to paste plain text.</div>
+          <div class="prefs-desc">${escapeHtml(tStr("caelmark.prefs.smart_html_paste_desc", null, "Sanitizes pasted HTML (tables, headings, lists, links, emphasis, code) and converts it cleanly to GFM Markdown. Use Ctrl+Shift+V anytime to paste plain text."))}</div>
           <label class="pop-check">
             <input type="checkbox" id="pref-typewriter" ${cfg.typewriter_scroll ? "checked" : ""}>
-            <span>Typewriter scrolling in editor</span>
+            <span>${escapeHtml(tStr("caelmark.prefs.typewriter_scroll", null, "Typewriter scrolling in editor"))}</span>
           </label>
-          <div class="prefs-desc">Gently keeps the active cursor line vertically centered while typing in Split or Edit mode.</div>
+          <div class="prefs-desc">${escapeHtml(tStr("caelmark.prefs.typewriter_scroll_desc", null, "Gently keeps the active cursor line vertically centered while typing in Split or Edit mode."))}</div>
           <label class="pop-check">
             <input type="checkbox" id="pref-wikilinks" ${cfg.enable_wikilinks ? "checked" : ""}>
-            <span>Enable <code>[[Wiki-Links]]</code> syntax</span>
+            <span>${escapeHtml(tStr("caelmark.prefs.wikilinks", null, "Enable [[Wiki-Links]] syntax"))}</span>
           </label>
-          <div class="prefs-desc">Resolves <code>[[Note]]</code> / <code>[[Note|Label]]</code> links to local Markdown files (standard Markdown Backlinks are always available under Outline).</div>
+          <div class="prefs-desc">${escapeHtml(tStr("caelmark.prefs.wikilinks_desc", null, "Resolves [[Note]] / [[Note|Label]] links to local Markdown files (standard Markdown Backlinks are always available under Outline)."))}</div>
         </div>
         <div class="prefs-row">
-          <label class="prefs-row-label" for="pref-assets-folder"><span>Pasted Image Folder</span></label>
-          <input class="ws-filter-input" id="pref-assets-folder" type="text" value="${escapeHtml(cfg.image_assets_folder || "assets")}" maxlength="48" spellcheck="false">
-          <div class="prefs-desc">Single relative subfolder name next to the current Markdown file (letters, digits, <code>-</code>, <code>_</code>, <code>.</code>; no slashes).</div>
+          <label class="prefs-row-label" for="pref-assets-folder"><span>${escapeHtml(tStr("caelmark.prefs.assets_folder", null, "Pasted Image Folder"))}</span></label>
+          <input class="ws-filter-input cael-ltr-isolate" dir="ltr" id="pref-assets-folder" type="text" value="${escapeHtml(cfg.image_assets_folder || "assets")}" maxlength="48" spellcheck="false">
+          <div class="prefs-desc">${escapeHtml(tStr("caelmark.prefs.assets_folder_desc", null, "Single relative subfolder name next to the current Markdown file (letters, digits, -, _, .; no slashes)."))}</div>
           <div class="prefs-notice" id="pref-assets-feedback" role="status" aria-atomic="true"></div>
         </div>
       `;
@@ -8191,43 +8533,43 @@
         <div class="prefs-row">
           <label class="pop-check">
             <input type="checkbox" id="pref-open-tabs" ${cfg.open_in_tabs !== false ? "checked" : ""}>
-            <span>Open files in tabs (single-window mode)</span>
+            <span>${escapeHtml(tStr("caelmark.prefs.open_in_tabs", null, "Open files in tabs (single-window mode)"))}</span>
           </label>
-          <div class="prefs-desc">When enabled, opening a Markdown file from ${fileManagerLabel} opens it as a new tab in the running CaelMark window. Disable to launch a separate window per file.</div>
+          <div class="prefs-desc">${escapeHtml(tStr("caelmark.prefs.open_in_tabs_desc", { manager: fileManagerLabel }, `When enabled, opening a Markdown file from ${fileManagerLabel} opens it as a new tab in the running CaelMark window. Disable to launch a separate window per file.`))}</div>
           <label class="pop-check">
             <input type="checkbox" id="pref-bg-tabs" ${cfg.open_middle_click_in_background !== false ? "checked" : ""}>
-            <span>Open middle-clicked links in background tabs</span>
+            <span>${escapeHtml(tStr("caelmark.prefs.bg_tabs", null, "Open middle-clicked links in background tabs"))}</span>
           </label>
           <label class="pop-check">
             <input type="checkbox" id="pref-always-tabs" ${cfg.always_show_tab_bar ? "checked" : ""}>
-            <span>Always show tab bar (even with one tab)</span>
+            <span>${escapeHtml(tStr("caelmark.prefs.always_show_tabs", null, "Always show tab bar (even with one tab)"))}</span>
           </label>
         </div>
         <div class="prefs-row">
           <label class="pop-check">
             <input type="checkbox" id="pref-restore-session" ${cfg.restore_session !== false ? "checked" : ""}>
-            <span>Restore previous tabs on startup</span>
+            <span>${escapeHtml(tStr("caelmark.prefs.restore_session", null, "Restore previous tabs on startup"))}</span>
           </label>
-          <div class="prefs-desc">Reopens your open tabs and active tab when launching CaelMark without a file argument. Disabling clears saved session tabs.</div>
+          <div class="prefs-desc">${escapeHtml(tStr("caelmark.prefs.restore_session_desc", null, "Reopens your open tabs and active tab when launching CaelMark without a file argument. Disabling clears saved session tabs."))}</div>
           <label class="pop-check">
             <input type="checkbox" id="pref-remember-scroll" ${cfg.remember_scroll_position !== false ? "checked" : ""}>
-            <span>Remember scroll position per file</span>
+            <span>${escapeHtml(tStr("caelmark.prefs.remember_scroll", null, "Remember scroll position per file"))}</span>
           </label>
-          <div class="prefs-desc">Saves your reading position for each Markdown file so reopening it resumes where you left off. Disabling clears saved positions.</div>
+          <div class="prefs-desc">${escapeHtml(tStr("caelmark.prefs.remember_scroll_desc", null, "Saves your reading position for each Markdown file so reopening it resumes where you left off. Disabling clears saved positions."))}</div>
         </div>
         <div class="prefs-row">
-          <div class="prefs-row-label" id="lbl-title-bar-path"><span>Title Bar File Path</span></div>
+          <div class="prefs-row-label" id="lbl-title-bar-path"><span>${escapeHtml(tStr("caelmark.prefs.title_bar_path", null, "Title Bar File Path"))}</span></div>
           <div class="seg-group three" role="group" aria-labelledby="lbl-title-bar-path">
-            <button class="seg-btn ${cfg.title_bar_path === "hidden" ? "active" : ""}" data-pref-tb-path="hidden" type="button" aria-pressed="${cfg.title_bar_path === "hidden" ? "true" : "false"}">Hidden</button>
-            <button class="seg-btn ${(cfg.title_bar_path || "filename") === "filename" ? "active" : ""}" data-pref-tb-path="filename" type="button" aria-pressed="${(cfg.title_bar_path || "filename") === "filename" ? "true" : "false"}">Filename</button>
-            <button class="seg-btn ${cfg.title_bar_path === "full_path" ? "active" : ""}" data-pref-tb-path="full_path" type="button" aria-pressed="${cfg.title_bar_path === "full_path" ? "true" : "false"}">Full Path</button>
+            <button class="seg-btn ${cfg.title_bar_path === "hidden" ? "active" : ""}" data-pref-tb-path="hidden" type="button" aria-pressed="${cfg.title_bar_path === "hidden" ? "true" : "false"}">${escapeHtml(tStr("caelmark.prefs.title_bar_hidden", null, "Hidden"))}</button>
+            <button class="seg-btn ${(cfg.title_bar_path || "filename") === "filename" ? "active" : ""}" data-pref-tb-path="filename" type="button" aria-pressed="${(cfg.title_bar_path || "filename") === "filename" ? "true" : "false"}">${escapeHtml(tStr("caelmark.prefs.title_bar_filename", null, "Filename"))}</button>
+            <button class="seg-btn ${cfg.title_bar_path === "full_path" ? "active" : ""}" data-pref-tb-path="full_path" type="button" aria-pressed="${cfg.title_bar_path === "full_path" ? "true" : "false"}">${escapeHtml(tStr("caelmark.prefs.title_bar_full_path", null, "Full Path"))}</button>
           </div>
-          <div class="prefs-desc">Choose whether the window title bar shows the filename, full file path, or hides it.</div>
+          <div class="prefs-desc">${escapeHtml(tStr("caelmark.prefs.title_bar_path_desc", null, "Choose whether the window title bar shows the filename, full file path, or hides it."))}</div>
         </div>
         <div class="prefs-row">
           <label class="pop-check">
             <input type="checkbox" id="pref-pin" ${cfg.always_on_top ? "checked" : ""}>
-            <span>Keep window Always on Top (<code>Ctrl+Shift+P</code>)</span>
+            <span>${escapeHtml(tStr("caelmark.prefs.keep_on_top", null, "Keep window Always on Top (Ctrl+Shift+P)"))}</span>
           </label>
         </div>
       `;
@@ -8237,30 +8579,30 @@
         <div class="prefs-row">
           <label class="pop-check">
             <input type="checkbox" id="pref-webview-gpu" ${cfg.webview_gpu_acceleration ? "checked" : ""}>
-            <span>WebView hardware acceleration (GPU, takes effect on restart)</span>
+            <span>${escapeHtml(tStr("caelmark.prefs.webview_gpu", null, "WebView hardware acceleration (GPU, takes effect on restart)"))}</span>
           </label>
-          <div class="prefs-desc">Off by default to skip the WebView GPU process and save ~60–150 MB of RAM. Enable if smooth scrolling or large diagrams feel sluggish on high-refresh displays.</div>
+          <div class="prefs-desc">${escapeHtml(tStr("caelmark.prefs.webview_gpu_desc", null, "Off by default to skip the WebView GPU process and save about 60–150 MB of RAM. Enable if smooth scrolling or large diagrams feel sluggish on high-refresh displays."))}</div>
           <label class="pop-check">
             <input type="checkbox" id="pref-backdrop-blur" ${cfg.modal_backdrop_blur ? "checked" : ""}>
-            <span>Modal backdrop blur effect</span>
+            <span>${escapeHtml(tStr("caelmark.prefs.backdrop_blur", null, "Modal backdrop blur effect"))}</span>
           </label>
-          <div class="prefs-desc">Off by default to avoid expensive CPU software Gaussian blur behind Command Palette, Preferences, and About dialogs when GPU acceleration is disabled.</div>
+          <div class="prefs-desc">${escapeHtml(tStr("caelmark.prefs.backdrop_blur_desc", null, "Off by default to avoid expensive CPU software Gaussian blur behind Command Palette, Preferences, and About dialogs when GPU acceleration is disabled."))}</div>
         </div>
         <div class="prefs-row">
-          <div class="prefs-row-label" id="lbl-tab-eviction"><span>Unload Inactive Tab Renders</span></div>
+          <div class="prefs-row-label" id="lbl-tab-eviction"><span>${escapeHtml(tStr("caelmark.prefs.tab_eviction", null, "Unload Inactive Tab Renders"))}</span></div>
           <div class="seg-group three" role="group" aria-labelledby="lbl-tab-eviction">
-            <button class="seg-btn ${eviction === "off" ? "active" : ""}" data-pref-tab-eviction="off" type="button" aria-pressed="${eviction === "off" ? "true" : "false"}">Off</button>
-            <button class="seg-btn ${eviction === "auto" ? "active" : ""}" data-pref-tab-eviction="auto" type="button" aria-pressed="${eviction === "auto" ? "true" : "false"}">Auto</button>
-            <button class="seg-btn ${eviction === "aggressive" ? "active" : ""}" data-pref-tab-eviction="aggressive" type="button" aria-pressed="${eviction === "aggressive" ? "true" : "false"}">Aggressive</button>
+            <button class="seg-btn ${eviction === "off" ? "active" : ""}" data-pref-tab-eviction="off" type="button" aria-pressed="${eviction === "off" ? "true" : "false"}">${escapeHtml(tStr("caelmark.prefs.eviction_off", null, "Off"))}</button>
+            <button class="seg-btn ${eviction === "auto" ? "active" : ""}" data-pref-tab-eviction="auto" type="button" aria-pressed="${eviction === "auto" ? "true" : "false"}">${escapeHtml(tStr("caelmark.prefs.eviction_auto", null, "Auto"))}</button>
+            <button class="seg-btn ${eviction === "aggressive" ? "active" : ""}" data-pref-tab-eviction="aggressive" type="button" aria-pressed="${eviction === "aggressive" ? "true" : "false"}">${escapeHtml(tStr("caelmark.prefs.eviction_aggressive", null, "Aggressive"))}</button>
           </div>
-          <div class="prefs-desc">Reclaims Rust memory from inactive clean tabs and re-renders them when you switch back. <strong>Auto</strong> keeps up to 5 recent tabs (~64 MB); <strong>Aggressive</strong> unloads clean tabs immediately on switch. Unsaved or untitled tabs are never unloaded.</div>
+          <div class="prefs-desc">${escapeHtml(tStr("caelmark.prefs.tab_eviction_desc", null, "Reclaims Rust memory from inactive clean tabs and re-renders them when you switch back. Auto keeps up to 5 recent tabs (~64 MB); Aggressive unloads clean tabs immediately on switch. Unsaved or untitled tabs are never unloaded."))}</div>
         </div>
         <div class="prefs-row">
           <label class="pop-check">
             <input type="checkbox" id="pref-show-metrics" ${cfg.show_metrics ? "checked" : ""}>
-            <span>Show performance metrics in status bar (RAM, render time, file size)</span>
+            <span>${escapeHtml(tStr("caelmark.prefs.show_metrics", null, "Show performance metrics in status bar (RAM, render time, file size)"))}</span>
           </label>
-          <div class="prefs-desc">Displays file size, Rust Markdown render time, and live App + WebView private working set RAM. Off by default with zero background polling.</div>
+          <div class="prefs-desc">${escapeHtml(tStr("caelmark.prefs.show_metrics_desc", null, "Displays file size, Rust Markdown render time, and live App + WebView private working set RAM. Off by default with zero background polling."))}</div>
         </div>
       `;
     } else if (prefsTab === "security") {
@@ -8272,44 +8614,44 @@
         <div class="prefs-row">
           <label class="pop-check">
             <input type="checkbox" id="pref-block-remote" ${cfg.block_remote_images ? "checked" : ""}>
-            <span>Strict Offline Mode (block remote <code>https://</code> images)</span>
+            <span>${escapeHtml(tStr("caelmark.prefs.block_remote", null, "Strict Offline Mode (block remote https:// images)"))}</span>
           </label>
-          <div class="prefs-desc">Blocks remote network image requests in Content Security Policy so documents cannot phone home or load tracking pixels. Only local workspace images will render.</div>
+          <div class="prefs-desc">${escapeHtml(tStr("caelmark.prefs.block_remote_desc", null, "Blocks remote network image requests in Content Security Policy so documents cannot phone home or load tracking pixels. Only local workspace images will render."))}</div>
           <label class="pop-check">
             <input type="checkbox" id="pref-confirm-ext" ${cfg.confirm_external_links ? "checked" : ""}>
-            <span>Confirm before opening external links</span>
+            <span>${escapeHtml(tStr("caelmark.prefs.confirm_external", null, "Confirm before opening external links"))}</span>
           </label>
-          <div class="prefs-desc">Prompts with the exact URL before launching <code>http://</code>, <code>https://</code>, or <code>mailto:</code> links in your browser or email client.</div>
+          <div class="prefs-desc">${escapeHtml(tStr("caelmark.prefs.confirm_external_desc", null, "Prompts with the exact URL before launching http://, https://, or mailto: links in your browser or email client."))}</div>
         </div>
         <div class="prefs-row">
           <label class="pop-check">
             <input type="checkbox" id="pref-ephemeral" ${cfg.ephemeral_webview !== false ? "checked" : ""}>
-            <span>Ephemeral WebView session (Incognito, takes effect on restart)</span>
+            <span>${escapeHtml(tStr("caelmark.prefs.ephemeral", null, "Ephemeral WebView session (Incognito, takes effect on restart)"))}</span>
           </label>
-          <div class="prefs-desc">Keeps cookies, web storage, and HTTP cache in memory instead of persisting them across sessions. The WebView runtime still keeps a minimal local metadata directory; enabling this clears prior persistent cache folders.</div>
+          <div class="prefs-desc">${escapeHtml(tStr("caelmark.prefs.ephemeral_desc", null, "Keeps cookies, web storage, and HTTP cache in memory instead of persisting them across sessions. The WebView runtime still keeps a minimal local metadata directory; enabling this clears prior persistent cache folders."))}</div>
           <label class="pop-check">
             <input type="checkbox" id="pref-clear-disable-persist" checked>
-            <span>Also turn off session restore &amp; scroll memory (prevents re-saving open tabs)</span>
+            <span>${escapeHtml(tStr("caelmark.prefs.clear_disable_persist", null, "Also turn off session restore & scroll memory (prevents re-saving open tabs)"))}</span>
           </label>
           <div class="prefs-actions-row">
-            <button class="about-btn" id="pref-clear-history" type="button">Clear All Reading History &amp; Recent Files</button>
+            <button class="about-btn" id="pref-clear-history" type="button">${escapeHtml(tStr("caelmark.prefs.clear_history", null, "Clear All Reading History & Recent Files"))}</button>
           </div>
-          <div class="prefs-desc">Clears recent files, per-file scroll memory, saved session tabs, and in-window back/forward navigation history.</div>
+          <div class="prefs-desc">${escapeHtml(tStr("caelmark.prefs.clear_history_desc", null, "Clears recent files, per-file scroll memory, saved session tabs, and in-window back/forward navigation history."))}</div>
         </div>
         <div class="prefs-row">
           <label class="pop-check">
             <input type="checkbox" id="pref-open-safe-files" ${openSafe ? "checked" : ""}>
-            <span>Open allowlisted non-Markdown files in their default app</span>
+            <span>${escapeHtml(tStr("caelmark.prefs.open_safe_files", null, "Open allowlisted non-Markdown files in their default app"))}</span>
           </label>
-          <div class="prefs-desc">When disabled, clicking any local non-Markdown file reveals it in ${isWindows ? "File Explorer" : "your file manager"} instead of launching it.</div>
+          <div class="prefs-desc">${escapeHtml(tStr("caelmark.prefs.open_safe_files_desc", { manager: fileManagerLabel }, `When disabled, clicking any local non-Markdown file reveals it in ${fileManagerLabel} instead of launching it.`))}</div>
         </div>
         <div class="prefs-row">
-          <label class="prefs-row-label" for="pref-allowed-exts"><span>Allowed File Extensions</span></label>
-          <div class="prefs-desc">Comma- or whitespace-separated extensions opened directly when enabled above. Executable, script, shortcut, and macro extensions (such as <code>exe</code>, <code>ps1</code>, <code>bat</code>, <code>lnk</code>, <code>sh</code>, <code>desktop</code>) are always blocked and reveal in ${fileManagerLabel}.</div>
-          <textarea class="prefs-textarea" id="pref-allowed-exts" spellcheck="false" ${openSafe ? "" : "disabled"}>${escapeHtml(allowedExts.join(", "))}</textarea>
+          <label class="prefs-row-label" for="pref-allowed-exts"><span>${escapeHtml(tStr("caelmark.prefs.allowed_exts", null, "Allowed File Extensions"))}</span></label>
+          <div class="prefs-desc">${escapeHtml(tStr("caelmark.prefs.allowed_exts_desc", { manager: fileManagerLabel }, `Comma- or whitespace-separated extensions opened directly when enabled above. Executable, script, shortcut, and macro extensions (such as exe, ps1, bat, lnk, sh, desktop) are always blocked and reveal in ${fileManagerLabel}.`))}</div>
+          <textarea class="prefs-textarea cael-ltr-isolate" dir="ltr" id="pref-allowed-exts" spellcheck="false" ${openSafe ? "" : "disabled"}>${escapeHtml(allowedExts.join(", "))}</textarea>
           <div class="prefs-actions-row">
-            <button class="about-btn about-btn-primary" id="pref-save-exts" type="button" ${openSafe ? "" : "disabled"}>Apply Extensions</button>
-            <button class="about-btn" id="pref-reset-exts" type="button" ${openSafe ? "" : "disabled"}>Reset to Defaults</button>
+            <button class="about-btn about-btn-primary" id="pref-save-exts" type="button" ${openSafe ? "" : "disabled"}>${escapeHtml(tStr("caelmark.prefs.apply_exts", null, "Apply Extensions"))}</button>
+            <button class="about-btn" id="pref-reset-exts" type="button" ${openSafe ? "" : "disabled"}>${escapeHtml(tStr("caelmark.prefs.reset_exts", null, "Reset to Defaults"))}</button>
           </div>
           <div class="prefs-notice" id="pref-ext-feedback" role="status" aria-atomic="true"></div>
         </div>
@@ -8320,55 +8662,133 @@
         <div class="prefs-row">
           <label class="pop-check">
             <input type="checkbox" id="pref-pr-light" ${print.force_light !== false ? "checked" : ""}>
-            <span>Print using Light Theme (recommended for paper/PDF)</span>
+            <span>${escapeHtml(tStr("caelmark.prefs.print_light", null, "Print using Light Theme (recommended for paper/PDF)"))}</span>
           </label>
-          <div class="prefs-desc">Prints crisp dark text and full color on a white page even when viewing in Dark Mode. Uncheck to print using your active dark theme background.</div>
+          <div class="prefs-desc">${escapeHtml(tStr("caelmark.prefs.print_light_desc", null, "Prints crisp dark text and full color on a white page even when viewing in Dark Mode. Uncheck to print using your active dark theme background."))}</div>
           <label class="pop-check">
             <input type="checkbox" id="pref-pr-wrap" ${print.wrap_code !== false ? "checked" : ""}>
-            <span>Wrap Long Code Lines on Print</span>
+            <span>${escapeHtml(tStr("caelmark.prefs.print_wrap", null, "Wrap Long Code Lines on Print"))}</span>
           </label>
           <label class="pop-check">
             <input type="checkbox" id="pref-pr-fm" ${print.include_frontmatter ? "checked" : ""}>
-            <span>Include YAML Frontmatter on Print</span>
+            <span>${escapeHtml(tStr("caelmark.prefs.print_frontmatter", null, "Include YAML Frontmatter on Print"))}</span>
           </label>
           <label class="pop-check">
             <input type="checkbox" id="pref-pr-cover" ${print.frontmatter_cover ? "checked" : ""}>
-            <span>Print Frontmatter Header / Cover (title, author, date)</span>
+            <span>${escapeHtml(tStr("caelmark.prefs.print_cover", null, "Print Frontmatter Header / Cover (title, author, date)"))}</span>
           </label>
           <label class="pop-check">
             <input type="checkbox" id="pref-pr-pagenums" ${print.page_numbers ? "checked" : ""}>
-            <span>Print Page Numbers (page / total)</span>
+            <span>${escapeHtml(tStr("caelmark.prefs.print_page_nums", null, "Print Page Numbers (page / total)"))}</span>
           </label>
         </div>
         <div class="prefs-row">
-          <div class="prefs-row-label" id="lbl-print-scale"><span>Print Font Scale</span><span>${printScale}%</span></div>
+          <div class="prefs-row-label" id="lbl-print-scale"><span>${escapeHtml(tStr("caelmark.prefs.print_scale", null, "Print Font Scale"))}</span><span dir="ltr">${printScale}%</span></div>
           <div class="seg-group three" role="group" aria-labelledby="lbl-print-scale">
             <button class="seg-btn" id="pref-pr-scale-dec" type="button" aria-label="Decrease print font scale">−</button>
-            <button class="seg-btn" id="pref-pr-scale-reset" type="button" aria-label="Reset print font scale to 100%">100%</button>
+            <button class="seg-btn" id="pref-pr-scale-reset" type="button" aria-label="Reset print font scale to 100%" dir="ltr">100%</button>
             <button class="seg-btn" id="pref-pr-scale-inc" type="button" aria-label="Increase print font scale">+</button>
           </div>
         </div>
         <div class="prefs-row">
-          <div class="prefs-row-label" id="lbl-page-margins"><span>Page Margins</span></div>
+          <div class="prefs-row-label" id="lbl-page-margins"><span>${escapeHtml(tStr("caelmark.prefs.print_margins", null, "Page Margins"))}</span></div>
           <div class="seg-group three" role="group" aria-labelledby="lbl-page-margins">
-            <button class="seg-btn ${(print.margins || "normal") === "compact" ? "active" : ""}" data-pref-margin="compact" type="button" aria-pressed="${(print.margins || "normal") === "compact" ? "true" : "false"}">Compact</button>
-            <button class="seg-btn ${(print.margins || "normal") === "normal" ? "active" : ""}" data-pref-margin="normal" type="button" aria-pressed="${(print.margins || "normal") === "normal" ? "true" : "false"}">Normal</button>
-            <button class="seg-btn ${(print.margins || "normal") === "wide" ? "active" : ""}" data-pref-margin="wide" type="button" aria-pressed="${(print.margins || "normal") === "wide" ? "true" : "false"}">Wide</button>
+            <button class="seg-btn ${(print.margins || "normal") === "compact" ? "active" : ""}" data-pref-margin="compact" type="button" aria-pressed="${(print.margins || "normal") === "compact" ? "true" : "false"}">${escapeHtml(tStr("caelmark.prefs.margin_compact", null, "Compact"))}</button>
+            <button class="seg-btn ${(print.margins || "normal") === "normal" ? "active" : ""}" data-pref-margin="normal" type="button" aria-pressed="${(print.margins || "normal") === "normal" ? "true" : "false"}">${escapeHtml(tStr("caelmark.prefs.margin_normal", null, "Normal"))}</button>
+            <button class="seg-btn ${(print.margins || "normal") === "wide" ? "active" : ""}" data-pref-margin="wide" type="button" aria-pressed="${(print.margins || "normal") === "wide" ? "true" : "false"}">${escapeHtml(tStr("caelmark.prefs.margin_wide", null, "Wide"))}</button>
           </div>
         </div>
       `;
     } else if (prefsTab === "windows") {
       const assocDesc = isWindows
-        ? "Registers <code>.md</code>, <code>.markdown</code>, <code>.mdown</code>, and <code>.mkd</code> under your per-user Windows registry (<code>HKCU</code>) without requiring Administrator permission."
-        : "Installs a per-user desktop entry at <code>~/.local/share/applications/caelmark.desktop</code> and associates Markdown MIME types via <code>xdg-mime</code>.";
+        ? tStr("caelmark.prefs.assoc_desc_windows", null, "Registers .md, .markdown, .mdown, and .mkd under your per-user Windows registry (HKCU) without requiring Administrator permission.")
+        : tStr("caelmark.prefs.assoc_desc_linux", null, "Installs a per-user desktop entry at ~/.local/share/applications/caelmark.desktop and associates Markdown MIME types via xdg-mime.");
+      const assocStatus = state.is_associated
+        ? `${tStr("caelmark.empty.registered", null, "Registered")} ✓`
+        : tStr("caelmark.empty.not_registered", null, "Not registered");
       panelHtml = `
         <div class="prefs-row">
-          <div class="prefs-row-label"><span>Default Markdown App</span><span>${state.is_associated ? "Registered ✓" : "Not registered"}</span></div>
-          <div class="prefs-desc">${assocDesc}</div>
+          <div class="prefs-row-label"><span>${escapeHtml(tStr("caelmark.prefs.default_md_app", null, "Default Markdown App"))}</span><span>${escapeHtml(assocStatus)}</span></div>
+          <div class="prefs-desc">${escapeHtml(assocDesc)}</div>
           <div class="prefs-actions-row">
-            <button class="about-btn about-btn-primary" id="pref-assoc" type="button">${state.is_associated ? "Unregister" : "Register CaelMark"}</button>
-            ${isWindows ? '<button class="about-btn" id="pref-default-apps" type="button">Open Windows Default Apps…</button>' : ""}
+            <button class="about-btn about-btn-primary" id="pref-assoc" type="button">${escapeHtml(state.is_associated ? tStr("caelmark.empty.unregister", null, "Unregister") : tStr("caelmark.prefs.register_app", null, "Register CaelMark"))}</button>
+            ${isWindows ? `<button class="about-btn" id="pref-default-apps" type="button">${escapeHtml(tStr("caelmark.prefs.open_windows_defaults", null, "Open Windows Default Apps…"))}</button>` : ""}
           </div>
+        </div>
+      `;
+    } else if (prefsTab === "language") {
+      const i18nPayload = window.CaelI18n?.getPayload?.() || state.i18n || {};
+      const configLanguage = String(i18nPayload.config_language ?? cfg.language ?? "system");
+      const systemLocale = String(i18nPayload.system_locale ?? "en-US");
+      const availableLocales = Array.isArray(i18nPayload.available_locales)
+        ? i18nPayload.available_locales
+        : [];
+      const localesDirDisplay = String(i18nPayload.locales_dir_display ?? "");
+      const sharedLocalesDirDisplay = String(i18nPayload.shared_locales_dir_display ?? "");
+      const loadWarnings = Array.isArray(i18nPayload.load_warnings)
+        ? i18nPayload.load_warnings
+        : [];
+
+      const resolvedSystemName = resolveLocaleNativeName(availableLocales, systemLocale);
+      const customBadge = tStr("common.prefs.language.badge_custom", null, "Custom");
+      const modifiedBadge = tStr("common.prefs.language.badge_modified", null, "Modified");
+      const hasConfigMatch = availableLocales.some(
+        (entry) => entry && typeof entry.code === "string" && entry.code.toLowerCase() === configLanguage.toLowerCase()
+      );
+      const effectiveVal = hasConfigMatch
+        ? (availableLocales.find(
+            (entry) => entry && typeof entry.code === "string" && entry.code.toLowerCase() === configLanguage.toLowerCase()
+          )?.code || "system")
+        : "system";
+
+      const langOptsHtml = [
+        `<option value="system" ${effectiveVal === "system" ? "selected" : ""}>${escapeHtml(tStr("common.prefs.language.system_default", { locale: resolvedSystemName }, `System default (${resolvedSystemName})`))}</option>`,
+        ...availableLocales
+          .filter((entry) => entry && typeof entry.code === "string")
+          .map((entry) => {
+            const nativeName = String(entry.native_name || entry.name || entry.code);
+            let suffix = "";
+            if (entry.source === "custom") suffix = ` (${customBadge})`;
+            else if (entry.source === "modified") suffix = ` (${modifiedBadge})`;
+            return `<option value="${escapeHtml(entry.code)}" ${effectiveVal === entry.code ? "selected" : ""}>${escapeHtml(`${nativeName}${suffix}`)}</option>`;
+          }),
+      ].join("");
+
+      const dirHtml = [
+        localesDirDisplay
+          ? `<div class="prefs-desc prefs-dir-path"><code class="cael-ltr-isolate" dir="ltr">${escapeHtml(localesDirDisplay)}</code></div>`
+          : "",
+        sharedLocalesDirDisplay && sharedLocalesDirDisplay !== localesDirDisplay
+          ? `<div class="prefs-desc prefs-dir-path"><code class="cael-ltr-isolate" dir="ltr">${escapeHtml(sharedLocalesDirDisplay)}</code></div>`
+          : "",
+      ].join("");
+
+      const warningsHtml =
+        loadWarnings.length > 0
+          ? `<div class="prefs-notice warn" role="status"><strong>${escapeHtml(tStr("common.prefs.language.warnings_title", null, "Locale warnings"))}</strong><ul class="prefs-lang-warnings">${loadWarnings
+              .filter((w) => w && typeof w === "object")
+              .map((w) => {
+                const f = typeof w.file === "string" && w.file
+                  ? `<span class="cael-ltr-isolate" dir="ltr">${escapeHtml(w.file)}</span>: `
+                  : "";
+                return `<li>${f}${escapeHtml(String(w.message || ""))}</li>`;
+              })
+              .join("")}</ul></div>`
+          : "";
+
+      panelHtml = `
+        <div class="prefs-row">
+          <label class="prefs-row-label" for="pref-language-select"><span>${escapeHtml(tStr("common.prefs.language.label", null, "Display language"))}</span></label>
+          <select class="pop-select" id="pref-language-select" data-pref-language="select">${langOptsHtml}</select>
+          <div class="prefs-desc">${escapeHtml(tStr("common.prefs.language.description", null, "Changes apply immediately. Drop customized .json catalogs into your locales folder to override or add languages."))}</div>
+          ${dirHtml}
+          <div class="prefs-actions-row">
+            <button class="about-btn" id="btn-lang-open-folder" type="button">${escapeHtml(tStr("common.prefs.language.open_folder", null, "Open Locales Folder"))}</button>
+            <button class="about-btn" id="btn-lang-export-template" type="button">${escapeHtml(tStr("common.prefs.language.export_template", null, "Export Translation Template…"))}</button>
+            <button class="about-btn" id="btn-lang-export-current" type="button">${escapeHtml(tStr("common.prefs.language.export_current", null, "Export Current Locale…"))}</button>
+            <button class="about-btn" id="btn-lang-reload" type="button">${escapeHtml(tStr("common.prefs.language.reload", null, "Reload Locales"))}</button>
+          </div>
+          ${warningsHtml}
         </div>
       `;
     }
@@ -8376,11 +8796,11 @@
     modal.innerHTML = `
       <div class="prefs-card">
         <div class="prefs-header">
-          <h2 id="prefs-modal-title">Preferences</h2>
-          <button class="tb-btn" id="prefs-close" title="Close (Esc)" aria-label="Close preferences" type="button">✕</button>
+          <h2 id="prefs-modal-title">${escapeHtml(tStr("common.prefs.title", null, "Preferences"))}</h2>
+          <button class="tb-btn" id="prefs-close" title="Close (Esc)" aria-label="${escapeHtml(tStr("common.a11y.close_preferences", null, "Close preferences"))}" type="button">✕</button>
         </div>
         <div class="prefs-body">
-          <nav class="prefs-nav" aria-label="Preference sections">${navHtml}</nav>
+          <nav class="prefs-nav" aria-label="${escapeHtml(tStr("common.a11y.pref_sections", null, "Preference sections"))}">${navHtml}</nav>
           <div class="prefs-panel">${panelHtml}</div>
         </div>
       </div>
@@ -8744,6 +9164,25 @@
       postIpc("open_default_apps");
     });
 
+    // Language events
+    modal.querySelector("#pref-language-select")?.addEventListener("change", (e) => {
+      const nextLang = e.target.value || "system";
+      state.config.language = nextLang;
+      postIpc("set_language", { language: nextLang });
+    });
+    modal.querySelector("#btn-lang-open-folder")?.addEventListener("click", () => {
+      postIpc("open_locales_folder");
+    });
+    modal.querySelector("#btn-lang-export-template")?.addEventListener("click", () => {
+      postIpc("export_locale_template", { mode: "english" });
+    });
+    modal.querySelector("#btn-lang-export-current")?.addEventListener("click", () => {
+      postIpc("export_locale_template", { mode: "current" });
+    });
+    modal.querySelector("#btn-lang-reload")?.addEventListener("click", () => {
+      postIpc("reload_locales");
+    });
+
     if (isInitialOpen) {
       activateModal(modal, "#prefs-close");
     } else if (restoreSelector) {
@@ -8774,14 +9213,18 @@
     if (updateCheckInFlight) {
       stopUpdateCooldownTimer();
       btn.disabled = true;
-      btn.textContent = "Checking…";
+      btn.textContent = tStr("common.about.checking", null, "Checking…");
       return;
     }
     const remMs = updateCooldownUntil - Date.now();
     if (remMs > 0) {
       const remSecs = Math.ceil(remMs / 1000);
       btn.disabled = true;
-      btn.textContent = `Checked (wait ${remSecs}s)`;
+      btn.textContent = tStr(
+        "common.about.checked_wait",
+        { seconds: fmtNum(remSecs) },
+        `Checked (wait ${remSecs}s)`
+      );
       if (!updateCooldownTimer) {
         updateCooldownTimer = setInterval(() => {
           const openModal = document.getElementById("about-modal");
@@ -8796,7 +9239,7 @@
     }
     stopUpdateCooldownTimer();
     btn.disabled = false;
-    btn.textContent = "Check for Updates…";
+    btn.textContent = tStr("common.about.check_updates", null, "Check for Updates…");
   }
 
   function renderUpdateStatus(modal, res) {
@@ -8813,14 +9256,14 @@
 
     if (res.status === "update_available" && res.release_url) {
       statusBox.innerHTML = `
-        <span>${escapeHtml(res.message || "Update available.")}</span>
-        <div><button class="about-btn about-btn-primary" id="btn-open-release" type="button">View Release on GitHub</button></div>
+        <span>${escapeHtml(res.message || tStr("common.about.update_available", null, "Update available."))}</span>
+        <div><button class="about-btn about-btn-primary" id="btn-open-release" type="button">${escapeHtml(tStr("common.about.view_release", null, "View Release on GitHub"))}</button></div>
       `;
       statusBox.querySelector("#btn-open-release")?.addEventListener("click", () => {
         postIpc("open_external", { url: res.release_url });
       });
     } else {
-      statusBox.textContent = res.message || "Update check finished.";
+      statusBox.textContent = res.message || tStr("common.about.update_finished", null, "Update check finished.");
     }
   }
 
@@ -8841,25 +9284,25 @@
     closeContextMenu();
     hideLinkPreview();
 
-    const ver = escapeHtml(state.app_version || "0.12.0");
+    const ver = escapeHtml(state.app_version || "0.13.0");
     modal.innerHTML = `
       <div class="about-card">
         <div class="about-header">
           <div class="about-title-row">
             <img class="about-icon" src="/icon-128.png" alt="">
             <h2 class="about-title" id="about-modal-title">CaelMark</h2>
-            <span class="about-version">v${ver}</span>
+            <span class="about-version cael-ltr-isolate" dir="ltr">v${ver}</span>
           </div>
-          <button class="tb-btn" id="about-close" type="button" title="Close (Esc)" aria-label="Close about dialog">✕</button>
+          <button class="tb-btn" id="about-close" type="button" title="Close (Esc)" aria-label="${escapeHtml(tStr("common.a11y.close_about", null, "Close about dialog"))}">✕</button>
         </div>
-        <p class="about-desc">Fast, offline Markdown viewer and editor with live split preview, syntax highlighting, math equations, diagrams, diff, link audit, slide deck, and PDF/HTML export.</p>
+        <p class="about-desc">${escapeHtml(tStr("caelmark.app.description", null, "Fast, offline Markdown viewer and editor with live split preview, syntax highlighting, math equations, diagrams, diff, link audit, slide deck, and PDF/HTML export."))}</p>
         <div class="about-actions">
-          <button class="about-btn about-btn-primary" id="btn-check-updates" type="button">Check for Updates…</button>
-          <button class="about-btn" id="btn-about-repo" type="button">GitHub Repository</button>
+          <button class="about-btn about-btn-primary" id="btn-check-updates" type="button">${escapeHtml(tStr("common.about.check_updates", null, "Check for Updates…"))}</button>
+          <button class="about-btn" id="btn-about-repo" type="button">${escapeHtml(tStr("common.about.github_repo", null, "GitHub Repository"))}</button>
         </div>
         <div class="about-update-status hidden" id="about-update-status" role="status" aria-atomic="true"></div>
         <div class="about-credits">
-          <a class="about-license-link" id="link-about-license" href="https://opensource.org/license/mit">MIT License</a>
+          <a class="about-license-link" id="link-about-license" href="https://opensource.org/license/mit">${escapeHtml(tStr("common.about.mit_license", null, "MIT License"))}</a>
         </div>
       </div>
     `;
@@ -8883,7 +9326,7 @@
       const statusBox = modal.querySelector("#about-update-status");
       if (statusBox) {
         statusBox.className = "about-update-status";
-        statusBox.textContent = "Checking GitHub Releases…";
+        statusBox.textContent = tStr("common.about.checking_github", null, "Checking GitHub Releases…");
       }
       postIpc("check_updates");
     });
@@ -8892,7 +9335,7 @@
       const statusBox = modal.querySelector("#about-update-status");
       if (statusBox) {
         statusBox.className = "about-update-status";
-        statusBox.textContent = "Checking GitHub Releases…";
+        statusBox.textContent = tStr("common.about.checking_github", null, "Checking GitHub Releases…");
       }
     } else if (lastUpdateResult) {
       renderUpdateStatus(modal, lastUpdateResult);
@@ -9005,10 +9448,11 @@
 
     const seenFilePaths = new Set();
     if (!state.is_empty && workspaceTree && Array.isArray(workspaceTree.nodes) && mode === "all") {
+      const fileBadge = tStr("caelmark.palette.badge_file", null, "File");
       flattenWorkspaceFiles(workspaceTree.nodes).forEach((f) => {
         seenFilePaths.add(f.path.toLowerCase());
         candidates.push({
-          badge: "File",
+          badge: fileBadge,
           title: f.name,
           sub: f.rel_path,
           kind: "file",
@@ -9031,11 +9475,12 @@
     }
 
     if (mode === "all") {
+      const recentBadge = tStr("caelmark.palette.badge_recent", null, "Recent");
       (cfg.recent_files || []).forEach((p) => {
         if (seenFilePaths.has(p.toLowerCase())) return;
         const name = p.split(/[\\/]/).pop() || p;
         candidates.push({
-          badge: "Recent",
+          badge: recentBadge,
           title: name,
           sub: p,
           kind: "file",
@@ -9060,19 +9505,19 @@
     if (mode === "all" || mode === "commands") {
       const cmds = [
         {
-          title: "New Untitled Document",
+          title: tStr("caelmark.palette.cmd_new_doc", null, "New Untitled Document"),
           sub: "Ctrl+N",
           restoreFocus: false,
           fn: () => openNewUntitledDocument(),
         },
         {
-          title: "Open File…",
+          title: tStr("caelmark.menu.open_file", null, "Open File…"),
           sub: "Ctrl+O",
           restoreFocus: true,
           fn: () => postIpc("open_file_dialog", editorPayloadFields()),
         },
         {
-          title: "New Tab",
+          title: tStr("caelmark.menu.new_tab", null, "New Tab"),
           sub: "Ctrl+T",
           restoreFocus: false,
           fn: () => postIpc("new_tab", { from_scroll_y: currentScrollY(), ...editorPayloadFields() }),
@@ -9082,7 +9527,7 @@
         const active = tabs.find((t) => t.active);
         if (active) {
           cmds.push({
-            title: "Close Active Tab",
+            title: tStr("caelmark.palette.cmd_close_tab", null, "Close Active Tab"),
             sub: "Ctrl+W",
             restoreFocus: false,
             fn: () => postIpc("close_tab", { id: active.id, ...editorPayloadFields() }),
@@ -9092,43 +9537,43 @@
       if (!state.is_empty) {
         cmds.push(
           {
-            title: "Save",
+            title: tStr("caelmark.menu.save", null, "Save"),
             sub: "Ctrl+S",
             restoreFocus: true,
             fn: () => saveCurrentDocument(false),
           },
           {
-            title: "Save As…",
+            title: tStr("caelmark.menu.save_as", null, "Save As…"),
             sub: "Ctrl+Shift+S",
             restoreFocus: true,
             fn: () => saveCurrentDocument(true),
           },
           {
-            title: "Cycle View Mode (Read / Split / Edit)",
+            title: tStr("caelmark.palette.cmd_cycle_mode", null, "Cycle View Mode (Read / Split / Edit)"),
             sub: "Ctrl+E",
             restoreFocus: false,
             fn: () => cycleViewMode(),
           },
           {
-            title: "View Mode: Read",
-            sub: viewMode === "read" ? "Active" : "Read-only viewer",
+            title: tStr("caelmark.palette.cmd_mode_read", null, "View Mode: Read"),
+            sub: viewMode === "read" ? tStr("caelmark.menu.active_check", null, "Active") : "Ctrl+E",
             restoreFocus: true,
             fn: () => setViewMode("read"),
           },
           {
-            title: "View Mode: Split (Editor + Preview)",
-            sub: viewMode === "split" ? "Active" : "Side by side",
+            title: tStr("caelmark.palette.cmd_mode_split", null, "View Mode: Split (Editor + Preview)"),
+            sub: viewMode === "split" ? tStr("caelmark.menu.active_check", null, "Active") : "Ctrl+E",
             restoreFocus: false,
             fn: () => setViewMode("split"),
           },
           {
-            title: "View Mode: Edit",
-            sub: viewMode === "edit" ? "Active" : "Full-width editor",
+            title: tStr("caelmark.palette.cmd_mode_edit", null, "View Mode: Edit"),
+            sub: viewMode === "edit" ? tStr("caelmark.menu.active_check", null, "Active") : "Ctrl+E",
             restoreFocus: false,
             fn: () => setViewMode("edit"),
           },
           {
-            title: "Find & Replace in Editor…",
+            title: tStr("caelmark.palette.cmd_find_replace", null, "Find & Replace in Editor…"),
             sub: "Ctrl+H",
             restoreFocus: false,
             fn: () => {
@@ -9137,37 +9582,41 @@
             },
           },
           {
-            title: "Toggle Outline / TOC",
+            title: tStr("caelmark.palette.cmd_toggle_outline", null, "Toggle Outline / TOC"),
             sub: "Ctrl+Shift+O",
             restoreFocus: true,
             fn: () => toggleToc(),
           },
           {
-            title: "Toggle Workspace Files",
+            title: tStr("caelmark.palette.cmd_toggle_files", null, "Toggle Workspace Files"),
             sub: "Ctrl+Shift+E",
             restoreFocus: true,
             fn: () => toggleFilesSidebar(),
           },
           {
-            title: "Search in Workspace…",
+            title: tStr("caelmark.palette.cmd_search_workspace", null, "Search in Workspace…"),
             sub: "Ctrl+Shift+F",
             restoreFocus: false,
             fn: () => openWorkspaceSearch(),
           },
           {
-            title: "Check Links & Images",
+            title: tStr("caelmark.palette.cmd_check_links", null, "Check Links & Images"),
             sub: "Ctrl+Shift+L",
             restoreFocus: false,
             fn: () => openLinksAudit(),
           },
           {
-            title: zenMode ? "Exit Focus / Zen Mode" : "Enter Focus / Zen Mode",
+            title: zenMode
+              ? tStr("caelmark.palette.cmd_exit_zen", null, "Exit Focus / Zen Mode")
+              : tStr("caelmark.palette.cmd_enter_zen", null, "Enter Focus / Zen Mode"),
             sub: "Ctrl+Alt+Z",
             restoreFocus: true,
             fn: () => toggleZenMode(),
           },
           {
-            title: state.config.show_metrics ? "Hide Performance Metrics" : "Show Performance Metrics",
+            title: state.config.show_metrics
+              ? tStr("caelmark.palette.cmd_hide_metrics", null, "Hide Performance Metrics")
+              : tStr("caelmark.palette.cmd_show_metrics", null, "Show Performance Metrics"),
             sub: "RAM · Render · Size",
             restoreFocus: true,
             fn: () => updateConfig({ show_metrics: !state.config.show_metrics }),
@@ -9192,28 +9641,32 @@
           },
           {
             title: editorTabMovesFocus
-              ? "Editor Tab Key: Indent Text (Disable Move Focus)"
-              : "Editor Tab Key: Move Focus (Accessibility)",
+              ? tStr("caelmark.palette.cmd_tab_indent", null, "Editor Tab Key: Indent Text (Disable Move Focus)")
+              : tStr("caelmark.palette.cmd_tab_move_focus", null, "Editor Tab Key: Move Focus (Accessibility)"),
             sub: "Ctrl+M",
             restoreFocus: true,
             fn: () => {
               editorTabMovesFocus = !editorTabMovesFocus;
               editorEscArmed = false;
-              const msg = editorTabMovesFocus ? "Tab key moves focus" : "Tab key indents text";
+              const msg = editorTabMovesFocus
+                ? tStr("caelmark.toast.tab_moves_focus", null, "Tab key moves focus")
+                : tStr("caelmark.toast.tab_indents_text", null, "Tab key indents text");
               showToast(msg);
             },
           },
           {
             title: state.config.boost_ui_contrast
-              ? "Disable Boost UI Contrast (WCAG 2.1 AA)"
-              : "Enable Boost UI Contrast (WCAG 2.1 AA)",
-            sub: "Appearance",
+              ? tStr("caelmark.palette.cmd_disable_contrast", null, "Disable Boost UI Contrast (WCAG 2.1 AA)")
+              : tStr("caelmark.palette.cmd_enable_contrast", null, "Enable Boost UI Contrast (WCAG 2.1 AA)"),
+            sub: tStr("caelmark.prefs.appearance", null, "Appearance"),
             restoreFocus: true,
             fn: () => updateConfig({ boost_ui_contrast: !state.config.boost_ui_contrast }),
           },
           {
-            title: state.config.typewriter_scroll ? "Disable Typewriter Scrolling" : "Enable Typewriter Scrolling",
-            sub: "Editor",
+            title: state.config.typewriter_scroll
+              ? tStr("caelmark.palette.cmd_disable_typewriter", null, "Disable Typewriter Scrolling")
+              : tStr("caelmark.palette.cmd_enable_typewriter", null, "Enable Typewriter Scrolling"),
+            sub: tStr("caelmark.prefs.editor", null, "Editor"),
             restoreFocus: true,
             fn: () => {
               updateConfig({ typewriter_scroll: !state.config.typewriter_scroll });
@@ -9221,32 +9674,32 @@
             },
           },
           {
-            title: "Present as Slides",
+            title: tStr("caelmark.menu.present_slides", null, "Present as Slides"),
             sub: "Shift+F5",
             restoreFocus: false,
             fn: () => openSlideDeck(),
           },
           {
-            title: "Compare…",
+            title: tStr("caelmark.menu.compare", null, "Compare…"),
             sub: "Diff Overlay",
             restoreFocus: false,
             fn: () => requestDiffModal("compare", { baselineKind: state.dirty ? "unsaved" : "git_head" }),
           },
           {
-            title: "Diff vs. Git HEAD",
+            title: tStr("caelmark.palette.cmd_diff_git", null, "Diff vs. Git HEAD"),
             sub: "Compare",
             restoreFocus: false,
             fn: () => requestDiffModal("compare", { baselineKind: "git_head" }),
           },
           {
-            title: "View Unsaved Changes Diff…",
+            title: tStr("caelmark.palette.cmd_diff_unsaved", null, "View Unsaved Changes Diff…"),
             sub: state.dirty ? "Modified" : "Clean",
             restoreFocus: false,
             fn: () => requestDiffModal("unsaved"),
           },
           {
-            title: "Insert Markdown Table",
-            sub: "Editor",
+            title: tStr("caelmark.palette.cmd_insert_table", null, "Insert Markdown Table"),
+            sub: tStr("caelmark.prefs.editor", null, "Editor"),
             restoreFocus: false,
             fn: () => {
               if (viewMode === "read") setViewMode("split", { skipFocus: true });
@@ -9254,7 +9707,7 @@
             },
           },
           {
-            title: "Format Markdown Table at Cursor",
+            title: tStr("caelmark.palette.cmd_format_table", null, "Format Markdown Table at Cursor"),
             sub: "Alt+Shift+F",
             restoreFocus: false,
             fn: () => {
@@ -9263,8 +9716,8 @@
             },
           },
           {
-            title: "Table: Add Row",
-            sub: "Editor",
+            title: tStr("caelmark.palette.cmd_table_add_row", null, "Table: Add Row"),
+            sub: tStr("caelmark.prefs.editor", null, "Editor"),
             restoreFocus: false,
             fn: () => {
               if (viewMode === "read") setViewMode("split", { skipFocus: true });
@@ -9272,8 +9725,8 @@
             },
           },
           {
-            title: "Table: Delete Row",
-            sub: "Editor",
+            title: tStr("caelmark.palette.cmd_table_del_row", null, "Table: Delete Row"),
+            sub: tStr("caelmark.prefs.editor", null, "Editor"),
             restoreFocus: false,
             fn: () => {
               if (viewMode === "read") setViewMode("split", { skipFocus: true });
@@ -9281,8 +9734,8 @@
             },
           },
           {
-            title: "Table: Add Column",
-            sub: "Editor",
+            title: tStr("caelmark.palette.cmd_table_add_col", null, "Table: Add Column"),
+            sub: tStr("caelmark.prefs.editor", null, "Editor"),
             restoreFocus: false,
             fn: () => {
               if (viewMode === "read") setViewMode("split", { skipFocus: true });
@@ -9290,8 +9743,8 @@
             },
           },
           {
-            title: "Table: Delete Column",
-            sub: "Editor",
+            title: tStr("caelmark.palette.cmd_table_del_col", null, "Table: Delete Column"),
+            sub: tStr("caelmark.prefs.editor", null, "Editor"),
             restoreFocus: false,
             fn: () => {
               if (viewMode === "read") setViewMode("split", { skipFocus: true });
@@ -9421,9 +9874,10 @@
         }
       );
 
+      const cmdBadge = tStr("common.palette.badge_cmd", null, "Cmd");
       cmds.forEach((c) => {
         candidates.push({
-          badge: "Cmd",
+          badge: cmdBadge,
           title: c.title,
           sub: c.sub,
           kind: "command",
@@ -9436,15 +9890,19 @@
     }
 
     if (mode === "all" || mode === "themes") {
-      const themesList = (state.themes && state.themes.length > 0)
-        ? state.themes
-        : [{ id: "default", name: "Default", is_user: false }];
+      const themesList = orderThemes(
+        (state.themes && state.themes.length > 0)
+          ? state.themes
+          : [{ id: "default", name: "Default", is_user: false }]
+      );
+      const activeLabel = tStr("caelmark.menu.active_check", null, "Active");
       themesList.forEach((t) => {
         const active = (cfg.color_theme || "default") === t.id;
+        const displayName = themeDisplayName(t);
         candidates.push({
           badge: "Theme",
-          title: `Theme: ${t.name}`,
-          sub: active ? "Active" : t.id,
+          title: `Theme: ${displayName}`,
+          sub: active ? activeLabel : t.id,
           kind: "theme",
           run: () => {
             const themeLink = document.getElementById("theme-css");
@@ -9456,7 +9914,7 @@
               setTimeout(() => renderMermaid(), 60);
             }
             closeCommandPalette(true);
-            announce(`Color theme: ${t.name}`);
+            announce(`Color theme: ${displayName}`);
           },
         });
       });
@@ -9489,9 +9947,9 @@
     }
 
     if (paletteFilteredItems.length === 0) {
-      list.innerHTML = `<div class="palette-empty">No matching results.</div>`;
+      list.innerHTML = `<div class="palette-empty">${escapeHtml(tStr("common.palette.no_results", null, "No matching results."))}</div>`;
       input.removeAttribute("aria-activedescendant");
-      if (status) status.textContent = "No matching results";
+      if (status) status.textContent = tStr("common.palette.no_results_status", null, "No matching results");
       return;
     }
 
@@ -9514,7 +9972,11 @@
       activeOpt.scrollIntoView({ block: "nearest" });
     }
     if (status) {
-      status.textContent = `${paletteFilteredItems.length} ${paletteFilteredItems.length === 1 ? "result" : "results"}`;
+      status.textContent = tStr(
+        "common.palette.result_count",
+        { count: paletteFilteredItems.length },
+        `${paletteFilteredItems.length} ${paletteFilteredItems.length === 1 ? "result" : "results"}`
+      );
     }
 
     list.querySelectorAll(".palette-item").forEach((btn) => {
@@ -9562,15 +10024,15 @@
     modal.innerHTML = `
       <div class="palette-card">
         <div class="palette-input-wrap">
-          <input id="palette-input" type="text" placeholder="Type to search headings, files, themes, or commands…" value="${escapeHtml(initialPrefix)}" autocomplete="off" spellcheck="false" role="combobox" aria-label="Command palette" aria-expanded="true" aria-controls="palette-list" aria-autocomplete="list">
+          <input id="palette-input" type="text" placeholder="${escapeHtml(tStr("common.palette.placeholder", null, "Type to search commands, themes, or headings…"))}" value="${escapeHtml(initialPrefix)}" autocomplete="off" spellcheck="false" role="combobox" aria-label="${escapeHtml(tStr("common.a11y.command_palette", null, "Command palette"))}" aria-expanded="true" aria-controls="palette-list" aria-autocomplete="list">
           <div class="palette-hint" aria-hidden="true">
-            <span><code>#</code> headings</span>
-            <span><code>@</code> themes</span>
-            <span><code>&gt;</code> commands</span>
+            <span><code>#</code> ${escapeHtml(tStr("common.palette.hint_headings", null, "headings"))}</span>
+            <span><code>@</code> ${escapeHtml(tStr("common.palette.hint_themes", null, "themes"))}</span>
+            <span><code>&gt;</code> ${escapeHtml(tStr("common.palette.hint_commands", null, "commands"))}</span>
             <span><code>Ctrl+Enter</code> open file in new tab</span>
           </div>
         </div>
-        <div class="palette-list" id="palette-list" role="listbox" aria-label="Command palette results"></div>
+        <div class="palette-list" id="palette-list" role="listbox" aria-label="${escapeHtml(tStr("common.a11y.command_palette_results", null, "Command palette results"))}"></div>
         <div class="sr-only" id="palette-status" role="status" aria-live="polite" aria-atomic="true"></div>
       </div>
     `;
@@ -9789,7 +10251,9 @@
         e.preventDefault();
         editorTabMovesFocus = !editorTabMovesFocus;
         editorEscArmed = false;
-        const msg = editorTabMovesFocus ? "Tab key moves focus" : "Tab key indents text";
+        const msg = editorTabMovesFocus
+          ? tStr("caelmark.toast.tab_moves_focus", null, "Tab key moves focus")
+          : tStr("caelmark.toast.tab_indents_text", null, "Tab key indents text");
         showToast(msg);
         return;
       }
@@ -10248,6 +10712,8 @@
       enhanceHeadingAnchors(insertedNodes);
       enhanceCodeBlocks(insertedNodes);
       enhanceTaskCheckboxes(insertedNodes);
+      localizeMarkdownAlerts(insertedNodes);
+      applyDocumentContentBidi(insertedNodes);
       wrapResponsiveTables(insertedNodes);
       markZoomableMedia(insertedNodes);
     }
@@ -10604,7 +11070,7 @@
     const start = editorTextarea.selectionStart;
     const end = editorTextarea.selectionEnd;
     replaceEditorRange(start, end, md, start + 2, start + 2 + alt.length);
-    showToast(`Saved image to ${relPath}`);
+    showToast(tStr("caelmark.toast.saved_image", { path: relPath }, `Saved image to ${relPath}`));
   };
 
   window.__caelmarkInsertImages = (relPaths, skipped = 0) => {
@@ -10618,7 +11084,12 @@
     const end = editorTextarea.selectionEnd;
     replaceEditorRange(start, end, md, start + md.length, start + md.length);
     const note = skipped > 0 ? ` (${skipped} skipped)` : "";
-    showToast(`Inserted ${relPaths.length} ${relPaths.length === 1 ? "image" : "images"}${note}`);
+    const imagesLabel = tStr(
+      "caelmark.count.images",
+      { count: relPaths.length },
+      `${relPaths.length} ${relPaths.length === 1 ? "image" : "images"}`
+    );
+    showToast(`${tStr("caelmark.toast.inserted_images", { images: imagesLabel }, `Inserted ${imagesLabel}`)}${note}`);
   };
 
   window.__caelmarkSlideNotes = (payload) => {
@@ -10766,7 +11237,7 @@
       if (rootEl && tree) {
         const badgeHtml = tree.is_git_root ? `<span class="ws-badge">git</span>` : "";
         rootEl.title = tree.root_path || "";
-        rootEl.innerHTML = `<span>${escapeHtml(tree.root_name || "Workspace")}</span>${badgeHtml}`;
+        rootEl.innerHTML = `<span>${escapeHtml(tree.root_name || tStr("caelmark.sidebar.workspace_fallback", null, "Workspace"))}</span>${badgeHtml}`;
       }
       const treeContainer = document.getElementById("ws-tree-container");
       if (treeContainer) {
@@ -10808,6 +11279,172 @@
     state.can_back = !!payload.can_back;
     state.can_forward = !!payload.can_forward;
     renderToolbar();
+  };
+
+  window.__caelmarkI18nUpdated = (payload) => {
+    if (!payload || typeof payload !== "object") return;
+    state.i18n = payload;
+    if (typeof payload.config_language === "string") {
+      state.config.language = payload.config_language;
+    }
+    if (window.CaelI18n && typeof window.CaelI18n.init === "function") {
+      window.CaelI18n.init(payload);
+    } else {
+      const dir = String(payload.dir || "").trim().toLowerCase() === "rtl" ? "rtl" : "ltr";
+      if (typeof payload.active_locale === "string" && payload.active_locale) {
+        document.documentElement.lang = payload.active_locale;
+      }
+      document.documentElement.dir = dir;
+    }
+
+    updateDocumentTitle();
+    renderToolbar();
+    renderTabBar();
+    renderStatusBar();
+    lastRemoteBannerCount = -1;
+    renderRemoteImagesBanner();
+    renderConflictBanner();
+
+    if (state.is_empty) {
+      renderEmptyState();
+    } else {
+      const skipLink = document.getElementById("skip-link");
+      if (skipLink) {
+        skipLink.textContent =
+          viewMode === "edit"
+            ? "Skip to Markdown editor"
+            : tStr("caelmark.a11y.skip_to_document", null, "Skip to document content");
+      }
+      // Refresh find bar placeholders/labels in place without clearing query or focus.
+      const findInput = document.getElementById("find-input");
+      if (findInput) {
+        findInput.setAttribute("placeholder", tStr("caelmark.find.placeholder", null, "Find in page…"));
+        findInput.setAttribute("aria-label", tStr("caelmark.a11y.find_in_page", null, "Find in page"));
+      }
+      const findPrev = document.getElementById("find-prev");
+      if (findPrev) {
+        findPrev.setAttribute("title", tStr("caelmark.find.prev_title", null, "Previous (Shift+Enter)"));
+        findPrev.setAttribute("aria-label", tStr("caelmark.a11y.previous_match", null, "Previous match"));
+      }
+      const findNext = document.getElementById("find-next");
+      if (findNext) {
+        findNext.setAttribute("title", tStr("caelmark.find.next_title", null, "Next (Enter)"));
+        findNext.setAttribute("aria-label", tStr("caelmark.a11y.next_match", null, "Next match"));
+      }
+      const findClose = document.getElementById("find-close");
+      if (findClose) {
+        findClose.setAttribute("title", tStr("caelmark.find.close_title", null, "Close (Esc)"));
+        findClose.setAttribute("aria-label", tStr("caelmark.a11y.close_find_bar", null, "Close find bar"));
+      }
+      // Refresh editor find bar chrome in place without touching #editor-textarea.
+      if (editorFindBar) {
+        const edFindIn = editorFindBar.querySelector("#ed-find-input");
+        if (edFindIn) edFindIn.setAttribute("placeholder", tStr("caelmark.find.placeholder", null, "Find…"));
+        const edRepIn = editorFindBar.querySelector("#ed-replace-input");
+        if (edRepIn) edRepIn.setAttribute("placeholder", tStr("caelmark.find.replace_placeholder", null, "Replace…"));
+        const edCase = editorFindBar.querySelector("#ed-find-case");
+        if (edCase) {
+          const mc = tStr("caelmark.a11y.match_case", null, "Match case");
+          edCase.setAttribute("title", mc);
+          edCase.setAttribute("aria-label", mc);
+        }
+        const edPrev = editorFindBar.querySelector("#ed-find-prev");
+        if (edPrev) {
+          edPrev.setAttribute("title", tStr("caelmark.find.prev_title", null, "Previous match"));
+          edPrev.setAttribute("aria-label", tStr("caelmark.a11y.previous_match", null, "Previous match"));
+        }
+        const edNext = editorFindBar.querySelector("#ed-find-next");
+        if (edNext) {
+          edNext.setAttribute("title", tStr("caelmark.find.next_title", null, "Next match"));
+          edNext.setAttribute("aria-label", tStr("caelmark.a11y.next_match", null, "Next match"));
+        }
+        const edClose = editorFindBar.querySelector("#ed-find-close");
+        if (edClose) {
+          edClose.setAttribute("title", tStr("caelmark.find.close_title", null, "Close (Esc)"));
+          edClose.setAttribute("aria-label", tStr("caelmark.a11y.close_find_bar", null, "Close find and replace"));
+        }
+        const edRepOne = editorFindBar.querySelector("#ed-replace-one");
+        if (edRepOne) edRepOne.textContent = tStr("caelmark.find.replace", null, "Replace");
+        const edRepAll = editorFindBar.querySelector("#ed-replace-all");
+        if (edRepAll) edRepAll.textContent = tStr("caelmark.find.replace_all", null, "Replace All");
+      }
+
+      // Preserve active sidebar filter/search focus across re-render.
+      const activeEl = document.activeElement;
+      const savedSidebarFocus =
+        activeEl instanceof HTMLInputElement &&
+        (activeEl.id === "ws-filter" || activeEl.id === "ws-search-input")
+          ? { id: activeEl.id, start: activeEl.selectionStart, end: activeEl.selectionEnd }
+          : null;
+      renderToc();
+      if (savedSidebarFocus) {
+        const restored = document.getElementById(savedSidebarFocus.id);
+        if (restored instanceof HTMLInputElement) {
+          restored.focus({ preventScroll: true });
+          if (typeof savedSidebarFocus.start === "number" && typeof savedSidebarFocus.end === "number") {
+            restored.setSelectionRange(savedSidebarFocus.start, savedSidebarFocus.end);
+          }
+        }
+      }
+
+      renderFrontmatter();
+      localizeMarkdownAlerts();
+      applyDocumentContentBidi();
+      if (sourceMode && rawMarkdownLoaded) {
+        renderSourceView();
+      }
+    }
+
+    if (activePopover) {
+      openPopover(activePopover.kind, activePopover.anchorId, false);
+    }
+    const prefsModal = document.getElementById("prefs-modal");
+    if (prefsModal && !prefsModal.classList.contains("hidden")) {
+      renderPrefsModal(false);
+    }
+    const aboutModal = document.getElementById("about-modal");
+    if (aboutModal && !aboutModal.classList.contains("hidden")) {
+      const desc = aboutModal.querySelector(".about-desc");
+      if (desc) {
+        desc.textContent = tStr(
+          "caelmark.app.description",
+          null,
+          "Fast, offline Markdown viewer and editor with live split preview, syntax highlighting, math equations, diagrams, diff, link audit, slide deck, and PDF/HTML export."
+        );
+      }
+      const closeBtn = aboutModal.querySelector("#about-close");
+      if (closeBtn) closeBtn.setAttribute("aria-label", tStr("common.a11y.close_about", null, "Close about dialog"));
+      const repoBtn = aboutModal.querySelector("#btn-about-repo");
+      if (repoBtn) repoBtn.textContent = tStr("common.about.github_repo", null, "GitHub Repository");
+      const licLink = aboutModal.querySelector("#link-about-license");
+      if (licLink) licLink.textContent = tStr("common.about.mit_license", null, "MIT License");
+      syncUpdateButtonState(aboutModal);
+      if (lastUpdateResult) renderUpdateStatus(aboutModal, lastUpdateResult);
+    }
+    const paletteModal = document.getElementById("palette-modal");
+    if (paletteModal && !paletteModal.classList.contains("hidden")) {
+      const palInput = paletteModal.querySelector("#palette-input");
+      if (palInput) {
+        palInput.setAttribute(
+          "placeholder",
+          tStr("common.palette.placeholder", null, "Type to search commands, themes, or headings…")
+        );
+        palInput.setAttribute("aria-label", tStr("common.a11y.command_palette", null, "Command palette"));
+      }
+      const palList = paletteModal.querySelector("#palette-list");
+      if (palList) {
+        palList.setAttribute(
+          "aria-label",
+          tStr("common.a11y.command_palette_results", null, "Command palette results")
+        );
+      }
+      renderPaletteResults();
+    }
+    const slideDeck = document.getElementById("slide-deck");
+    if (slideDeck && !slideDeck.classList.contains("hidden")) {
+      renderSlideDeck();
+    }
+    scheduleStatusBarAlignment();
   };
 
   window.__caelmarkHistoryJump = (payload) => {
@@ -10894,6 +11531,8 @@
     enhanceHeadingAnchors();
     enhanceCodeBlocks();
     enhanceTaskCheckboxes();
+    localizeMarkdownAlerts();
+    applyDocumentContentBidi();
     wrapResponsiveTables();
     markZoomableMedia();
     wireDocumentLinks();

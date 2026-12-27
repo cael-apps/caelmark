@@ -253,7 +253,10 @@ fn test_arabic_page_rtl_and_standalone_export_stays_english() {
         "note.md", "light", "", "", &rendered, true, true,
     );
     assert!(exported.contains("<html lang=\"en\" data-theme=\"light\">"));
-    assert!(!exported.contains("dir=\"rtl\""));
+    let html_start = exported.find("<html").expect("html opening tag");
+    let html_tag_end = exported[html_start..].find('>').expect("html tag end");
+    let html_tag = &exported[html_start..html_start + html_tag_end + 1];
+    assert!(!html_tag.contains("dir=\"rtl\""));
     assert!(exported.contains("markdown-alert-note"));
     assert!(exported.contains("Note"));
 }

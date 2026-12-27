@@ -2524,7 +2524,10 @@ mod tests {
         run_cli_export_html(&exp, &cfg).expect("headless export should succeed");
         let html = std::fs::read_to_string(&out_path).unwrap();
         assert!(html.contains("<html lang=\"en\" data-theme=\"dark\">"));
-        assert!(!html.contains("dir=\"rtl\""));
+        let html_start = html.find("<html").expect("html opening tag");
+        let html_tag_end = html[html_start..].find('>').expect("html tag end");
+        let html_tag = &html[html_start..html_start + html_tag_end + 1];
+        assert!(!html_tag.contains("dir=\"rtl\""));
         assert!(html.contains("data:image/png;base64,"));
         assert!(html.contains("img-src data:;"));
     }
