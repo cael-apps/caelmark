@@ -482,6 +482,7 @@ fn run_cli_export_pdf(args: &ExportPdfArgs, cfg: &config::AppConfig) -> Result<(
         preview_epoch,
         latest_preview_seq,
         localizer: i18n::load_builtin_localizer(cael_core::i18n::DEFAULT_LOCALE),
+        i18n_generation: 0,
     }));
 
     enum PdfEvent {
@@ -1311,6 +1312,7 @@ fn main() {
         preview_epoch: Arc::clone(&preview_epoch),
         latest_preview_seq: Arc::clone(&latest_preview_seq),
         localizer: initial_localizer,
+        i18n_generation: 0,
     }));
 
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();

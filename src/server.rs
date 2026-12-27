@@ -56,6 +56,84 @@ fn build_http_response(
     })
 }
 
+fn commit_or_fallback_i18n_locked(
+    st: &mut SharedDocState,
+    loaded_lang: &str,
+    captured_gen: u64,
+    localizer: cael_core::i18n::Localizer,
+    i18n_payload: cael_core::i18n::I18nBootPayload,
+) -> (cael_core::i18n::Localizer, cael_core::i18n::I18nBootPayload) {
+    // Guard against stale in-flight renders overwriting concurrent `set_language` or
+    // `reload_locales` updates (including A -> B -> A language transitions).
+    if st.i18n_generation == captured_gen && st.config.language == loaded_lang {
+        st.localizer = localizer.clone();
+        (localizer, i18n_payload)
+    } else {
+        let active_loc = st.localizer.clone();
+        let fallback_payload = cael_core::i18n::I18nBootPayload {
+            config_language: cael_core::i18n::sanitize_config_language(&st.config.language),
+            active_locale: active_loc.active_locale().to_string(),
+            system_locale: i18n_payload.system_locale,
+            dir: active_loc.dir(),
+            available_locales: i18n_payload.available_locales,
+            strings: active_loc.strings().clone(),
+            locales_dir_display: i18n_payload.locales_dir_display,
+            shared_locales_dir_display: i18n_payload.shared_locales_dir_display,
+            load_warnings: Vec::new(),
+        };
+        (active_loc, fallback_payload)
+    }
+}
+
+fn render_page_with_state(
+    st: &SharedDocState,
+    available_themes: &[themes::ThemeInfo],
+    localizer: &cael_core::i18n::Localizer,
+    i18n_payload: &cael_core::i18n::I18nBootPayload,
+) -> template::RenderedPage {
+    let tab = st.active_tab();
+    let tabs = st.tab_summaries();
+    match (&tab.rendered, tab.current_file.is_some() || tab.is_untitled) {
+        (Some(doc), true) => {
+            let file_name = tab.display_title();
+            template::render_document_page(&DocumentPageContext {
+                doc,
+                raw_markdown: &tab.raw_markdown,
+                file_path: tab.current_file.as_deref(),
+                file_name: &file_name,
+                is_untitled: tab.is_untitled,
+                dirty: tab.dirty,
+                view_mode: tab.view_mode,
+                external_conflict: tab.external_conflict,
+                allow_remote_images_once: tab.allow_remote_images_once,
+                line_ending: tab.line_ending,
+                has_bom: tab.has_bom,
+                editor_scroll_top: tab.editor_scroll_top,
+                editor_sel_start: tab.editor_sel_start,
+                editor_sel_end: tab.editor_sel_end,
+                config: &st.config,
+                system_dark: st.system_dark,
+                can_back: tab.history.can_back(),
+                can_forward: tab.history.can_forward(),
+                is_associated: st.is_associated,
+                tabs: &tabs,
+                themes: available_themes,
+                localizer,
+                i18n: i18n_payload,
+            })
+        }
+        _ => template::render_empty_state_page(&EmptyPageContext {
+            config: &st.config,
+            system_dark: st.system_dark,
+            is_associated: st.is_associated,
+            tabs: &tabs,
+            themes: available_themes,
+            localizer,
+            i18n: i18n_payload,
+        }),
+    }
+}
+
 pub fn handle_mdapp_request(
     state: &Arc<RwLock<SharedDocState>>,
     req: &Request<Vec<u8>>,
@@ -64,7 +142,7 @@ pub fn handle_mdapp_request(
     if path == "/doc" || path == "/" {
         let available_themes = themes::list_themes();
         let is_pdf_export = query_param(req.uri().query(), "export_pdf").as_deref() == Some("1");
-        let (cfg_language, localizer, i18n_payload) = if is_pdf_export {
+        let page = if is_pdf_export {
             // Keep `--export-pdf` deterministic English without reading user drop-in catalogs.
             let empty = std::collections::BTreeMap::new();
             let loc = caelmark::i18n::load_builtin_localizer(cael_core::i18n::DEFAULT_LOCALE);
@@ -78,64 +156,20 @@ pub fn handle_mdapp_request(
                 &empty,
                 Vec::new(),
             );
-            (None, loc, payload)
+            let st = read_state(state);
+            render_page_with_state(&st, &available_themes, &loc, &payload)
         } else {
-            let cfg_language = read_state(state).config.language.clone();
+            let (cfg_language, captured_gen) = {
+                let st = read_state(state);
+                (st.config.language.clone(), st.i18n_generation)
+            };
             // Load runtime i18n (including drop-in catalogs) strictly on HTML page renders
             // and outside the SharedDocState lock so disk I/O never blocks concurrent readers.
             let (loc, payload) = caelmark::i18n::load_runtime_i18n(&cfg_language);
-            (Some(cfg_language), loc, payload)
-        };
-        let page = {
-            if let Some(ref loaded_lang) = cfg_language {
-                let mut st = crate::app_state::write_state(state);
-                // Guard against stale in-flight renders overwriting a concurrent `set_language`.
-                if st.config.language == *loaded_lang {
-                    st.localizer = localizer.clone();
-                }
-            }
-            let st = read_state(state);
-            let tab = st.active_tab();
-            let tabs = st.tab_summaries();
-            match (&tab.rendered, tab.current_file.is_some() || tab.is_untitled) {
-                (Some(doc), true) => {
-                    let file_name = tab.display_title();
-                    template::render_document_page(&DocumentPageContext {
-                        doc,
-                        raw_markdown: &tab.raw_markdown,
-                        file_path: tab.current_file.as_deref(),
-                        file_name: &file_name,
-                        is_untitled: tab.is_untitled,
-                        dirty: tab.dirty,
-                        view_mode: tab.view_mode,
-                        external_conflict: tab.external_conflict,
-                        allow_remote_images_once: tab.allow_remote_images_once,
-                        line_ending: tab.line_ending,
-                        has_bom: tab.has_bom,
-                        editor_scroll_top: tab.editor_scroll_top,
-                        editor_sel_start: tab.editor_sel_start,
-                        editor_sel_end: tab.editor_sel_end,
-                        config: &st.config,
-                        system_dark: st.system_dark,
-                        can_back: tab.history.can_back(),
-                        can_forward: tab.history.can_forward(),
-                        is_associated: st.is_associated,
-                        tabs: &tabs,
-                        themes: &available_themes,
-                        localizer: &localizer,
-                        i18n: &i18n_payload,
-                    })
-                }
-                _ => template::render_empty_state_page(&EmptyPageContext {
-                    config: &st.config,
-                    system_dark: st.system_dark,
-                    is_associated: st.is_associated,
-                    tabs: &tabs,
-                    themes: &available_themes,
-                    localizer: &localizer,
-                    i18n: &i18n_payload,
-                }),
-            }
+            let mut st = crate::app_state::write_state(state);
+            let (render_loc, render_payload) =
+                commit_or_fallback_i18n_locked(&mut st, &cfg_language, captured_gen, loc, payload);
+            render_page_with_state(&st, &available_themes, &render_loc, &render_payload)
         };
         return build_http_response(
             StatusCode::OK,
@@ -483,6 +517,7 @@ mod tests {
             preview_epoch: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             latest_preview_seq: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             localizer: caelmark::i18n::load_builtin_localizer("ar"),
+            i18n_generation: 0,
         }));
         let req = Request::builder()
             .uri("http://mdapp.localhost/doc?export_pdf=1")
@@ -493,5 +528,72 @@ mod tests {
         let html = std::str::from_utf8(resp.body()).unwrap();
         assert!(html.contains("lang=\"en-US\" dir=\"ltr\""));
         assert_eq!(read_state(&shared).localizer.active_locale(), "ar");
+    }
+
+    #[test]
+    fn test_stale_i18n_generation_does_not_overwrite_localizer() {
+        let mut st = SharedDocState {
+            config: caelmark::config::AppConfig {
+                language: "ar".to_string(),
+                ..caelmark::config::AppConfig::default()
+            },
+            system_dark: false,
+            is_associated: false,
+            tabs: vec![crate::app_state::TabState::empty(1)],
+            active_tab_id: 1,
+            next_tab_id: 2,
+            next_untitled_num: 1,
+            doc_version: 1,
+            nav_version: 1,
+            preview_epoch: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            latest_preview_seq: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            localizer: caelmark::i18n::load_builtin_localizer("ar"),
+            i18n_generation: 2,
+        };
+        let empty = std::collections::BTreeMap::new();
+        let stale_loc = caelmark::i18n::load_builtin_localizer("en-US");
+        let stale_payload = cael_core::i18n::build_boot_payload(
+            &caelmark::i18n::CAELMARK_META,
+            "en-US",
+            "en-US",
+            caelmark::i18n::BUILTIN_APP_LOCALES,
+            cael_core::i18n::BUILTIN_COMMON_LOCALES,
+            &empty,
+            &empty,
+            Vec::new(),
+        );
+        // Even if loaded_lang matches current config ("ar"), stale generation must not overwrite.
+        let (render_loc, render_payload) = commit_or_fallback_i18n_locked(
+            &mut st,
+            "ar",
+            1,
+            stale_loc.clone(),
+            stale_payload.clone(),
+        );
+        assert_eq!(st.localizer.active_locale(), "ar");
+        assert_eq!(render_loc.active_locale(), "ar");
+        assert_eq!(render_payload.active_locale, "ar");
+        assert_eq!(render_payload.config_language, "ar");
+        assert_eq!(render_payload.dir, cael_core::i18n::TextDir::Rtl);
+        assert!(render_payload.load_warnings.is_empty());
+
+        // Matching generation and language commits normally.
+        let fresh_loc = caelmark::i18n::load_builtin_localizer("uk");
+        let fresh_payload = cael_core::i18n::build_boot_payload(
+            &caelmark::i18n::CAELMARK_META,
+            "uk",
+            "en-US",
+            caelmark::i18n::BUILTIN_APP_LOCALES,
+            cael_core::i18n::BUILTIN_COMMON_LOCALES,
+            &empty,
+            &empty,
+            Vec::new(),
+        );
+        st.config.language = "uk".to_string();
+        let (render_loc2, render_payload2) =
+            commit_or_fallback_i18n_locked(&mut st, "uk", 2, fresh_loc, fresh_payload);
+        assert_eq!(st.localizer.active_locale(), "uk");
+        assert_eq!(render_loc2.active_locale(), "uk");
+        assert_eq!(render_payload2.active_locale, "uk");
     }
 }

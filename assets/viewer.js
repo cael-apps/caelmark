@@ -711,20 +711,32 @@
     const otherTabs = (state.tabs || []).filter((t) => !t.active);
 
     const diffName = payload.title || state.file_name;
-    let titleText = tStr("caelmark.diff.title_compare", { name: diffName }, `Compare — ${diffName}`);
+    const diffNameToken = "\u0000CAEL_DIFF_NAME\u0000";
+    let titleRaw = tStr("caelmark.diff.title_compare", { name: diffNameToken }, `Compare — ${diffNameToken}`);
     if (mode === "conflict") {
-      titleText = tStr("caelmark.diff.title_conflict", { name: diffName }, `External Changes Diff — ${diffName}`);
+      titleRaw = tStr("caelmark.diff.title_conflict", { name: diffNameToken }, `External Changes Diff — ${diffNameToken}`);
     }
+    const titleHtml = escapeHtml(titleRaw).replace(
+      diffNameToken,
+      () => `<span class="cael-ltr-isolate" dir="ltr">${escapeHtml(diffName)}</span>`
+    );
 
-    const subtitleText =
+    const diffArrow = isRtl() ? "←" : "→";
+    const subtitleHtml =
       mode === "conflict" && payload.disk_missing
-        ? tStr("caelmark.diff.disk_missing", null, "File was deleted on disk. Comparing empty (−) against your in-memory edits (+).")
-        : `${leftLabel} (−)  →  ${rightLabel} (+)`;
+        ? escapeHtml(
+            tStr(
+              "caelmark.diff.disk_missing",
+              null,
+              "File was deleted on disk. Comparing empty (−) against your in-memory edits (+)."
+            )
+          )
+        : `<span class="cael-ltr-isolate" dir="ltr">${escapeHtml(leftLabel)}</span> (−)  ${diffArrow}  <span class="cael-ltr-isolate" dir="ltr">${escapeHtml(rightLabel)}</span> (+)`;
 
     const truncSuffix = ` ${tStr("caelmark.diff.truncated", null, "(truncated)")}`;
-    let statHtml = `<span class="diff-stat-pill" dir="ltr"><span class="diff-stat-add">+${safeInt(summary.added, 0)}</span> / <span class="diff-stat-rem">−${safeInt(summary.removed, 0)}</span>${summary.truncated ? escapeHtml(truncSuffix) : ""}</span>`;
+    let statHtml = `<span class="diff-stat-pill" dir="ltr"><span class="diff-stat-add">+${escapeHtml(fmtNum(safeInt(summary.added, 0)))}</span> / <span class="diff-stat-rem">−${escapeHtml(fmtNum(safeInt(summary.removed, 0)))}</span>${summary.truncated ? escapeHtml(truncSuffix) : ""}</span>`;
     if (viewKind === "prose" && prose) {
-      statHtml = `<span class="diff-stat-pill" dir="ltr"><span class="diff-stat-add">+${safeInt(prose.added_words, 0)}w</span> / <span class="diff-stat-rem">−${safeInt(prose.removed_words, 0)}w</span>${prose.truncated ? escapeHtml(truncSuffix) : ""}</span>`;
+      statHtml = `<span class="diff-stat-pill" dir="ltr"><span class="diff-stat-add">+${escapeHtml(fmtNum(safeInt(prose.added_words, 0)))}w</span> / <span class="diff-stat-rem">−${escapeHtml(fmtNum(safeInt(prose.removed_words, 0)))}w</span>${prose.truncated ? escapeHtml(truncSuffix) : ""}</span>`;
     }
 
     let bodyHtml = "";
@@ -783,8 +795,8 @@
       <div class="diff-card diff-compare-card">
         <div class="diff-header">
           <div class="diff-title-block">
-            <h2 id="diff-modal-title">${escapeHtml(titleText)}</h2>
-            <div class="diff-subtitle">${escapeHtml(subtitleText)} ${statHtml}</div>
+            <h2 id="diff-modal-title">${titleHtml}</h2>
+            <div class="diff-subtitle">${subtitleHtml} ${statHtml}</div>
           </div>
           <div class="diff-header-actions">
             ${mode === "conflict" && !payload.disk_missing ? `<button class="about-btn" id="diff-reload-btn" type="button">${escapeHtml(tStr("caelmark.banner.reload_disk", null, "Reload from disk"))}</button>` : ""}
@@ -1119,7 +1131,7 @@
       const formattedSel = fmtNum(selWords);
       const wordLabel = capped
         ? (baseWordLabel.includes(formattedSel)
-            ? baseWordLabel.replace(formattedSel, `${formattedSel}+`)
+            ? baseWordLabel.replace(formattedSel, () => `${formattedSel}+`)
             : `${formattedSel}+ ${baseWordLabel}`)
         : baseWordLabel;
       const charsText = tStr("caelmark.count.chars", { count: selLen }, `${selLen} chars`);
@@ -5231,9 +5243,9 @@
     if (wsSearchResult.truncated) {
       const capSpan = `<span class="cael-ltr-isolate" dir="ltr">${escapeHtml(formattedTotal)}+</span>`;
       const capLabelHtml = matchesBase.includes(formattedTotal)
-        ? escapeHtml(matchesBase).replace(escapeHtml(formattedTotal), capSpan)
+        ? escapeHtml(matchesBase).replace(escapeHtml(formattedTotal), () => capSpan)
         : `${capSpan} ${escapeHtml(matchesBase)}`;
-      metaHtml = metaHtml.replace(matchesToken, capLabelHtml);
+      metaHtml = metaHtml.replace(matchesToken, () => capLabelHtml);
     }
     const status = `<div class="ws-search-meta">${metaHtml}${escapeHtml(loadingSuffix)}</div>`;
     const groupsHtml = wsSearchResult.files
@@ -7444,9 +7456,11 @@
 
     if (anchorEl && typeof anchorEl.getBoundingClientRect === "function") {
       const rect = anchorEl.getBoundingClientRect();
-      const nearBottomLeft =
-        rect.bottom > window.innerHeight - 44 && rect.left < window.innerWidth * 0.65;
-      pill.classList.toggle("flip-right", nearBottomLeft);
+      const nearStartEdge = isRtl()
+        ? rect.right > window.innerWidth * 0.35
+        : rect.left < window.innerWidth * 0.65;
+      const shouldFlip = rect.bottom > window.innerHeight - 44 && nearStartEdge;
+      pill.classList.toggle("flip-right", shouldFlip);
     } else {
       pill.classList.remove("flip-right");
     }
@@ -7901,7 +7915,7 @@
       <div class="slide-chrome slide-footer">
         <div class="slide-controls">
           <button class="about-btn" id="slide-prev-btn" type="button" ${slideDeckIndex === 0 ? "disabled" : ""} aria-label="${escapeHtml(tStr("caelmark.slides.prev_aria", null, "Previous slide"))}">${prevArrow} ${escapeHtml(tStr("caelmark.slides.prev", null, "Prev"))}</button>
-          <span class="slide-counter" aria-live="polite" dir="ltr">${slideDeckIndex + 1} / ${total}</span>
+          <span class="slide-counter" aria-live="polite" dir="ltr">${escapeHtml(fmtNum(slideDeckIndex + 1))} / ${escapeHtml(fmtNum(total))}</span>
           <button class="about-btn" id="slide-next-btn" type="button" ${slideDeckIndex >= total - 1 ? "disabled" : ""} aria-label="${escapeHtml(tStr("caelmark.slides.next_aria", null, "Next slide"))}">${escapeHtml(tStr("caelmark.slides.next", null, "Next"))} ${nextArrow}</button>
         </div>
         <div class="slide-controls">
@@ -10248,16 +10262,22 @@
             slideDeckShowNotes = !slideDeckShowNotes;
             renderSlideDeck();
           } else if (!slideDeckGrid && total > 0) {
-            if (e.key === "ArrowRight" || e.key === " " || e.key === "PageDown") {
+            const dirSign = isRtl() ? -1 : 1;
+            let delta = 0;
+            if (e.key === "ArrowRight") {
+              delta = dirSign;
+            } else if (e.key === "ArrowLeft") {
+              delta = -dirSign;
+            } else if (e.key === " " || e.key === "PageDown") {
+              delta = 1;
+            } else if (e.key === "PageUp") {
+              delta = -1;
+            }
+            if (delta !== 0) {
               e.preventDefault();
-              if (slideDeckIndex < total - 1) {
-                slideDeckIndex++;
-                renderSlideDeck();
-              }
-            } else if (e.key === "ArrowLeft" || e.key === "PageUp") {
-              e.preventDefault();
-              if (slideDeckIndex > 0) {
-                slideDeckIndex--;
+              const nextIdx = slideDeckIndex + delta;
+              if (nextIdx >= 0 && nextIdx < total) {
+                slideDeckIndex = nextIdx;
                 renderSlideDeck();
               }
             } else if (e.key === "Home") {

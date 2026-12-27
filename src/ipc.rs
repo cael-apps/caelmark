@@ -1965,8 +1965,8 @@ pub fn handle_ipc_message(msg: &str, ctx: &mut IpcContext<'_>) {
                         &loc,
                         "warning",
                         loc.t("common.dialog.notice_title"),
-                        err,
-                        None,
+                        loc.t("caelmark.dialog.open_themes_failed"),
+                        Some(err),
                     ),
                 );
             }
@@ -1989,6 +1989,7 @@ pub fn handle_ipc_message(msg: &str, ctx: &mut IpcContext<'_>) {
                     let mut st = write_state(ctx.shared);
                     st.config.language = next_lang;
                     st.localizer = new_localizer.clone();
+                    st.i18n_generation = st.i18n_generation.wrapping_add(1);
                 }
                 emit_i18n_updated(ctx.webview, &i18n_payload);
                 show_toast(
@@ -2003,7 +2004,11 @@ pub fn handle_ipc_message(msg: &str, ctx: &mut IpcContext<'_>) {
         "reload_locales" => {
             let cfg_lang = read_state(ctx.shared).config.language.clone();
             let (new_localizer, i18n_payload) = i18n::load_runtime_i18n(&cfg_lang);
-            write_state(ctx.shared).localizer = new_localizer.clone();
+            {
+                let mut st = write_state(ctx.shared);
+                st.localizer = new_localizer.clone();
+                st.i18n_generation = st.i18n_generation.wrapping_add(1);
+            }
             emit_i18n_updated(ctx.webview, &i18n_payload);
             show_toast(
                 ctx.webview,
@@ -2022,8 +2027,8 @@ pub fn handle_ipc_message(msg: &str, ctx: &mut IpcContext<'_>) {
                         &loc,
                         "warning",
                         loc.t("common.dialog.notice_title"),
-                        err,
-                        None,
+                        loc.t("caelmark.dialog.open_locales_failed"),
+                        Some(err),
                     ),
                 );
             }
@@ -2080,8 +2085,8 @@ pub fn handle_ipc_message(msg: &str, ctx: &mut IpcContext<'_>) {
                                         &loc,
                                         "warning",
                                         loc.t("common.dialog.notice_title"),
-                                        err.to_string(),
-                                        None,
+                                        loc.t("caelmark.dialog.export_locale_failed"),
+                                        Some(err.to_string()),
                                     ),
                                 );
                             }
@@ -2095,8 +2100,8 @@ pub fn handle_ipc_message(msg: &str, ctx: &mut IpcContext<'_>) {
                             &loc,
                             "warning",
                             loc.t("common.dialog.notice_title"),
-                            err,
-                            None,
+                            loc.t("caelmark.dialog.export_locale_failed"),
+                            Some(err),
                         ),
                     );
                 }
