@@ -142,6 +142,7 @@ pub struct ScrollEntry {
 pub struct AppConfig {
     pub theme: ThemeMode,
     pub color_theme: String,
+    pub language: String,
     pub zoom_percent: u32,
     pub body_font: String,
     pub code_font: String,
@@ -196,6 +197,7 @@ impl Default for AppConfig {
         Self {
             theme: ThemeMode::System,
             color_theme: "default".to_string(),
+            language: "system".to_string(),
             zoom_percent: 100,
             body_font: "System UI".to_string(),
             code_font: "Cascadia Mono".to_string(),
@@ -259,6 +261,7 @@ impl AppConfig {
         if self.color_theme.trim().is_empty() {
             self.color_theme = "default".to_string();
         }
+        self.language = cael_core::i18n::sanitize_config_language(&self.language);
         self.zoom_percent = self.zoom_percent.clamp(50, 300);
         self.base_font_size = self.base_font_size.clamp(12, 24);
         self.toc_font_size = self.toc_font_size.clamp(10, 20);
@@ -1478,5 +1481,27 @@ mod tests {
             InactiveTabEviction::Aggressive
         );
         assert!(loaded.recent_files.is_empty());
+    }
+
+    #[test]
+    fn test_language_default_and_clamp() {
+        let mut cfg = AppConfig::default();
+        assert_eq!(cfg.language, "system");
+
+        cfg.language = "en_gb".to_string();
+        cfg.clamp();
+        assert_eq!(cfg.language, "en-GB");
+
+        cfg.language = "../evil/../../path".to_string();
+        cfg.clamp();
+        assert_eq!(cfg.language, "system");
+
+        cfg.language = "   ".to_string();
+        cfg.clamp();
+        assert_eq!(cfg.language, "system");
+
+        cfg.language = "ar".to_string();
+        cfg.clamp();
+        assert_eq!(cfg.language, "ar");
     }
 }

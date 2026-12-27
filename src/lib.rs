@@ -4,6 +4,7 @@ pub mod config;
 pub mod diff;
 pub mod fonts;
 pub mod html_to_md;
+pub mod i18n;
 pub mod markdown;
 pub mod metrics;
 pub mod protocol;
