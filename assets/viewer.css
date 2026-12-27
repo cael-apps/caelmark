@@ -990,7 +990,10 @@ ul.toc-list {
   margin-bottom: 1em;
   border-inline-start: 0.25em solid var(--alert-note);
   background: var(--bg-elevated);
-  border-radius: 0 6px 6px 0;
+  border-start-start-radius: 0;
+  border-start-end-radius: 6px;
+  border-end-end-radius: 6px;
+  border-end-start-radius: 0;
 }
 
 .markdown-alert > *:last-child {
@@ -1789,7 +1792,8 @@ body.tabs-reordering .tab-wrapper {
   min-width: 0;
   flex: 1 1 auto;
   height: 100%;
-  padding: 0 4px 0 10px;
+  padding-block: 0;
+  padding-inline: 10px 4px;
   border: none;
   background: transparent;
   color: var(--text-muted);

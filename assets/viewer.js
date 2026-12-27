@@ -816,6 +816,13 @@
         <div class="diff-body" tabindex="0" aria-label="${escapeHtml(tStr("caelmark.a11y.diff_contents", null, "Diff contents"))}">${bodyHtml}</div>
       </div>
     `;
+    if (viewKind === "prose") {
+      const proseEl = modal.querySelector(".diff-prose.markdown-body");
+      if (proseEl) {
+        localizeMarkdownAlerts([proseEl]);
+        applyDocumentContentBidi([proseEl]);
+      }
+    }
     modal.classList.remove("hidden");
     modal.onclick = (e) => {
       if (e.target === modal) closeDiffModal();
@@ -1111,7 +1118,9 @@
       );
       const formattedSel = fmtNum(selWords);
       const wordLabel = capped
-        ? baseWordLabel.replace(formattedSel, `${formattedSel}+`)
+        ? (baseWordLabel.includes(formattedSel)
+            ? baseWordLabel.replace(formattedSel, `${formattedSel}+`)
+            : `${formattedSel}+ ${baseWordLabel}`)
         : baseWordLabel;
       const charsText = tStr("caelmark.count.chars", { count: selLen }, `${selLen} chars`);
       cursorText = tStr(
@@ -1962,9 +1971,10 @@
     editorResizerEl.addEventListener("keydown", (e) => {
       if (viewMode !== "split") return;
       const cur = state.config.split_ratio || 50;
+      const dirSign = isRtl() ? -1 : 1;
       let next = null;
-      if (e.key === "ArrowLeft") next = Math.max(20, cur - 2);
-      else if (e.key === "ArrowRight") next = Math.min(80, cur + 2);
+      if (e.key === "ArrowLeft") next = Math.max(20, Math.min(80, cur - 2 * dirSign));
+      else if (e.key === "ArrowRight") next = Math.max(20, Math.min(80, cur + 2 * dirSign));
       else if (e.key === "Home") next = 20;
       else if (e.key === "End") next = 80;
       else if (e.key === "Enter") next = 50;
@@ -3984,9 +3994,11 @@
       }
       el.addEventListener("keydown", (e) => {
         if (e.target !== el) return;
+        const dirSign = isRtl() ? -1 : 1;
         if (e.altKey && e.shiftKey && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
           if (tabs.length >= 2) {
-            const targetIdx = idx + (e.key === "ArrowLeft" ? -1 : 1);
+            const step = (e.key === "ArrowLeft" ? -1 : 1) * dirSign;
+            const targetIdx = idx + step;
             if (targetIdx >= 0 && targetIdx < tabs.length) {
               e.preventDefault();
               postIpc("reorder_tab", { from_id: id, to_id: tabs[targetIdx].id });
@@ -3995,10 +4007,10 @@
           }
         } else if (e.key === "ArrowRight") {
           e.preventDefault();
-          tabEls[(idx + 1) % tabEls.length]?.focus();
+          tabEls[(idx + dirSign + tabEls.length) % tabEls.length]?.focus();
         } else if (e.key === "ArrowLeft") {
           e.preventDefault();
-          tabEls[(idx - 1 + tabEls.length) % tabEls.length]?.focus();
+          tabEls[(idx - dirSign + tabEls.length) % tabEls.length]?.focus();
         } else if (e.key === "Home") {
           e.preventDefault();
           tabEls[0]?.focus();
@@ -4205,9 +4217,10 @@
     resizer.addEventListener("keydown", (e) => {
       if (sidebar.classList.contains("closed")) return;
       const cur = state.config.toc_width || 250;
+      const dirSign = isRtl() ? -1 : 1;
       let next = null;
-      if (e.key === "ArrowLeft") next = Math.max(180, cur - 16);
-      else if (e.key === "ArrowRight") next = Math.min(maxAllowedWidth(), cur + 16);
+      if (e.key === "ArrowLeft") next = Math.max(180, Math.min(maxAllowedWidth(), cur - 16 * dirSign));
+      else if (e.key === "ArrowRight") next = Math.max(180, Math.min(maxAllowedWidth(), cur + 16 * dirSign));
       else if (e.key === "Home") next = 180;
       else if (e.key === "End") next = maxAllowedWidth();
       else if (e.key === "Enter") next = 250;
@@ -4250,10 +4263,10 @@
         items[items.length - 1]?.focus();
       } else if (e.key === "ArrowRight" && typeof onSwitchMenu === "function") {
         e.preventDefault();
-        onSwitchMenu(1);
+        onSwitchMenu(isRtl() ? -1 : 1);
       } else if (e.key === "ArrowLeft" && typeof onSwitchMenu === "function") {
         e.preventDefault();
-        onSwitchMenu(-1);
+        onSwitchMenu(isRtl() ? 1 : -1);
       } else if (e.key === "Tab") {
         e.preventDefault();
         onClose(true);
@@ -5206,11 +5219,23 @@
       `${fmtNum(total)} ${total === 1 ? "match" : "matches"}`
     );
     const formattedTotal = fmtNum(total);
-    const matchesLabel = wsSearchResult.truncated
-      ? matchesBase.replace(formattedTotal, `${formattedTotal}+`)
-      : matchesBase;
+    const matchesToken = "\u0000CAEL_MATCHES_CAP\u0000";
+    const matchesArg = wsSearchResult.truncated ? matchesToken : matchesBase;
     const filesLabel = tStr("caelmark.count.files", { count: fileCount }, `${fileCount} ${fileCount === 1 ? "file" : "files"}`);
-    const status = `<div class="ws-search-meta">${escapeHtml(tStr("caelmark.sidebar.search_meta", { matches: matchesLabel, files: filesLabel }, `${matchesLabel} in ${filesLabel}`))}${escapeHtml(loadingSuffix)}</div>`;
+    const metaRaw = tStr(
+      "caelmark.sidebar.search_meta",
+      { matches: matchesArg, files: filesLabel },
+      `${matchesArg} in ${filesLabel}`
+    );
+    let metaHtml = escapeHtml(metaRaw);
+    if (wsSearchResult.truncated) {
+      const capSpan = `<span class="cael-ltr-isolate" dir="ltr">${escapeHtml(formattedTotal)}+</span>`;
+      const capLabelHtml = matchesBase.includes(formattedTotal)
+        ? escapeHtml(matchesBase).replace(escapeHtml(formattedTotal), capSpan)
+        : `${capSpan} ${escapeHtml(matchesBase)}`;
+      metaHtml = metaHtml.replace(matchesToken, capLabelHtml);
+    }
+    const status = `<div class="ws-search-meta">${metaHtml}${escapeHtml(loadingSuffix)}</div>`;
     const groupsHtml = wsSearchResult.files
       .map((f) => {
         const hitsHtml = f.matches
@@ -5495,12 +5520,13 @@
           e.key === "End"
         ) {
           e.preventDefault();
+          const dirSign = isRtl() ? -1 : 1;
           const nextIdx =
             e.key === "Home"
               ? 0
               : e.key === "End"
                 ? tabOrder.length - 1
-                : (idx + (e.key === "ArrowRight" ? 1 : -1) + tabOrder.length) % tabOrder.length;
+                : (idx + (e.key === "ArrowRight" ? dirSign : -dirSign) + tabOrder.length) % tabOrder.length;
           const next = tabOrder[nextIdx];
           if (!next) return;
           updateConfig({ sidebar_tab: next.key });
@@ -8462,18 +8488,18 @@
           <select class="pop-select" id="pref-code-font">${codeOpts}</select>
         </div>
         <div class="prefs-row">
-          <div class="prefs-row-label" id="lbl-base-fs"><span>${escapeHtml(tStr("caelmark.prefs.base_font_size", null, "Base Font Size"))}</span><span dir="ltr">${baseFontSize}px</span></div>
+          <div class="prefs-row-label" id="lbl-base-fs"><span>${escapeHtml(tStr("caelmark.prefs.base_font_size", null, "Base Font Size"))}</span><span dir="ltr">${escapeHtml(fmtNum(baseFontSize))}px</span></div>
           <div class="seg-group three" role="group" aria-labelledby="lbl-base-fs">
             <button class="seg-btn" id="pref-fs-dec" type="button" aria-label="Decrease base font size">−</button>
-            <button class="seg-btn" id="pref-fs-reset" type="button" aria-label="Reset base font size to 16px" dir="ltr">16px</button>
+            <button class="seg-btn" id="pref-fs-reset" type="button" aria-label="Reset base font size to 16px" dir="ltr">${escapeHtml(fmtNum(16))}px</button>
             <button class="seg-btn" id="pref-fs-inc" type="button" aria-label="Increase base font size">+</button>
           </div>
         </div>
         <div class="prefs-row">
-          <div class="prefs-row-label" id="lbl-toc-fs"><span>${escapeHtml(tStr("caelmark.prefs.toc_font_size", null, "Outline / TOC Font Size"))}</span><span dir="ltr">${tocFontSize}px</span></div>
+          <div class="prefs-row-label" id="lbl-toc-fs"><span>${escapeHtml(tStr("caelmark.prefs.toc_font_size", null, "Outline / TOC Font Size"))}</span><span dir="ltr">${escapeHtml(fmtNum(tocFontSize))}px</span></div>
           <div class="seg-group three" role="group" aria-labelledby="lbl-toc-fs">
             <button class="seg-btn" id="pref-toc-fs-dec" type="button" aria-label="Decrease outline font size">−</button>
-            <button class="seg-btn" id="pref-toc-fs-reset" type="button" aria-label="Reset outline font size to 13px" dir="ltr">13px</button>
+            <button class="seg-btn" id="pref-toc-fs-reset" type="button" aria-label="Reset outline font size to 13px" dir="ltr">${escapeHtml(fmtNum(13))}px</button>
             <button class="seg-btn" id="pref-toc-fs-inc" type="button" aria-label="Increase outline font size">+</button>
           </div>
         </div>
@@ -8683,10 +8709,10 @@
           </label>
         </div>
         <div class="prefs-row">
-          <div class="prefs-row-label" id="lbl-print-scale"><span>${escapeHtml(tStr("caelmark.prefs.print_scale", null, "Print Font Scale"))}</span><span dir="ltr">${printScale}%</span></div>
+          <div class="prefs-row-label" id="lbl-print-scale"><span>${escapeHtml(tStr("caelmark.prefs.print_scale", null, "Print Font Scale"))}</span><span dir="ltr">${escapeHtml(fmtNum(printScale))}%</span></div>
           <div class="seg-group three" role="group" aria-labelledby="lbl-print-scale">
             <button class="seg-btn" id="pref-pr-scale-dec" type="button" aria-label="Decrease print font scale">−</button>
-            <button class="seg-btn" id="pref-pr-scale-reset" type="button" aria-label="Reset print font scale to 100%" dir="ltr">100%</button>
+            <button class="seg-btn" id="pref-pr-scale-reset" type="button" aria-label="Reset print font scale to 100%" dir="ltr">${escapeHtml(fmtNum(100))}%</button>
             <button class="seg-btn" id="pref-pr-scale-inc" type="button" aria-label="Increase print font scale">+</button>
           </div>
         </div>
@@ -8717,80 +8743,8 @@
         </div>
       `;
     } else if (prefsTab === "language") {
-      const i18nPayload = window.CaelI18n?.getPayload?.() || state.i18n || {};
-      const configLanguage = String(i18nPayload.config_language ?? cfg.language ?? "system");
-      const systemLocale = String(i18nPayload.system_locale ?? "en-US");
-      const availableLocales = Array.isArray(i18nPayload.available_locales)
-        ? i18nPayload.available_locales
-        : [];
-      const localesDirDisplay = String(i18nPayload.locales_dir_display ?? "");
-      const sharedLocalesDirDisplay = String(i18nPayload.shared_locales_dir_display ?? "");
-      const loadWarnings = Array.isArray(i18nPayload.load_warnings)
-        ? i18nPayload.load_warnings
-        : [];
-
-      const resolvedSystemName = resolveLocaleNativeName(availableLocales, systemLocale);
-      const customBadge = tStr("common.prefs.language.badge_custom", null, "Custom");
-      const modifiedBadge = tStr("common.prefs.language.badge_modified", null, "Modified");
-      const hasConfigMatch = availableLocales.some(
-        (entry) => entry && typeof entry.code === "string" && entry.code.toLowerCase() === configLanguage.toLowerCase()
-      );
-      const effectiveVal = hasConfigMatch
-        ? (availableLocales.find(
-            (entry) => entry && typeof entry.code === "string" && entry.code.toLowerCase() === configLanguage.toLowerCase()
-          )?.code || "system")
-        : "system";
-
-      const langOptsHtml = [
-        `<option value="system" ${effectiveVal === "system" ? "selected" : ""}>${escapeHtml(tStr("common.prefs.language.system_default", { locale: resolvedSystemName }, `System default (${resolvedSystemName})`))}</option>`,
-        ...availableLocales
-          .filter((entry) => entry && typeof entry.code === "string")
-          .map((entry) => {
-            const nativeName = String(entry.native_name || entry.name || entry.code);
-            let suffix = "";
-            if (entry.source === "custom") suffix = ` (${customBadge})`;
-            else if (entry.source === "modified") suffix = ` (${modifiedBadge})`;
-            return `<option value="${escapeHtml(entry.code)}" ${effectiveVal === entry.code ? "selected" : ""}>${escapeHtml(`${nativeName}${suffix}`)}</option>`;
-          }),
-      ].join("");
-
-      const dirHtml = [
-        localesDirDisplay
-          ? `<div class="prefs-desc prefs-dir-path"><code class="cael-ltr-isolate" dir="ltr">${escapeHtml(localesDirDisplay)}</code></div>`
-          : "",
-        sharedLocalesDirDisplay && sharedLocalesDirDisplay !== localesDirDisplay
-          ? `<div class="prefs-desc prefs-dir-path"><code class="cael-ltr-isolate" dir="ltr">${escapeHtml(sharedLocalesDirDisplay)}</code></div>`
-          : "",
-      ].join("");
-
-      const warningsHtml =
-        loadWarnings.length > 0
-          ? `<div class="prefs-notice warn" role="status"><strong>${escapeHtml(tStr("common.prefs.language.warnings_title", null, "Locale warnings"))}</strong><ul class="prefs-lang-warnings">${loadWarnings
-              .filter((w) => w && typeof w === "object")
-              .map((w) => {
-                const f = typeof w.file === "string" && w.file
-                  ? `<span class="cael-ltr-isolate" dir="ltr">${escapeHtml(w.file)}</span>: `
-                  : "";
-                return `<li>${f}${escapeHtml(String(w.message || ""))}</li>`;
-              })
-              .join("")}</ul></div>`
-          : "";
-
-      panelHtml = `
-        <div class="prefs-row">
-          <label class="prefs-row-label" for="pref-language-select"><span>${escapeHtml(tStr("common.prefs.language.label", null, "Display language"))}</span></label>
-          <select class="pop-select" id="pref-language-select" data-pref-language="select">${langOptsHtml}</select>
-          <div class="prefs-desc">${escapeHtml(tStr("common.prefs.language.description", null, "Changes apply immediately. Drop customized .json catalogs into your locales folder to override or add languages."))}</div>
-          ${dirHtml}
-          <div class="prefs-actions-row">
-            <button class="about-btn" id="btn-lang-open-folder" type="button">${escapeHtml(tStr("common.prefs.language.open_folder", null, "Open Locales Folder"))}</button>
-            <button class="about-btn" id="btn-lang-export-template" type="button">${escapeHtml(tStr("common.prefs.language.export_template", null, "Export Translation Template…"))}</button>
-            <button class="about-btn" id="btn-lang-export-current" type="button">${escapeHtml(tStr("common.prefs.language.export_current", null, "Export Current Locale…"))}</button>
-            <button class="about-btn" id="btn-lang-reload" type="button">${escapeHtml(tStr("common.prefs.language.reload", null, "Reload Locales"))}</button>
-          </div>
-          ${warningsHtml}
-        </div>
-      `;
+      // Populated strictly via safe DOM APIs (createElement / textContent) after modal mount.
+      panelHtml = "";
     }
 
     modal.innerHTML = `
@@ -8805,6 +8759,137 @@
         </div>
       </div>
     `;
+    if (prefsTab === "language") {
+      const panelEl = modal.querySelector(".prefs-panel");
+      if (panelEl) {
+        const i18nPayload = window.CaelI18n?.getPayload?.() || state.i18n || {};
+        const configLanguage = String(i18nPayload.config_language ?? cfg.language ?? "system");
+        const systemLocale = String(i18nPayload.system_locale ?? "en-US");
+        const availableLocales = Array.isArray(i18nPayload.available_locales)
+          ? i18nPayload.available_locales
+          : [];
+        const localesDirDisplay = String(i18nPayload.locales_dir_display ?? "");
+        const sharedLocalesDirDisplay = String(i18nPayload.shared_locales_dir_display ?? "");
+        const loadWarnings = Array.isArray(i18nPayload.load_warnings)
+          ? i18nPayload.load_warnings
+          : [];
+
+        const row = document.createElement("div");
+        row.className = "prefs-row";
+
+        const label = document.createElement("label");
+        label.className = "prefs-row-label";
+        label.setAttribute("for", "pref-language-select");
+        const labelSpan = document.createElement("span");
+        labelSpan.textContent = tStr("common.prefs.language.label", null, "Display language");
+        label.appendChild(labelSpan);
+        row.appendChild(label);
+
+        const select = document.createElement("select");
+        select.id = "pref-language-select";
+        select.className = "pop-select";
+        select.setAttribute("data-pref-language", "select");
+
+        const resolvedSystemName = resolveLocaleNativeName(availableLocales, systemLocale);
+        const sysOpt = document.createElement("option");
+        sysOpt.value = "system";
+        sysOpt.textContent = tStr(
+          "common.prefs.language.system_default",
+          { locale: resolvedSystemName },
+          `System default (${resolvedSystemName})`
+        );
+        select.appendChild(sysOpt);
+
+        const customBadge = tStr("common.prefs.language.badge_custom", null, "Custom");
+        const modifiedBadge = tStr("common.prefs.language.badge_modified", null, "Modified");
+        let matchedValue = "system";
+        for (const entry of availableLocales) {
+          if (!entry || typeof entry.code !== "string") continue;
+          const opt = document.createElement("option");
+          opt.value = entry.code;
+          const nativeName = String(entry.native_name || entry.name || entry.code);
+          let suffix = "";
+          if (entry.source === "custom") suffix = ` (${customBadge})`;
+          else if (entry.source === "modified") suffix = ` (${modifiedBadge})`;
+          opt.textContent = `${nativeName}${suffix}`;
+          if (entry.code.toLowerCase() === configLanguage.toLowerCase()) {
+            matchedValue = entry.code;
+          }
+          select.appendChild(opt);
+        }
+        select.value = matchedValue;
+        row.appendChild(select);
+
+        const desc = document.createElement("div");
+        desc.className = "prefs-desc";
+        desc.textContent = tStr(
+          "common.prefs.language.description",
+          null,
+          "Changes apply immediately. Drop customized .json catalogs into your locales folder to override or add languages."
+        );
+        row.appendChild(desc);
+
+        const appendDir = (dirText) => {
+          const wrap = document.createElement("div");
+          wrap.className = "prefs-desc prefs-dir-path";
+          const codeEl = document.createElement("code");
+          codeEl.className = "cael-ltr-isolate";
+          codeEl.setAttribute("dir", "ltr");
+          codeEl.textContent = dirText;
+          wrap.appendChild(codeEl);
+          row.appendChild(wrap);
+        };
+        if (localesDirDisplay) appendDir(localesDirDisplay);
+        if (sharedLocalesDirDisplay && sharedLocalesDirDisplay !== localesDirDisplay) {
+          appendDir(sharedLocalesDirDisplay);
+        }
+
+        const actions = document.createElement("div");
+        actions.className = "prefs-actions-row";
+        const addBtn = (id, key, fallback) => {
+          const btn = document.createElement("button");
+          btn.id = id;
+          btn.className = "about-btn";
+          btn.type = "button";
+          btn.textContent = tStr(key, null, fallback);
+          actions.appendChild(btn);
+        };
+        addBtn("btn-lang-open-folder", "common.prefs.language.open_folder", "Open Locales Folder");
+        addBtn("btn-lang-export-template", "common.prefs.language.export_template", "Export Translation Template…");
+        addBtn("btn-lang-export-current", "common.prefs.language.export_current", "Export Current Locale…");
+        addBtn("btn-lang-reload", "common.prefs.language.reload", "Reload Locales");
+        row.appendChild(actions);
+
+        if (loadWarnings.length > 0) {
+          const warnBox = document.createElement("div");
+          warnBox.className = "prefs-notice warn";
+          warnBox.setAttribute("role", "status");
+          const warnTitle = document.createElement("strong");
+          warnTitle.textContent = tStr("common.prefs.language.warnings_title", null, "Locale warnings");
+          warnBox.appendChild(warnTitle);
+          const list = document.createElement("ul");
+          list.className = "prefs-lang-warnings";
+          for (const w of loadWarnings) {
+            if (!w || typeof w !== "object") continue;
+            const li = document.createElement("li");
+            if (typeof w.file === "string" && w.file) {
+              const fileEl = document.createElement("span");
+              fileEl.className = "cael-ltr-isolate";
+              fileEl.setAttribute("dir", "ltr");
+              fileEl.textContent = w.file;
+              li.appendChild(fileEl);
+              li.appendChild(document.createTextNode(": "));
+            }
+            li.appendChild(document.createTextNode(String(w.message || "")));
+            list.appendChild(li);
+          }
+          warnBox.appendChild(list);
+          row.appendChild(warnBox);
+        }
+
+        panelEl.appendChild(row);
+      }
+    }
     modal.classList.remove("hidden");
 
     modal.onclick = (e) => {
@@ -11396,7 +11481,11 @@
     }
 
     if (activePopover) {
+      const savedPopReturnAnchorId = popoverReturnAnchorId;
+      const savedPopReturnFocus = popoverReturnFocus;
       openPopover(activePopover.kind, activePopover.anchorId, false);
+      popoverReturnAnchorId = savedPopReturnAnchorId;
+      popoverReturnFocus = savedPopReturnFocus;
     }
     const prefsModal = document.getElementById("prefs-modal");
     if (prefsModal && !prefsModal.classList.contains("hidden")) {
@@ -11419,7 +11508,15 @@
       const licLink = aboutModal.querySelector("#link-about-license");
       if (licLink) licLink.textContent = tStr("common.about.mit_license", null, "MIT License");
       syncUpdateButtonState(aboutModal);
-      if (lastUpdateResult) renderUpdateStatus(aboutModal, lastUpdateResult);
+      if (updateCheckInFlight) {
+        const statusBox = aboutModal.querySelector("#about-update-status");
+        if (statusBox) {
+          statusBox.className = "about-update-status";
+          statusBox.textContent = tStr("common.about.checking_github", null, "Checking GitHub Releases…");
+        }
+      } else if (lastUpdateResult) {
+        renderUpdateStatus(aboutModal, lastUpdateResult);
+      }
     }
     const paletteModal = document.getElementById("palette-modal");
     if (paletteModal && !paletteModal.classList.contains("hidden")) {
