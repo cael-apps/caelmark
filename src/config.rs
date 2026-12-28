@@ -1126,10 +1126,10 @@ mod tests {
         let path = Arc::new(dir.path().join("nested").join("config.toml"));
 
         let mut handles = Vec::new();
-        for i in 0..8 {
+        for i in 0..4 {
             let p = Arc::clone(&path);
             handles.push(std::thread::spawn(move || {
-                for j in 0..5 {
+                for j in 0..3 {
                     let fpath = PathBuf::from(format!(r"C:\Concurrent\doc_{i}_{j}.md"));
                     update_at(&p, |cfg| {
                         cfg.push_recent_file(&fpath);

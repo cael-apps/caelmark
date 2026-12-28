@@ -35,7 +35,7 @@ Open `.md`, `.markdown`, `.mdown`, and `.mkd` files directly from your file mana
   - Live **auto-reload** on disk changes (including atomic editor temp-file renames) plus `Ctrl+R` / `F5` manual reload.
   - **Export Standalone / Portable HTML…** (self-contained `.html` with active theme & optional inlined images), **Copy as Rich Text (HTML)**, **Print / Save as PDF** (with Force Light mode, print font scale, `@page` margin presets, code-line wrapping, frontmatter cover header, and page-number footer toggles), and headless CLI commands (`--export-html`, `--export-pdf`, `--diff`).
   - Lightweight **About** dialog with an opt-in **Check for Updates…** button (zero background/startup network requests).
-  - **Offline-First Localization:** 47 embedded locales (40 full base locales + 7 sparse regional deltas, excluding `ru` and `he`), RTL chrome layout mirroring (`ar`, `fa`), live language switching under **Preferences → Language** (with localized `Default` / `High Contrast` theme names and locale-aware alphabetical ordering for **Preferences** categories and Language/Color Theme/Font pickers via `Intl.Collator`), and user drop-in `.json` catalogs.
+  - **Offline-First Localization:** 66 embedded locales (59 full base locales + 7 sparse regional deltas, excluding `ru` and `he`), RTL chrome layout mirroring (`ar`, `fa`, `ur`), live language switching under **Preferences → Language** (with localized `Default` / `High Contrast` theme names and locale-aware alphabetical ordering for **Preferences** categories and Language/Color Theme/Font pickers via `Intl.Collator`), and user drop-in `.json` catalogs.
 - **No-Admin Desktop Integration:** Per-user `HKCU\Software\Classes` registration on Windows and XDG `.desktop` + `xdg-mime` registration (`~/.local/share/applications/caelmark.desktop`) on Linux for `.md`, `.markdown`, `.mdown`, and `.mkd`, plus `--register` / `--unregister` CLI flags.
 
 ---
@@ -104,13 +104,13 @@ winget install Cael.CaelMark
 
 ### Localization
 
-CaelMark embeds **47 built-in locales** completely offline (**40 full base locales + 7 sparse regional deltas**, explicitly excluding `ru` and `he`; gzip-compressed at build time), keeping code blocks, KaTeX math, Mermaid diagrams, View Source, the Markdown editor, and diff tables LTR-isolated even under RTL (`ar`, `fa`):
+CaelMark embeds **66 built-in locales** completely offline (**59 full base locales + 7 sparse regional deltas**, explicitly excluding `ru` and `he`; gzip-compressed at build time), keeping code blocks, KaTeX math, Mermaid diagrams, View Source, the Markdown editor, and diff tables LTR-isolated even under RTL (`ar`, `fa`, `ur`):
 
 - **Americas & English:** `en-US` (base), `en-GB` (delta → `en-US`), `en-CA` (delta → `en-US`), `en-AU` (delta → `en-GB`), `es-ES`, `es-419` (delta → `es-ES`), `fr-FR`, `fr-CA` (delta → `fr-FR`), `de-DE`, `de-CH` (delta → `de-DE`), `pt-BR`, `pt-PT` (delta → `pt-BR`), `ht`
-- **Europe:** `uk`, `pl`, `nl`, `it`, `fi`, `sv`, `nb`, `da`, `cs`, `tr`, `el`, `hu`, `ro`, `ca`, `sk`, `bg`, `hr`, `lt`, `et`
-- **Middle East (RTL):** `ar`, `fa`
+- **Europe:** `uk`, `pl`, `nl`, `it`, `fi`, `sv`, `nb`, `da`, `cs`, `tr`, `el`, `hu`, `ro`, `ca`, `sk`, `bg`, `hr`, `sr`, `sl`, `lt`, `lv`, `et`, `sq`, `is`, `eu`, `gl`
+- **Middle East & Caucasus (RTL noted):** `ar` (RTL), `fa` (RTL), `ka`, `az`
 - **Africa:** `sw`, `af`, `am`, `ha`, `yo`
-- **Asia:** `ja`, `ko`, `zh-CN`, `zh-TW`, `hi`, `id`, `vi`, `th`
+- **Asia (RTL noted):** `ja`, `ko`, `zh-CN`, `zh-TW`, `hi`, `bn`, `ur` (RTL), `ta`, `te`, `mr`, `gu`, `pa`, `kk`, `id`, `ms`, `fil`, `vi`, `th`
 
 Open **Preferences → Language** (`Ctrl+,`, identified by a globe icon; preference categories are sorted alphabetically for the active locale) to switch languages immediately without restarting, keep **System default** active to follow your OS locale, inspect any catalog load warnings, reload drop-in files (**Reload Locales**), open your locales folder (**Open Locales Folder**), or export a JSON catalog (**Export Translation Template…** as `caelmark-en-US.json`, or **Export Current Locale…**). The built-in `Default` and `High Contrast` theme names are localized in Preferences and the Command Palette while named palette themes and custom user `.css` themes keep their names.
 

@@ -9643,7 +9643,7 @@
     closeContextMenu();
     hideLinkPreview();
 
-    const ver = escapeHtml(state.app_version || "0.16.2");
+    const ver = escapeHtml(state.app_version || "0.17.0");
     const oflLinkHtml = `<a class="about-license-link" id="link-about-ofl" href="https://openfontlicense.org/">SIL OFL 1.1</a>`;
     const fontsCreditHtml = escapeHtml(
       tStr("common.about.fonts_credit", null, "Fonts: Atkinson Hyperlegible ({license})"),

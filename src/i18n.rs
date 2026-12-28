@@ -145,8 +145,9 @@ mod tests {
     const EXPECTED_LOCALES: &[&str] = &[
         "en-US", "en-GB", "en-CA", "en-AU", "es-ES", "es-419", "fr-FR", "fr-CA", "de-DE", "de-CH",
         "pt-BR", "pt-PT", "ht", "nl", "it", "fi", "sv", "nb", "da", "ca", "uk", "pl", "cs", "sk",
-        "hr", "ro", "lt", "hu", "tr", "el", "bg", "et", "ar", "fa", "sw", "af", "am", "ha", "yo",
-        "ja", "ko", "zh-CN", "zh-TW", "hi", "id", "vi", "th",
+        "hr", "sr", "sl", "ro", "lt", "lv", "hu", "tr", "el", "bg", "et", "sq", "is", "eu", "gl",
+        "ar", "fa", "ka", "az", "sw", "af", "am", "ha", "yo", "ja", "ko", "zh-CN", "zh-TW", "hi",
+        "bn", "ur", "ta", "te", "mr", "gu", "pa", "kk", "id", "ms", "fil", "vi", "th",
     ];
     const DELTA_LOCALES: &[(&str, &str)] = &[
         ("en-GB", "en-US"),
@@ -164,7 +165,7 @@ mod tests {
 
     #[test]
     fn test_all_builtin_locales_present_and_decompress() {
-        assert_eq!(EXPECTED_LOCALES.len(), 47);
+        assert_eq!(EXPECTED_LOCALES.len(), 66);
         assert_eq!(BUILTIN_APP_LOCALES.first().map(|l| l.code), Some("en-US"));
         assert_eq!(BUILTIN_APP_LOCALES.len(), EXPECTED_LOCALES.len());
         assert!(
@@ -300,6 +301,19 @@ mod tests {
             6,
             "expected 6 distinct raw Arabic plural templates, got: {templates:?}"
         );
+
+        let (ur, _) = build_localizer(
+            "ur",
+            "en-US",
+            BUILTIN_APP_LOCALES,
+            BUILTIN_COMMON_LOCALES,
+            &empty,
+            &empty,
+        );
+        assert_eq!(ur.active_locale(), "ur");
+        assert_eq!(ur.dir(), TextDir::Rtl);
+        assert!(!ur.t_plural("caelmark.count.words", 1, &[]).is_empty());
+        assert!(!ur.t_plural("caelmark.count.words", 5, &[]).is_empty());
     }
 
     #[test]

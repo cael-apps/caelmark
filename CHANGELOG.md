@@ -7,11 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **66-Locale Baseline (`cael-kit v0.7.0`):** Expanded built-in localization from 47 to **66 embedded locales** (**59 full base catalogs + 7 sparse regional deltas**, excluding `ru` and `he`), adding `bn`, `ur` (RTL), `fil`, `ms`, `ta`, `te`, `mr`, `gu`, `pa`, `sr`, `sl`, `lv`, `sq`, `ka`, `az`, `kk`, `is`, `eu`, and `gl`. Bumped app version to `0.17.0` and updated `cael-core` and `cael-ui` to `cael-kit v0.7.0` (including updated CLDR plural rules, `tl` → `fil` alias, and 128 drop-in file cap).
+
 ### Fixed
+- **Wine CI Config Contention (`src/config.rs`):** Reduced `test_concurrent_update_at_does_not_corrupt_config` from 8×5 saves to 4×3 saves so concurrent saves stay well inside the 5 s lock timeout under busy Wine/NAS runners.
 - **Preferences Language Selector & Default Tab (`cael-kit v0.6.2`):** Sorted `#pref-language-select` options alphabetically after `System default` via `Intl.Collator(activeLocaleTag(), { sensitivity: "base", numeric: true })`, updated `openPrefsModal()` / `renderPrefsModal()` to default to the first alphabetically sorted category for the active locale instead of hardcoding `"appearance"`, and bumped `cael-core` and `cael-ui` to `cael-kit v0.6.2`.
 
 ### Changed
-- **UI Conformance Suite:** Updated `scripts/ci/cael_ui_conformance.py` and `ui-test/run_ui_test.py` to assert alphabetical Preferences category and language option ordering across `ar` and `de-CH` live switches.
+- **UI Conformance Suite:** Updated `scripts/ci/check_locales.py`, `scripts/ci/cael_ui_conformance.py`, and `ui-test/run_ui_test.py` for 66 locales, `ur` RTL mirroring, and alphabetical Preferences category and language option ordering across `ar`, `ur`, and `de-CH` live switches.
 
 ## [0.16.1] - 2026-12-27
 

@@ -106,24 +106,35 @@ def run_suite(shell_dir: Path) -> int:
             )
             assert arabic_dir == "auto", f"expected dir=auto on Arabic paragraph, got {arabic_dir!r}"
 
-            sess.step("Preferences: alphabetical sort, globe icon, 47 locales, RTL/LTR isolation, plurals")
+            sess.step("Preferences: alphabetical sort, globe icon, 66 locales, RTL/LTR isolation, plurals")
             page.keyboard.press("Control+,")
             sess.wait_js(page, "() => !document.getElementById('prefs-modal').classList.contains('hidden')")
             conf.assert_prefs_categories_sorted(page)
             page.click('[data-prefs-tab="language"]')
             sess.wait_js(page, "() => Boolean(document.getElementById('pref-language-select'))")
-            conf.assert_47_locale_selector(page)
+            conf.assert_66_locale_selector(page)
             page.locator("#pref-language-select").focus()
             page.select_option("#pref-language-select", "ar")
             sess.wait_js(page, "() => document.documentElement.lang === 'ar' && document.documentElement.dir === 'rtl'")
             assert page.evaluate("() => document.activeElement && document.activeElement.id === 'pref-language-select'")
             conf.assert_prefs_categories_sorted(page)
-            conf.assert_47_locale_selector(page)
+            conf.assert_66_locale_selector(page)
             conf.assert_rtl_chrome_and_ltr_isolates(
                 page,
                 ltr_selectors=["#doc-content pre", "#source-view"],
                 expected_lang="ar",
             )
+            page.select_option("#pref-language-select", "ur")
+            sess.wait_js(page, "() => document.documentElement.lang === 'ur' && document.documentElement.dir === 'rtl'")
+            conf.assert_prefs_categories_sorted(page)
+            conf.assert_66_locale_selector(page)
+            conf.assert_rtl_chrome_and_ltr_isolates(
+                page,
+                ltr_selectors=["#doc-content pre", "#source-view"],
+                expected_lang="ur",
+            )
+            page.select_option("#pref-language-select", "ar")
+            sess.wait_js(page, "() => document.documentElement.lang === 'ar' && document.documentElement.dir === 'rtl'")
             # Alert icon SVG preserved and title localized in Arabic.
             assert page.locator(".markdown-alert-note .markdown-alert-title svg").count() >= 1
             note_title_ar = page.locator(".markdown-alert-note .markdown-alert-title").inner_text().strip()
@@ -136,7 +147,7 @@ def run_suite(shell_dir: Path) -> int:
             conf.assert_cldr_plurals(page, "caelmark.count.words", switch_locale)
             switch_locale("de-CH")
             conf.assert_prefs_categories_sorted(page)
-            conf.assert_47_locale_selector(page)
+            conf.assert_66_locale_selector(page)
             conf.assert_de_ch_zero_eszett(page, all_locales["de-CH"]["strings"])
             switch_locale("en-GB")
             assert page.evaluate("() => window.CaelI18n.t('caelmark.prefs.color_theme')") == "Colour Theme"
@@ -200,10 +211,10 @@ def run_suite(shell_dir: Path) -> int:
             page.keyboard.press("Escape")
             sess.wait_js(page, "() => document.getElementById('diff-modal').classList.contains('hidden')")
 
-            sess.step("About modal (v0.16.2) and Command Palette focus trap")
+            sess.step("About modal (v0.17.0) and Command Palette focus trap")
             page.click("#btn-menu-about")
             sess.wait_js(page, "() => !document.getElementById('about-modal').classList.contains('hidden')")
-            assert "0.16.2" in page.locator("#about-modal").inner_text()
+            assert "0.17.0" in page.locator("#about-modal").inner_text()
             page.keyboard.press("Escape")
             sess.wait_js(page, "() => document.getElementById('about-modal').classList.contains('hidden')")
 
