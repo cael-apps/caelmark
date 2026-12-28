@@ -1628,8 +1628,13 @@ impl AppDialogSpec {
             buttons: vec![
                 AppDialogButton {
                     id: "open".to_string(),
-                    label: "Open Link".to_string(),
+                    label: "Open in Browser".to_string(),
                     variant: "primary",
+                },
+                AppDialogButton {
+                    id: "copy".to_string(),
+                    label: "Copy Link".to_string(),
+                    variant: "default",
                 },
                 AppDialogButton {
                     id: "cancel".to_string(),
@@ -1851,6 +1856,13 @@ impl AppDialogSpec {
                         localizer.t("common.dialog.external_link_open"),
                     ),
                     variant: "primary",
+                },
+                AppDialogButton {
+                    id: "copy".to_string(),
+                    label: cael_core::i18n::strip_unsafe_bidi_controls(
+                        localizer.t("common.dialog.external_link_copy"),
+                    ),
+                    variant: "default",
                 },
                 AppDialogButton {
                     id: "cancel".to_string(),
@@ -4380,7 +4392,12 @@ mod tests {
         let ext = AppDialogSpec::confirm_external_link(11, "https://example.com");
         assert_eq!(ext.level, "info");
         assert_eq!(ext.detail.as_deref(), Some("https://example.com"));
+        assert_eq!(ext.buttons.len(), 3);
         assert_eq!(ext.buttons[0].id, "open");
+        assert_eq!(ext.buttons[0].label, "Open in Browser");
+        assert_eq!(ext.buttons[1].id, "copy");
+        assert_eq!(ext.buttons[1].label, "Copy Link");
+        assert_eq!(ext.buttons[2].id, "cancel");
 
         let ar_loc = i18n::load_builtin_localizer("ar");
         let en_loc = i18n::load_builtin_localizer("en-US");
@@ -4392,6 +4409,9 @@ mod tests {
         assert_eq!(unsaved_ar.buttons.len(), 3);
         let ext_ar = AppDialogSpec::confirm_external_link_i18n(&ar_loc, 13, "https://example.com");
         assert_ne!(ext_ar.title, ext.title);
+        assert_eq!(ext_ar.buttons.len(), 3);
+        assert_ne!(ext_ar.buttons[0].label, "Open in Browser");
+        assert_ne!(ext_ar.buttons[1].label, "Copy Link");
 
         let reload_ar =
             AppDialogSpec::confirm_discard_reload_i18n(&ar_loc, 14, "file\u{202E}name.md");

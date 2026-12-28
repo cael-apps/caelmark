@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-28
+
+### Changed
+- **Standardized External Link Confirmation Dialog (Option A, `cael-kit v0.8.0`):** Updated About external links (**GitHub Repository**, **View Release on GitHub**, **MIT License**, **SIL OFL 1.1**) to show URL hover tooltips and always open the uniform confirmation dialog with **Open in Browser**, **Copy Link** (with confirmation toast), and **Cancel**. Document links continue to honor **Preferences → Security → Confirm before opening external links**. Bumped `cael-core` and `cael-ui` to `cael-kit v0.8.0` and app version to `0.18.0`.
+
 ## [0.17.0] - 2026-12-27
 
 ### Added

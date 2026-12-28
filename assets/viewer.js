@@ -6282,19 +6282,45 @@
 
   let activeAppDialogId = 0;
   let activeAppDialogCancelId = "cancel";
+  let activeAppDialogDetail = "";
   const pendingAppNotices = [];
 
   function resolveAppDialog(choice) {
     const modal = document.getElementById("app-dialog-modal");
     const id = activeAppDialogId;
+    const detail = activeAppDialogDetail;
     activeAppDialogId = 0;
+    activeAppDialogDetail = "";
+    const resolvedChoice = String(choice || "");
+    if (resolvedChoice === "copy" && detail) {
+      const copiedMsg = tStr("common.dialog.external_link_copied", null, "Link copied to clipboard.");
+      const failedMsg = tStr("common.dialog.external_link_copy_failed", null, "Could not copy link.");
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+        navigator.clipboard
+          .writeText(detail)
+          .then(() => showToast(copiedMsg))
+          .catch(() => {
+            try {
+              fallbackCopy(detail, () => showToast(copiedMsg));
+            } catch (_err) {
+              showToast(failedMsg);
+            }
+          });
+      } else {
+        try {
+          fallbackCopy(detail, () => showToast(copiedMsg));
+        } catch (_err) {
+          showToast(failedMsg);
+        }
+      }
+    }
     if (modal && !modal.classList.contains("hidden")) {
       modal.classList.add("hidden");
       modal.innerHTML = "";
       deactivateModal(modal, true);
     }
     if (id > 0) {
-      postIpc("dialog_response", { id, choice: String(choice || "") });
+      postIpc("dialog_response", { id, choice: resolvedChoice });
     }
     if (pendingAppNotices.length > 0) {
       setTimeout(() => {
@@ -6361,6 +6387,7 @@
       .join("");
 
     const detailText = typeof spec.detail === "string" && spec.detail.length > 0 ? spec.detail : "";
+    activeAppDialogDetail = detailText;
     const detailHtml = detailText
       ? `<div class="app-dialog-detail cael-ltr-isolate" dir="ltr">${escapeHtml(detailText)}</div>`
       : "";
@@ -9616,7 +9643,7 @@
     if (res.status === "update_available" && res.release_url) {
       statusBox.innerHTML = `
         <span>${escapeHtml(res.message || tStr("common.about.update_available", null, "Update available."))}</span>
-        <div><button class="about-btn about-btn-primary" id="btn-open-release" type="button">${escapeHtml(tStr("common.about.view_release", null, "View Release on GitHub"))}</button></div>
+        <div><button class="about-btn about-btn-primary" id="btn-open-release" type="button" title="${escapeHtml(res.release_url)}">${escapeHtml(tStr("common.about.view_release", null, "View Release on GitHub"))}</button></div>
       `;
       statusBox.querySelector("#btn-open-release")?.addEventListener("click", () => {
         postIpc("open_external", { url: res.release_url });
@@ -9643,8 +9670,11 @@
     closeContextMenu();
     hideLinkPreview();
 
-    const ver = escapeHtml(state.app_version || "0.17.0");
-    const oflLinkHtml = `<a class="about-license-link" id="link-about-ofl" href="https://openfontlicense.org/">SIL OFL 1.1</a>`;
+    const ver = escapeHtml(state.app_version || "0.18.0");
+    const repoUrl = typeof state.repo_url === "string" ? state.repo_url : "";
+    const mitUrl = "https://opensource.org/license/mit";
+    const oflUrl = "https://openfontlicense.org/";
+    const oflLinkHtml = `<a class="about-license-link" id="link-about-ofl" href="${oflUrl}" title="${oflUrl}">SIL OFL 1.1</a>`;
     const fontsCreditHtml = escapeHtml(
       tStr("common.about.fonts_credit", null, "Fonts: Atkinson Hyperlegible ({license})"),
     ).replace("{license}", oflLinkHtml);
@@ -9661,11 +9691,11 @@
         <p class="about-desc">${escapeHtml(tStr("caelmark.app.description", null, "Fast, offline Markdown viewer and editor with live split preview, syntax highlighting, math equations, diagrams, diff, link audit, slide deck, and PDF/HTML export."))}</p>
         <div class="about-actions">
           <button class="about-btn about-btn-primary" id="btn-check-updates" type="button">${escapeHtml(tStr("common.about.check_updates", null, "Check for Updates…"))}</button>
-          <button class="about-btn" id="btn-about-repo" type="button">${escapeHtml(tStr("common.about.github_repo", null, "GitHub Repository"))}</button>
+          <button class="about-btn" id="btn-about-repo" type="button" title="${escapeHtml(repoUrl)}">${escapeHtml(tStr("common.about.github_repo", null, "GitHub Repository"))}</button>
         </div>
         <div class="about-update-status hidden" id="about-update-status" role="status" aria-atomic="true"></div>
         <div class="about-credits">
-          <a class="about-license-link" id="link-about-license" href="https://opensource.org/license/mit">${escapeHtml(tStr("common.about.mit_license", null, "MIT License"))}</a> · ${fontsCreditHtml}
+          <a class="about-license-link" id="link-about-license" href="${mitUrl}" title="${mitUrl}">${escapeHtml(tStr("common.about.mit_license", null, "MIT License"))}</a> · ${fontsCreditHtml}
         </div>
       </div>
     `;

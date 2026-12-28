@@ -1623,7 +1623,6 @@ fn main() {
     let mut pending_external_actions: VecDeque<(u64, PendingExternalAction)> = VecDeque::new();
     let mut pending_dialog: Option<PendingDialogEntry> = None;
     let mut next_dialog_id: u64 = 1;
-    let mut last_update_release_url: Option<String> = None;
 
     let mut webview = Some(webview);
     let mut web_context = Some(web_context);
@@ -1819,7 +1818,6 @@ fn main() {
                         next_dialog_id: &mut next_dialog_id,
                         startup_notice: &mut startup_notice,
                         pending_startup_diff: &mut pending_startup_diff,
-                        last_update_release_url: &last_update_release_url,
                         control_flow,
                     };
                     execute_external_action(act, &mut ctx);
@@ -1868,7 +1866,6 @@ fn main() {
                         next_dialog_id: &mut next_dialog_id,
                         startup_notice: &mut startup_notice,
                         pending_startup_diff: &mut pending_startup_diff,
-                        last_update_release_url: &last_update_release_url,
                         control_flow,
                     };
                     execute_external_action(act, &mut ctx);
@@ -1931,7 +1928,6 @@ fn main() {
                             next_dialog_id: &mut next_dialog_id,
                             startup_notice: &mut startup_notice,
                             pending_startup_diff: &mut pending_startup_diff,
-                            last_update_release_url: &last_update_release_url,
                             control_flow,
                         };
                         execute_external_action(act, &mut ctx);
@@ -1967,16 +1963,12 @@ fn main() {
                         next_dialog_id: &mut next_dialog_id,
                         startup_notice: &mut startup_notice,
                         pending_startup_diff: &mut pending_startup_diff,
-                        last_update_release_url: &last_update_release_url,
                         control_flow,
                     };
                     execute_external_action(act, &mut ctx);
                 }
             }
             Event::UserEvent(UserEvent::UpdateCheckDone(result)) => {
-                if let Some(ref url) = result.release_url {
-                    last_update_release_url = Some(url.clone());
-                }
                 let json = caelmark::template::safe_json_for_script_tag(&result);
                 let _ = webview.evaluate_script(&format!(
                     "window.__caelmarkUpdateResult && window.__caelmarkUpdateResult({json});"
@@ -2373,7 +2365,6 @@ fn main() {
                     next_dialog_id: &mut next_dialog_id,
                     startup_notice: &mut startup_notice,
                     pending_startup_diff: &mut pending_startup_diff,
-                    last_update_release_url: &last_update_release_url,
                     control_flow,
                 };
                 handle_ipc_message(&msg, &mut ctx);

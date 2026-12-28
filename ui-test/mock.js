@@ -155,7 +155,7 @@
             if (typeof window.__caelmarkUpdateResult === "function") {
               window.__caelmarkUpdateResult({
                 status: "up_to_date",
-                latest_version: "0.17.0",
+                latest_version: "0.18.0",
                 cooldown_secs: 0,
               });
             }

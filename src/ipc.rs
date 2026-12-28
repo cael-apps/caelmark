@@ -58,7 +58,6 @@ pub struct IpcContext<'a> {
     pub next_dialog_id: &'a mut u64,
     pub startup_notice: &'a mut Option<AppDialogSpec>,
     pub pending_startup_diff: &'a mut Option<(PathBuf, PathBuf)>,
-    pub last_update_release_url: &'a Option<String>,
     pub control_flow: &'a mut ControlFlow,
 }
 
@@ -2191,34 +2190,23 @@ pub fn handle_ipc_message(msg: &str, ctx: &mut IpcContext<'_>) {
         "open_external" => {
             if let Some(url) = val.get("url").and_then(|v| v.as_str()) {
                 let trimmed = url.trim();
-                let is_trusted_app_url = trimmed == caelmark::updater::REPO_URL
-                    || ctx
-                        .last_update_release_url
-                        .as_deref()
-                        .is_some_and(|rel| rel == trimmed);
-                if is_trusted_app_url {
-                    let _ = windows_assoc::open_external_url(trimmed);
-                } else {
-                    let lower = trimmed.to_ascii_lowercase();
-                    let safe_scheme = lower.starts_with("http://")
-                        || lower.starts_with("https://")
-                        || lower.starts_with("mailto:");
-                    if safe_scheme && !util::contains_bidi_control(trimmed) {
-                        let confirm_ext = read_state(ctx.shared).config.confirm_external_links;
-                        if confirm_ext {
-                            let loc = read_state(ctx.shared).localizer.clone();
-                            let id = alloc_dialog_id(ctx);
-                            present_pending_dialog(
-                                ctx,
-                                AppDialogSpec::confirm_external_link_i18n(&loc, id, trimmed),
-                                PendingDialog::ConfirmExternalLink {
-                                    url: trimmed.to_string(),
-                                },
-                            );
-                        } else {
-                            let _ = windows_assoc::open_external_url(trimmed);
-                        }
-                    }
+                let lower = trimmed.to_ascii_lowercase();
+                let safe_scheme = lower.starts_with("http://")
+                    || lower.starts_with("https://")
+                    || lower.starts_with("mailto:");
+                if safe_scheme
+                    && !trimmed.chars().any(|c| c.is_control())
+                    && !util::contains_bidi_control(trimmed)
+                {
+                    let loc = read_state(ctx.shared).localizer.clone();
+                    let id = alloc_dialog_id(ctx);
+                    present_pending_dialog(
+                        ctx,
+                        AppDialogSpec::confirm_external_link_i18n(&loc, id, trimmed),
+                        PendingDialog::ConfirmExternalLink {
+                            url: trimmed.to_string(),
+                        },
+                    );
                 }
             }
         }

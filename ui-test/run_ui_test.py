@@ -211,10 +211,10 @@ def run_suite(shell_dir: Path) -> int:
             page.keyboard.press("Escape")
             sess.wait_js(page, "() => document.getElementById('diff-modal').classList.contains('hidden')")
 
-            sess.step("About modal (v0.17.0) and Command Palette focus trap")
+            sess.step("About modal (v0.18.0) and Command Palette focus trap")
             page.click("#btn-menu-about")
             sess.wait_js(page, "() => !document.getElementById('about-modal').classList.contains('hidden')")
-            assert "0.17.0" in page.locator("#about-modal").inner_text()
+            assert "0.18.0" in page.locator("#about-modal").inner_text()
             page.keyboard.press("Escape")
             sess.wait_js(page, "() => document.getElementById('about-modal').classList.contains('hidden')")
 
