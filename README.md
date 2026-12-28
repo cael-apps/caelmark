@@ -20,7 +20,7 @@ Open `.md`, `.markdown`, `.mdown`, and `.mkd` files directly from your file mana
   - GitHub Alerts (`[!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]`, `[!CAUTION]`) with inline SVG icons.
   - Benign raw HTML (`<details>`, `<table>`, `<picture>`, `<kbd>`, `<sub>`, `<sup>`, inline `<svg>`) preserved; smart punctuation off by default.
 - **Reader-First UX:**
-  - True-black Dark mode, crisp Light mode, OS `System` theme syncing (titlebar/Mica on Windows, `gsettings`/GTK theme on Linux, CSS, syntax palette, Mermaid, and WebView), plus 12 built-in themes (`Default`, `Catppuccin`, `Dracula`, `GitHub`, `Gruvbox`, `High Contrast`, `Nord`, `One Dark`, `Paper`, `Sepia`, `Solarized`, `Tokyo Night`) or custom `.css` files in `%APPDATA%\Cael\CaelMark\themes\` (Windows) or `~/.config/cael/caelmark/themes/` (Linux).
+  - True-black Dark mode, crisp Light mode, OS `System` theme syncing (titlebar/Mica on Windows, `gsettings`/GTK theme on Linux, CSS, syntax palette, Mermaid, and WebView), plus 12 built-in themes (`Default`, `Catppuccin`, `Dracula`, `GitHub`, `Gruvbox`, `High Contrast`, `Nord`, `One Dark`, `Paper`, `Sepia`, `Solarized`, `Tokyo Night`) with hardened dual-directory drop-in `.css` files (`%APPDATA%\Cael\CaelMark\themes\` and shared `%APPDATA%\Cael\themes\` on Windows; `~/.config/cael/caelmark/themes/` and shared `~/.config/cael/themes/` on Linux; **Open Themes Folder**, **Export Current Theme…**, **Reload Themes**), and offline bundled **Atkinson Hyperlegible Next** & **Atkinson Hyperlegible Mono** variable fonts (SIL OFL 1.1) plus drop-in `fonts/` with separate **UI Font**, **Content Font**, and **Monospace Font** pickers under **Preferences → Reading & Fonts**.
   - Optional **Tabbed View** (single-instance Named Pipe on Windows / `0600` Unix domain socket on Linux when **Open files in tabs** is enabled, toggleable back to separate windows, plus `--new-window`), with **drag-and-drop** / keyboard (`Alt+Shift+Left`/`Right`) tab reordering and **Session Restore & Per-File Scroll Memory** (both independently toggleable under **Preferences → Behavior**).
   - **Always-on-Top** window pin (`Ctrl+Shift+P`).
   - Drag-resizable **Sidebar** (persisted width `180`–`520` px) with **Outline / TOC** (`h1`–`h4`, independent `10`–`20` px font size, active-section scroll-spy, clickable `#` anchor links, **Backlinks**), filterable **Workspace Files** tree (`Ctrl+Shift+E`, scoped to `.git` root or current folder), **Workspace Full-Text Search** (`Ctrl+Shift+F`), and offline **Links Audit** (`Ctrl+Shift+L`) catching broken file links, missing `#anchors`, broken `[[wiki-links]]`, and missing local images without network requests.
@@ -35,7 +35,7 @@ Open `.md`, `.markdown`, `.mdown`, and `.mkd` files directly from your file mana
   - Live **auto-reload** on disk changes (including atomic editor temp-file renames) plus `Ctrl+R` / `F5` manual reload.
   - **Export Standalone / Portable HTML…** (self-contained `.html` with active theme & optional inlined images), **Copy as Rich Text (HTML)**, **Print / Save as PDF** (with Force Light mode, print font scale, `@page` margin presets, code-line wrapping, frontmatter cover header, and page-number footer toggles), and headless CLI commands (`--export-html`, `--export-pdf`, `--diff`).
   - Lightweight **About** dialog with an opt-in **Check for Updates…** button (zero background/startup network requests).
-  - **Offline-First Localization:** 47 embedded locales (40 full base locales + 7 sparse regional deltas, excluding `ru` and `he`), RTL chrome layout mirroring (`ar`, `fa`), live language switching under **Preferences → Language** (with localized `Default` / `High Contrast` theme names and alphabetical category ordering), and user drop-in `.json` catalogs.
+  - **Offline-First Localization:** 47 embedded locales (40 full base locales + 7 sparse regional deltas, excluding `ru` and `he`), RTL chrome layout mirroring (`ar`, `fa`), live language switching under **Preferences → Language** (with localized `Default` / `High Contrast` theme names and locale-aware alphabetical ordering for **Preferences** categories and Language/Color Theme/Font pickers via `Intl.Collator`), and user drop-in `.json` catalogs.
 - **No-Admin Desktop Integration:** Per-user `HKCU\Software\Classes` registration on Windows and XDG `.desktop` + `xdg-mime` registration (`~/.local/share/applications/caelmark.desktop`) on Linux for `.md`, `.markdown`, `.mdown`, and `.mkd`, plus `--register` / `--unregister` CLI flags.
 
 ---
@@ -183,6 +183,8 @@ CLI `--help` (along with `--register` / `--unregister` messages and CLI argument
 **Requirements:** Windows 10/11 (`x86_64-pc-windows-msvc` or `aarch64-pc-windows-msvc`), Rust toolchain, Visual Studio 2022 C++ Build Tools (including `rc.exe` from the Windows SDK), and Microsoft Edge WebView2 Runtime (preinstalled on Windows 10/11).
 
 ```powershell
+Set-Location C:\path\to\caelmark
+powershell -ExecutionPolicy Bypass -File scripts\setup-local.ps1
 # Optional: refresh vendored KaTeX & Mermaid assets or regenerate assets/icon.ico
 powershell -ExecutionPolicy Bypass -File scripts\fetch-vendor.ps1
 powershell -ExecutionPolicy Bypass -File scripts\generate-icon.ps1
@@ -198,6 +200,8 @@ The release binary is output to `target\release\caelmark.exe`.
 **Requirements:** Stable Rust toolchain plus GTK 3, WebKitGTK 4.1, libsoup 3, pkg-config, and Fontconfig:
 
 ```bash
+cd /path/to/caelmark
+
 # Debian / Ubuntu
 sudo apt update && sudo apt install -y libgtk-3-dev libwebkit2gtk-4.1-dev libsoup-3.0-dev pkg-config fontconfig
 
@@ -212,6 +216,10 @@ cargo build --release
 ```
 
 The release binary is output to `target/release/caelmark`.
+
+### Keeping `target/` Tidy
+
+Run `python scripts/tidy_builds.py` after the last commit of a ticket or task to keep only the newest 4 dev builds and incremental caches and the newest 1 release build per package (`--look` previews, `--test` runs the self-tests). Do not run it while a build is active on Linux.
 
 ---
 
