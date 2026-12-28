@@ -49,6 +49,7 @@ jobs:
         run: biome lint assets/viewer.js assets/viewer.css themes ui-test/mock.js
 
       - name: Validate Winget manifest
+        if: hashFiles('packaging/winget/*.yaml') != ''
         shell: pwsh
         run: |
           $tempManifest = Join-Path $env:RUNNER_TEMP "winget-validate"
