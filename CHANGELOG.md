@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Preferences Language Selector & Default Tab (`cael-kit v0.6.2`):** Sorted `#pref-language-select` options alphabetically after `System default` via `Intl.Collator(activeLocaleTag(), { sensitivity: "base", numeric: true })`, updated `openPrefsModal()` / `renderPrefsModal()` to default to the first alphabetically sorted category for the active locale instead of hardcoding `"appearance"`, and bumped `cael-core` and `cael-ui` to `cael-kit v0.6.2`.
+
+### Changed
+- **UI Conformance Suite:** Updated `scripts/ci/cael_ui_conformance.py` and `ui-test/run_ui_test.py` to assert alphabetical Preferences category and language option ordering across `ar` and `de-CH` live switches.
+
 ## [0.16.1] - 2026-12-27
 
 ### Added

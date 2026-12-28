@@ -8455,7 +8455,7 @@
     window.addEventListener("blur", () => closeContextMenu());
   }
 
-  let prefsTab = "appearance";
+  let prefsTab = "";
 
   function closePrefsModal() {
     const modal = document.getElementById("prefs-modal");
@@ -8467,7 +8467,7 @@
   }
 
   function openPrefsModal(tab) {
-    if (tab) prefsTab = tab;
+    prefsTab = tab || "";
     closePopover();
     closeContextMenu();
     hideLinkPreview();
@@ -8513,6 +8513,9 @@
       { id: "windows", label: isWindows ? tStr("caelmark.prefs.windows", null, "Windows") : tStr("caelmark.prefs.desktop", null, "Desktop") },
       { id: "language", icon: "globe", label: tStr("common.prefs.language.tab", null, "Language") },
     ].sort((a, b) => (collator ? collator.compare(a.label, b.label) : a.label.localeCompare(b.label)));
+    if (!categories.some((c) => c.id === prefsTab)) {
+      prefsTab = categories[0]?.id || "appearance";
+    }
 
     const navHtml = categories
       .map((c) => {
@@ -9046,16 +9049,26 @@
 
         const customBadge = tStr("common.prefs.language.badge_custom", null, "Custom");
         const modifiedBadge = tStr("common.prefs.language.badge_modified", null, "Modified");
+        const orderedLocales = availableLocales
+          .filter((entry) => entry && typeof entry.code === "string")
+          .map((entry) => {
+            const nativeName = String(entry.native_name || entry.name || entry.code);
+            let suffix = "";
+            if (entry.source === "custom") suffix = ` (${customBadge})`;
+            else if (entry.source === "modified") suffix = ` (${modifiedBadge})`;
+            return { entry, label: `${nativeName}${suffix}` };
+          })
+          .sort((a, b) => {
+            const cmp = collator
+              ? collator.compare(a.label, b.label)
+              : a.label.localeCompare(b.label);
+            return cmp !== 0 ? cmp : a.entry.code.localeCompare(b.entry.code);
+          });
         let matchedValue = "system";
-        for (const entry of availableLocales) {
-          if (!entry || typeof entry.code !== "string") continue;
+        for (const { entry, label: optLabel } of orderedLocales) {
           const opt = document.createElement("option");
           opt.value = entry.code;
-          const nativeName = String(entry.native_name || entry.name || entry.code);
-          let suffix = "";
-          if (entry.source === "custom") suffix = ` (${customBadge})`;
-          else if (entry.source === "modified") suffix = ` (${modifiedBadge})`;
-          opt.textContent = `${nativeName}${suffix}`;
+          opt.textContent = optLabel;
           if (entry.code.toLowerCase() === configLanguage.toLowerCase()) {
             matchedValue = entry.code;
           }
@@ -9630,7 +9643,7 @@
     closeContextMenu();
     hideLinkPreview();
 
-    const ver = escapeHtml(state.app_version || "0.16.1");
+    const ver = escapeHtml(state.app_version || "0.16.2");
     const oflLinkHtml = `<a class="about-license-link" id="link-about-ofl" href="https://openfontlicense.org/">SIL OFL 1.1</a>`;
     const fontsCreditHtml = escapeHtml(
       tStr("common.about.fonts_credit", null, "Fonts: Atkinson Hyperlegible ({license})"),
