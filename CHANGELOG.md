@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-29
+
 ### Changed
 - **Standardized Toolbar via `CaelUI.renderStandardToolbar` (`cael-kit v0.10.0`):** Migrated `#toolbar` rendering to `window.CaelUI.renderStandardToolbar`, added an icon-only **Find** button (`#btn-find`, `Ctrl+F`), moved **Back** / **Forward** after **Find** and a divider, removed the contextual toolbar **Save** button (`Ctrl+S` and **File → Save** remain available), and centered `#btn-theme` with `min-width: 84px` to prevent zoom controls from shifting on theme cycles. Added `role="toolbar"` on `#toolbar`, bumped `cael-core` and `cael-ui` to `cael-kit v0.10.0`, and bumped app version to `0.20.0`.
 - **Automated `cael-kit` Sync Workflow:** Added `.github/workflows/sync-cael-kit.yml` wired to the shared org reusable workflow and updated `scripts/ci/cael_ui_conformance.py` and `ui-test/run_ui_test.py` with `assert_standard_toolbar`.
