@@ -462,7 +462,7 @@ pub fn render_document_page(ctx: &DocumentPageContext<'_>) -> RenderedPage {
 <body class="{toolbar_class}">
 <div id="app-root">
   <a id="skip-link" class="skip-link" href="#reader-pane" data-i18n="caelmark.a11y.skip_to_document">{skip_to_doc}</a>
-  <header id="toolbar" aria-label="{toolbar_aria}" data-i18n-aria-label="caelmark.a11y.toolbar"></header>
+  <header id="toolbar" role="toolbar" aria-label="{toolbar_aria}" data-i18n-aria-label="caelmark.a11y.toolbar"></header>
   <div id="tab-bar" class="hidden" role="tablist" aria-label="{open_docs_aria}" data-i18n-aria-label="caelmark.a11y.open_documents"></div>
   <div id="find-bar" class="hidden" role="search" aria-label="{find_aria}" data-i18n-aria-label="caelmark.a11y.find_in_page"></div>
   <div id="workspace">
@@ -609,7 +609,7 @@ pub fn render_empty_state_page(ctx: &EmptyPageContext<'_>) -> RenderedPage {
 <body>
 <div id="app-root">
   <a id="skip-link" class="skip-link" href="#empty-state" data-i18n="caelmark.a11y.skip_to_main">{skip_to_main}</a>
-  <header id="toolbar" aria-label="{toolbar_aria}" data-i18n-aria-label="caelmark.a11y.toolbar_simple"></header>
+  <header id="toolbar" role="toolbar" aria-label="{toolbar_aria}" data-i18n-aria-label="caelmark.a11y.toolbar_simple"></header>
   <div id="tab-bar" class="hidden" role="tablist" aria-label="{open_docs_aria}" data-i18n-aria-label="caelmark.a11y.open_documents"></div>
   <main id="empty-state" tabindex="-1"></main>
   <footer id="status-bar" class="hidden" aria-label="{status_bar_aria}" data-i18n-aria-label="caelmark.a11y.status_bar"></footer>

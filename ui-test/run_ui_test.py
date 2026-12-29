@@ -90,6 +90,13 @@ def run_suite(shell_dir: Path) -> int:
 
             sess.step("boot document under strict CSP and verify Atkinson fonts")
             assert "Welcome to CaelMark" in page.locator("#doc-content h1").inner_text()
+            conf.assert_standard_toolbar(
+                page,
+                expect_standard_actions=True,
+                expect_secondary_ids=["btn-back", "btn-fwd"],
+                expect_zoom=True,
+                expect_save_absent=True,
+            )
             conf.assert_atkinson_fonts_loaded(
                 page,
                 ui_selector="#toolbar",
@@ -211,10 +218,10 @@ def run_suite(shell_dir: Path) -> int:
             page.keyboard.press("Escape")
             sess.wait_js(page, "() => document.getElementById('diff-modal').classList.contains('hidden')")
 
-            sess.step("About modal (v0.19.0) and Command Palette focus trap")
+            sess.step("About modal (v0.20.0) and Command Palette focus trap")
             page.click("#btn-menu-about")
             sess.wait_js(page, "() => !document.getElementById('about-modal').classList.contains('hidden')")
-            assert "0.19.0" in page.locator("#about-modal").inner_text()
+            assert "0.20.0" in page.locator("#about-modal").inner_text()
             page.keyboard.press("Escape")
             sess.wait_js(page, "() => document.getElementById('about-modal').classList.contains('hidden')")
 

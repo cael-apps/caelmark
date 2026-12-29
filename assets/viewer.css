@@ -274,13 +274,9 @@ body.toolbar-hidden #toolbar {
 }
 
 #btn-theme {
-  width: 84px;
+  min-width: 84px;
   padding: 0 8px;
-  justify-content: flex-start;
-}
-
-#btn-save {
-  min-width: 60px;
+  justify-content: center;
 }
 
 /* Workspace */
@@ -2682,12 +2678,6 @@ textarea:focus-visible,
 .mode-group .mode-btn.active {
   background: var(--bg-active);
   color: var(--accent);
-  font-weight: 600;
-}
-
-.tb-save-dirty {
-  color: var(--accent);
-  border-color: var(--accent);
   font-weight: 600;
 }
 

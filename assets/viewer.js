@@ -3940,123 +3940,172 @@
     }
   }
 
+  function isFindBarOpen() {
+    const bar = document.getElementById("find-bar");
+    return Boolean(bar && !bar.classList.contains("hidden"));
+  }
+
+  function syncFindButtonState() {
+    const btn = document.getElementById("btn-find");
+    if (!btn) return;
+    const open = isFindBarOpen();
+    btn.classList.toggle("active", open);
+    btn.setAttribute("aria-pressed", open ? "true" : "false");
+  }
+
   function renderToolbar() {
     const tb = document.getElementById("toolbar");
-    if (!tb) return;
-    const focusedToolbarId =
-      document.activeElement instanceof HTMLElement && tb.contains(document.activeElement)
-        ? document.activeElement.id
-        : null;
+    if (!tb || !window.CaelUI || typeof window.CaelUI.renderStandardToolbar !== "function") return;
     const cfg = state.config;
     const zoomPercent = safeInt(cfg.zoom_percent, 100);
-    const themeLabel = themeModeLabel(cfg.theme || "system");
 
-    const menuButtons = `
-      <button class="tb-btn tb-menu-btn ${activePopover?.kind === "menu_file" ? "active" : ""}" id="btn-menu-file" type="button" aria-haspopup="menu" aria-expanded="${activePopover?.kind === "menu_file" ? "true" : "false"}">${escapeHtml(tStr("caelmark.menu.file", null, "File"))}</button>
-      <button class="tb-btn tb-menu-btn ${activePopover?.kind === "menu_edit" ? "active" : ""}" id="btn-menu-edit" type="button" aria-haspopup="menu" aria-expanded="${activePopover?.kind === "menu_edit" ? "true" : "false"}">${escapeHtml(tStr("caelmark.menu.edit", null, "Edit"))}</button>
-      <button class="tb-btn tb-menu-btn ${activePopover?.kind === "menu_view" ? "active" : ""}" id="btn-menu-view" type="button" aria-haspopup="menu" aria-expanded="${activePopover?.kind === "menu_view" ? "true" : "false"}">${escapeHtml(tStr("caelmark.menu.view", null, "View"))}</button>
-      <button class="tb-btn tb-menu-btn" id="btn-menu-commands" type="button" title="${escapeHtml(tStr("common.toolbar.commands_title", null, "Command Palette (Ctrl+K)"))}" aria-haspopup="dialog">${escapeHtml(tStr("common.toolbar.commands", null, "Commands"))}</button>
-      <button class="tb-btn tb-menu-btn" id="btn-menu-about" type="button" aria-haspopup="dialog">${escapeHtml(tStr("common.toolbar.about", null, "About"))}</button>
-    `;
+    const menus = [
+      { id: "file", kind: "menu_file", label: tStr("caelmark.menu.file", null, "File") },
+      { id: "edit", kind: "menu_edit", label: tStr("caelmark.menu.edit", null, "Edit") },
+      { id: "view", kind: "menu_view", label: tStr("caelmark.menu.view", null, "View") },
+    ];
 
-    const leftHtml = state.is_empty
-      ? `<div class="tb-group">${menuButtons}</div>`
-      : `<div class="tb-group">
-           ${menuButtons}
-           <span class="tb-sep" aria-hidden="true"></span>
-           <button class="tb-btn" id="btn-back" type="button" ${state.can_back ? "" : "disabled"} title="${escapeHtml(tStr("caelmark.toolbar.back_title", null, "Back (Alt+Left)"))}" aria-label="${escapeHtml(tStr("caelmark.toolbar.back", null, "Back"))}">${ICONS.back}</button>
-           <button class="tb-btn" id="btn-fwd" type="button" ${state.can_forward ? "" : "disabled"} title="${escapeHtml(tStr("caelmark.toolbar.forward_title", null, "Forward (Alt+Right)"))}" aria-label="${escapeHtml(tStr("caelmark.toolbar.forward", null, "Forward"))}">${ICONS.fwd}</button>
-           <button class="tb-btn" id="btn-reload" type="button" ${state.file_path ? "" : "disabled"} title="${escapeHtml(tStr("caelmark.toolbar.reload_title", null, "Reload (Ctrl+R)"))}" aria-label="${escapeHtml(tStr("caelmark.toolbar.reload", null, "Reload document"))}">${ICONS.reload}</button>
-           <button class="tb-btn ${cfg.toc_open ? "active" : ""}" id="btn-toc" type="button" title="${escapeHtml(tStr("caelmark.toolbar.outline_title", null, "Outline (Ctrl+Shift+O)"))}" aria-label="${escapeHtml(tStr("caelmark.toolbar.outline", null, "Outline"))}" aria-pressed="${cfg.toc_open ? "true" : "false"}">${ICONS.toc}</button>
-         </div>`;
+    const rightControls = [];
+    if (!state.is_empty) {
+      const modeGroup = document.createElement("div");
+      modeGroup.className = "mode-group";
+      modeGroup.setAttribute("role", "group");
+      modeGroup.setAttribute("aria-label", tStr("caelmark.a11y.view_mode", null, "View mode"));
+      for (const [mode, labelKey, labelFallback, titleKey, titleFallback] of [
+        [
+          "read",
+          "caelmark.toolbar.mode_read",
+          "Read",
+          "caelmark.toolbar.mode_read_title",
+          "Read Mode (Ctrl+E to cycle)",
+        ],
+        [
+          "split",
+          "caelmark.toolbar.mode_split",
+          "Split",
+          "caelmark.toolbar.mode_split_title",
+          "Split Editor & Preview (Ctrl+E to cycle)",
+        ],
+        [
+          "edit",
+          "caelmark.toolbar.mode_edit",
+          "Edit",
+          "caelmark.toolbar.mode_edit_title",
+          "Edit Mode (Ctrl+E to cycle)",
+        ],
+      ]) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.id = `btn-mode-${mode}`;
+        btn.className = `tb-btn mode-btn${viewMode === mode ? " active" : ""}`;
+        btn.title = tStr(titleKey, null, titleFallback);
+        btn.setAttribute("aria-pressed", viewMode === mode ? "true" : "false");
+        btn.textContent = tStr(labelKey, null, labelFallback);
+        btn.addEventListener("click", () => setViewMode(mode));
+        modeGroup.appendChild(btn);
+      }
+      rightControls.push(modeGroup);
 
-    const modeSwitcherHtml = state.is_empty
-      ? ""
-      : `<div class="mode-group" role="group" aria-label="${escapeHtml(tStr("caelmark.a11y.view_mode", null, "View mode"))}">
-           <button class="tb-btn mode-btn ${viewMode === "read" ? "active" : ""}" id="btn-mode-read" type="button" title="${escapeHtml(tStr("caelmark.toolbar.mode_read_title", null, "Read Mode (Ctrl+E to cycle)"))}" aria-pressed="${viewMode === "read" ? "true" : "false"}">${escapeHtml(tStr("caelmark.toolbar.mode_read", null, "Read"))}</button>
-           <button class="tb-btn mode-btn ${viewMode === "split" ? "active" : ""}" id="btn-mode-split" type="button" title="${escapeHtml(tStr("caelmark.toolbar.mode_split_title", null, "Split Editor & Preview (Ctrl+E to cycle)"))}" aria-pressed="${viewMode === "split" ? "true" : "false"}">${escapeHtml(tStr("caelmark.toolbar.mode_split", null, "Split"))}</button>
-           <button class="tb-btn mode-btn ${viewMode === "edit" ? "active" : ""}" id="btn-mode-edit" type="button" title="${escapeHtml(tStr("caelmark.toolbar.mode_edit_title", null, "Edit Mode (Ctrl+E to cycle)"))}" aria-pressed="${viewMode === "edit" ? "true" : "false"}">${escapeHtml(tStr("caelmark.toolbar.mode_edit", null, "Edit"))}</button>
-         </div>`;
-    const saveText = tStr("caelmark.toolbar.save", null, "Save");
-    const showSaveBtn = !state.is_empty && (viewMode !== "read" || state.dirty);
-    const saveBtnHtml = showSaveBtn
-      ? `<button class="tb-btn ${state.dirty ? "tb-save-dirty" : ""}" id="btn-save" type="button" title="${escapeHtml(tStr("caelmark.toolbar.save_title", null, "Save (Ctrl+S)"))}" aria-label="${escapeHtml(state.dirty ? tStr("caelmark.toolbar.save_unsaved_aria", null, "Save unsaved changes") : saveText)}">${escapeHtml(state.dirty ? `${saveText} ●` : saveText)}</button>`
-      : "";
-
-    const rightHtml = `<div class="tb-group">
-      ${modeSwitcherHtml}
-      ${saveBtnHtml}
-      ${state.is_empty || viewMode !== "read" ? "" : `<button class="tb-btn ${sourceMode ? "active" : ""}" id="btn-source" type="button" title="${escapeHtml(tStr("caelmark.toolbar.source_title", null, "View Source (Ctrl+U)"))}" aria-pressed="${sourceMode ? "true" : "false"}">${ICONS.code}<span>${escapeHtml(tStr("caelmark.toolbar.source", null, "Source"))}</span></button>`}
-      <div class="zoom-group" role="group" aria-label="${escapeHtml(tStr("common.toolbar.zoom_aria", null, "Zoom"))}">
-        <button class="tb-btn" id="btn-zoom-out" type="button" title="${escapeHtml(tStr("common.toolbar.zoom_out_title", null, "Zoom Out (Ctrl+-)"))}" aria-label="${escapeHtml(tStr("common.toolbar.zoom_out_aria", null, "Zoom out"))}">−</button>
-        <button class="tb-btn" id="btn-zoom-reset" type="button" title="${escapeHtml(tStr("common.toolbar.zoom_reset_title", null, "Reset Zoom (Ctrl+0)"))}" aria-label="${escapeHtml(tStr("common.toolbar.zoom_reset_aria", { percent: fmtNum(zoomPercent) }, `Reset zoom, ${zoomPercent}%`))}">${escapeHtml(`${fmtNum(zoomPercent)}%`)}</button>
-        <button class="tb-btn" id="btn-zoom-in" type="button" title="${escapeHtml(tStr("common.toolbar.zoom_in_title", null, "Zoom In (Ctrl+=)"))}" aria-label="${escapeHtml(tStr("common.toolbar.zoom_in_aria", null, "Zoom in"))}">+</button>
-      </div>
-      <button class="tb-btn" id="btn-theme" type="button" title="${escapeHtml(tStr("common.toolbar.theme_cycle_title", null, "Cycle Theme (Ctrl+Shift+T)"))}" aria-label="${escapeHtml(tStr("common.toolbar.theme_cycle_aria", { mode: themeLabel }, `Theme: ${themeLabel}. Cycle theme mode`))}">${ICONS.sun}<span>${escapeHtml(themeLabel)}</span></button>
-      <button class="tb-btn ${cfg.always_on_top ? "active" : ""}" id="btn-pin" type="button" title="${escapeHtml(tStr("common.toolbar.always_on_top_title", null, "Always on Top (Ctrl+Shift+P)"))}" aria-label="${escapeHtml(tStr("common.toolbar.always_on_top_aria", null, "Always on top"))}" aria-pressed="${cfg.always_on_top ? "true" : "false"}">${ICONS.pin}</button>
-    </div>`;
-
-    tb.innerHTML = leftHtml + rightHtml;
-
-    const on = (id, fn) => {
-      const el = document.getElementById(id);
-      if (el) el.addEventListener("click", fn);
-    };
-
-    const wireMenuBtn = (id, kind) => {
-      const el = document.getElementById(id);
-      if (!el) return;
-      el.addEventListener("click", (e) => {
-        e.stopPropagation();
-        togglePopover(kind, id);
-      });
-      el.addEventListener("mouseenter", () => {
-        if (
-          activePopover &&
-          activePopover.kind.startsWith("menu_") &&
-          activePopover.kind !== kind
-        ) {
-          openPopover(kind, id, false);
-        }
-      });
-    };
-
-    wireMenuBtn("btn-menu-file", "menu_file");
-    wireMenuBtn("btn-menu-edit", "menu_edit");
-    wireMenuBtn("btn-menu-view", "menu_view");
-    on("btn-menu-commands", () => openCommandPalette());
-    on("btn-menu-about", () => openAboutModal());
-
-    on("btn-back", () => navigateHistory("back"));
-    on("btn-fwd", () => navigateHistory("forward"));
-    on("btn-reload", () => triggerManualReload());
-    on("btn-toc", () => {
-      if (state.is_empty) return;
-      const next = !state.config.toc_open;
-      updateConfig({ toc_open: next });
-      announce(
-        next
-          ? tStr("caelmark.announce.sidebar_shown", null, "Sidebar shown")
-          : tStr("caelmark.announce.sidebar_hidden", null, "Sidebar hidden"),
-      );
-    });
-    on("btn-mode-read", () => setViewMode("read"));
-    on("btn-mode-split", () => setViewMode("split"));
-    on("btn-mode-edit", () => setViewMode("edit"));
-    on("btn-save", () => saveCurrentDocument(false));
-    on("btn-source", () => toggleSourceView());
-    on("btn-zoom-out", () => stepZoom(-10));
-    on("btn-zoom-in", () => stepZoom(10));
-    on("btn-zoom-reset", () => resetZoom());
-    on("btn-theme", () => cycleTheme());
-    on("btn-pin", () => toggleAlwaysOnTop());
-
-    if (focusedToolbarId && !activePopover) {
-      const target = document.getElementById(focusedToolbarId);
-      if (target && !target.disabled) {
-        target.focus({ preventScroll: true });
+      if (viewMode === "read") {
+        const srcBtn = document.createElement("button");
+        srcBtn.type = "button";
+        srcBtn.id = "btn-source";
+        srcBtn.className = `tb-btn${sourceMode ? " active" : ""}`;
+        srcBtn.title = tStr("caelmark.toolbar.source_title", null, "View Source (Ctrl+U)");
+        srcBtn.setAttribute("aria-pressed", sourceMode ? "true" : "false");
+        srcBtn.innerHTML = ICONS.code;
+        const srcLabel = document.createElement("span");
+        srcLabel.textContent = tStr("caelmark.toolbar.source", null, "Source");
+        srcBtn.appendChild(srcLabel);
+        srcBtn.addEventListener("click", () => toggleSourceView());
+        rightControls.push(srcBtn);
       }
     }
+
+    const toolbarOpts = {
+      menus,
+      activeMenuKind: activePopover?.kind?.startsWith("menu_") ? activePopover.kind : null,
+      onToggleMenu: (kind, anchorId) => togglePopover(kind, anchorId),
+      onOpenMenu: (kind, anchorId, focusFirst) => openPopover(kind, anchorId, focusFirst),
+      onCloseMenu: () => closePopover(false),
+      onCommands: () => openCommandPalette(),
+      onAbout: () => openAboutModal(),
+      rightControls,
+      zoom: {
+        percent: zoomPercent,
+        onOut: () => stepZoom(-10),
+        onReset: () => resetZoom(),
+        onIn: () => stepZoom(10),
+      },
+      theme: {
+        mode: cfg.theme || "system",
+        onCycle: () => cycleTheme(),
+      },
+      pin: {
+        active: Boolean(cfg.always_on_top),
+        onToggle: () => toggleAlwaysOnTop(),
+      },
+    };
+
+    if (!state.is_empty) {
+      toolbarOpts.standardActions = {
+        reload: {
+          id: "btn-reload",
+          disabled: !state.file_path,
+          title: tStr("caelmark.toolbar.reload_title", null, "Reload (Ctrl+R)"),
+          ariaLabel: tStr("caelmark.toolbar.reload", null, "Reload document"),
+          onClick: () => triggerManualReload(),
+        },
+        sidebar: {
+          id: "btn-toc",
+          active: Boolean(cfg.toc_open),
+          ariaPressed: Boolean(cfg.toc_open),
+          title: tStr("caelmark.toolbar.outline_title", null, "Outline (Ctrl+Shift+O)"),
+          ariaLabel: tStr("caelmark.toolbar.outline", null, "Outline"),
+          onClick: () => {
+            if (state.is_empty) return;
+            const next = !state.config.toc_open;
+            updateConfig({ toc_open: next });
+            announce(
+              next
+                ? tStr("caelmark.announce.sidebar_shown", null, "Sidebar shown")
+                : tStr("caelmark.announce.sidebar_hidden", null, "Sidebar hidden"),
+            );
+          },
+        },
+        find: {
+          id: "btn-find",
+          active: isFindBarOpen(),
+          ariaPressed: isFindBarOpen(),
+          title: `${tStr("caelmark.a11y.find_in_page", null, "Find in page")} (Ctrl+F)`,
+          ariaLabel: tStr("caelmark.a11y.find_in_page", null, "Find in page"),
+          onClick: () => {
+            if (isFindBarOpen()) closeFindBar();
+            else openFindBar();
+          },
+        },
+      };
+      toolbarOpts.secondaryActions = [
+        {
+          id: "btn-back",
+          icon: "back",
+          disabled: !state.can_back,
+          title: tStr("caelmark.toolbar.back_title", null, "Back (Alt+Left)"),
+          ariaLabel: tStr("caelmark.toolbar.back", null, "Back"),
+          onClick: () => navigateHistory("back"),
+        },
+        {
+          id: "btn-fwd",
+          icon: "fwd",
+          disabled: !state.can_forward,
+          title: tStr("caelmark.toolbar.forward_title", null, "Forward (Alt+Right)"),
+          ariaLabel: tStr("caelmark.toolbar.forward", null, "Forward"),
+          onClick: () => navigateHistory("forward"),
+        },
+      ];
+    }
+
+    window.CaelUI.renderStandardToolbar(tb, toolbarOpts);
   }
 
   function spinReloadButton() {
@@ -7800,6 +7849,7 @@
       findReturnFocus = document.activeElement;
     }
     bar.classList.remove("hidden");
+    syncFindButtonState();
     const input = document.getElementById("find-input");
     if (input) {
       input.focus();
@@ -7811,6 +7861,7 @@
   function closeFindBar(restoreFocus = true) {
     const bar = document.getElementById("find-bar");
     if (bar) bar.classList.add("hidden");
+    syncFindButtonState();
     clearFindMarks();
     const target = findReturnFocus;
     findReturnFocus = null;
@@ -10109,7 +10160,7 @@
     closeContextMenu();
     hideLinkPreview();
 
-    const ver = escapeHtml(state.app_version || "0.19.0");
+    const ver = escapeHtml(state.app_version || "0.20.0");
     const repoUrl = typeof state.repo_url === "string" ? state.repo_url : "";
     const mitUrl = "https://opensource.org/license/mit";
     const oflUrl = "https://openfontlicense.org/";
