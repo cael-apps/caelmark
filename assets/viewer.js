@@ -933,10 +933,10 @@
               otherTabs.length === 0
                 ? `<option value="">${escapeHtml(tStr("caelmark.diff.no_other_tabs", null, "No other open tabs"))}</option>`
                 : otherTabs
-                    .map(
-                      (t) =>
-                        `<option value="${t.id}" ${Number(diffState.compareTabId) === Number(t.id) ? "selected" : ""}>${escapeHtml(t.title || tStr("common.tabs.untitled", null, "Untitled"))}</option>`,
-                    )
+                    .map((t) => {
+                      const tabId = safeInt(t.id, 0);
+                      return `<option value="${tabId}" ${safeInt(diffState.compareTabId, -1) === tabId ? "selected" : ""}>${escapeHtml(t.title || tStr("common.tabs.untitled", null, "Untitled"))}</option>`;
+                    })
                     .join("")
             }
           </select>`
