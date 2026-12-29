@@ -142,6 +142,8 @@ pub struct ScrollEntry {
 pub struct AppConfig {
     pub theme: ThemeMode,
     pub color_theme: String,
+    pub accent_light: String,
+    pub accent_dark: String,
     pub language: String,
     pub zoom_percent: u32,
     pub ui_font: String,
@@ -198,6 +200,8 @@ impl Default for AppConfig {
         Self {
             theme: ThemeMode::System,
             color_theme: "default".to_string(),
+            accent_light: cael_core::themes::ACCENT_VALUE_DEFAULT.to_string(),
+            accent_dark: cael_core::themes::ACCENT_VALUE_DEFAULT.to_string(),
             language: "system".to_string(),
             zoom_percent: 100,
             ui_font: cael_core::fonts::FONT_VALUE_DEFAULT.to_string(),
@@ -285,6 +289,8 @@ impl AppConfig {
         if self.color_theme.trim().is_empty() {
             self.color_theme = "default".to_string();
         }
+        self.accent_light = cael_core::themes::sanitize_accent_pref(&self.accent_light);
+        self.accent_dark = cael_core::themes::sanitize_accent_pref(&self.accent_dark);
         self.language = cael_core::i18n::sanitize_config_language(&self.language);
         self.ui_font = cael_core::fonts::sanitize_font_pref(&self.ui_font);
         self.body_font = sanitize_content_font_pref(&self.body_font);
@@ -539,6 +545,12 @@ impl AppConfig {
             if !clean.is_empty() {
                 self.color_theme = clean;
             }
+        }
+        if let Some(v) = obj.get("accent_light").and_then(|v| v.as_str()) {
+            self.accent_light = cael_core::themes::sanitize_accent_pref(v);
+        }
+        if let Some(v) = obj.get("accent_dark").and_then(|v| v.as_str()) {
+            self.accent_dark = cael_core::themes::sanitize_accent_pref(v);
         }
         if let Some(v) = obj.get("open_in_tabs").and_then(|v| v.as_bool()) {
             self.open_in_tabs = v;
@@ -1567,5 +1579,48 @@ mod tests {
         assert_eq!(cfg.ui_font, "system");
         assert_eq!(cfg.body_font, "Georgia");
         assert_eq!(cfg.code_font, "default");
+    }
+
+    #[test]
+    fn test_accent_prefs_defaults_and_sanitization() {
+        let mut cfg = AppConfig::default();
+        assert_eq!(cfg.accent_light, "default");
+        assert_eq!(cfg.accent_dark, "default");
+
+        cfg.accent_light = "  Emerald  ".to_string();
+        cfg.accent_dark = "#abc".to_string();
+        cfg.clamp();
+        assert_eq!(cfg.accent_light, "emerald");
+        assert_eq!(cfg.accent_dark, "#aabbcc");
+
+        cfg.apply_json_patch(&serde_json::json!({
+            "accent_light": " #1CC68C ",
+            "accent_dark": "VIOLET"
+        }));
+        assert_eq!(cfg.accent_light, "#1cc68c");
+        assert_eq!(cfg.accent_dark, "violet");
+
+        cfg.apply_json_patch(&serde_json::json!({
+            "accent_light": "THEME",
+            "accent_dark": "default"
+        }));
+        assert_eq!(cfg.accent_light, "default");
+        assert_eq!(cfg.accent_dark, "default");
+
+        for hostile in [
+            "</style><script>alert(1)</script>",
+            "#ff0000; background:url(x)",
+            "rgb(0,0,0)",
+            "#12345",
+            "#gggggg",
+            "emerald\u{202E}",
+            "",
+        ] {
+            cfg.accent_light = hostile.to_string();
+            cfg.accent_dark = hostile.to_string();
+            cfg.clamp();
+            assert_eq!(cfg.accent_light, "default", "hostile light: {hostile:?}");
+            assert_eq!(cfg.accent_dark, "default", "hostile dark: {hostile:?}");
+        }
     }
 }

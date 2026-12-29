@@ -75,6 +75,19 @@ pub fn write_exported_theme_atomic(target: &Path, css: &str) -> Result<(), Strin
     cael_core::themes::write_exported_theme_atomic(target, css)
 }
 
+pub fn compose_theme_with_accent_css(
+    base_theme_css: &str,
+    accent_light: &str,
+    accent_dark: &str,
+) -> String {
+    let accent_css = cael_core::themes::render_accent_override_css(accent_light, accent_dark);
+    if accent_css.is_empty() {
+        base_theme_css.to_string()
+    } else {
+        format!("{base_theme_css}\n/* accent overrides */\n{accent_css}")
+    }
+}
+
 fn escape_html_text(input: &str) -> String {
     input
         .replace('&', "&amp;")
@@ -1901,5 +1914,40 @@ mod tests {
             .expect("exported theme should load");
         assert!(exported_info.is_user);
         assert!(exported_info.name.contains("(Custom)"));
+    }
+
+    #[test]
+    fn test_accent_override_css_order_omission_and_hostile_neutralization() {
+        let base = "/* base-theme */\nhtml[data-theme=\"light\"] { --accent: #0969da; }";
+        let custom = "/* custom-css */\nhtml[data-theme=\"light\"] { --accent: #112233; }";
+
+        // Both default: omits accent override block completely.
+        let omitted = compose_theme_with_accent_css(base, "default", "default");
+        assert_eq!(omitted, base);
+        assert!(!omitted.contains("/* accent overrides */"));
+
+        // Hostile payloads neutralize to default and emit nothing.
+        let hostile = compose_theme_with_accent_css(
+            base,
+            "</style><script>alert(1)</script>",
+            "#fff; background:url(https://evil.example)",
+        );
+        assert_eq!(hostile, base);
+        assert!(!hostile.contains("<script"));
+        assert!(!hostile.contains("evil.example"));
+
+        // Valid light/dark overrides sit strictly between base theme CSS and custom.css.
+        let doc = render_markdown("# Accent Export");
+        let with_accent = compose_theme_with_accent_css(base, "emerald", "#f5b83d");
+        let html = export_standalone_html("Accent Doc", "light", &with_accent, custom, &doc, false);
+        let base_pos = html.find("/* base-theme */").expect("base theme missing");
+        let accent_pos = html
+            .find("/* accent overrides */")
+            .expect("accent overrides missing");
+        let custom_pos = html.find("/* custom-css */").expect("custom css missing");
+        assert!(base_pos < accent_pos, "base must precede accent");
+        assert!(accent_pos < custom_pos, "accent must precede custom.css");
+        assert!(html.contains("--accent: #0d7a52;"));
+        assert!(html.contains("--accent: #f5b83d;"));
     }
 }

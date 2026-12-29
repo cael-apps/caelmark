@@ -19,7 +19,7 @@
     const base = typeof fallback === "string" ? fallback : key;
     if (vars && typeof vars === "object") {
       return base.replace(/\{([A-Za-z0-9_]+)\}/g, (match, name) =>
-        Object.hasOwn(vars, name) ? String(vars[name]) : match
+        Object.hasOwn(vars, name) ? String(vars[name]) : match,
       );
     }
     return base;
@@ -90,7 +90,7 @@
     if (!code) return "";
     const target = String(code).toLowerCase();
     const exact = availableLocales.find(
-      (entry) => entry && typeof entry.code === "string" && entry.code.toLowerCase() === target
+      (entry) => entry && typeof entry.code === "string" && entry.code.toLowerCase() === target,
     );
     if (exact) return String(exact.native_name || exact.name || exact.code);
     const base = target.split("-")[0];
@@ -99,7 +99,7 @@
         (entry) =>
           entry &&
           typeof entry.code === "string" &&
-          entry.code.toLowerCase().split("-")[0] === base
+          entry.code.toLowerCase().split("-")[0] === base,
       );
       if (prefix) return String(prefix.native_name || prefix.name || prefix.code);
     }
@@ -114,9 +114,7 @@
     window.CaelI18n.init(state.i18n);
   }
   const mdfileOrigin =
-    state.mdfile_origin === "mdfile://localhost"
-      ? "mdfile://localhost"
-      : "http://mdfile.localhost";
+    state.mdfile_origin === "mdfile://localhost" ? "mdfile://localhost" : "http://mdfile.localhost";
   const mdfileBaseUrl = new URL(mdfileOrigin);
   let sourceMode = false;
   let isExportPdfMode = false;
@@ -420,7 +418,7 @@
 
   function syncModalBackgroundInert() {
     const openModals = MODAL_IDS.map((id) => document.getElementById(id)).filter(
-      (m) => m && !m.classList.contains("hidden")
+      (m) => m && !m.classList.contains("hidden"),
     );
     const topModal = openModals.length > 0 ? openModals[openModals.length - 1] : null;
     const anyModalOpen = Boolean(topModal);
@@ -530,7 +528,7 @@
     }
     syncModalBackgroundInert();
     const openModals = MODAL_IDS.map((id) => document.getElementById(id)).filter(
-      (m) => m && !m.classList.contains("hidden")
+      (m) => m && !m.classList.contains("hidden"),
     );
     if (openModals.length > 0) {
       activateModal(openModals[openModals.length - 1], null, { preserveReturnFocus: true });
@@ -548,12 +546,14 @@
   const ICONS = {
     back: '<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" focusable="false"><path d="M7.78 12.53a.75.75 0 0 1-1.06 0L2.47 8.28a.75.75 0 0 1 0-1.06l4.25-4.25a.751.751 0 0 1 1.042.018.751.751 0 0 1 .018 1.042L4.81 7h7.44a.75.75 0 0 1 0 1.5H4.81l2.97 2.97a.75.75 0 0 1 0 1.06Z"/></svg>',
     fwd: '<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" focusable="false"><path d="M8.22 2.97a.75.75 0 0 1 1.06 0l4.25 4.25a.75.75 0 0 1 0 1.06l-4.25 4.25a.751.751 0 0 1-1.042-.018.751.751 0 0 1-.018-1.042l2.97-2.97H3.75a.75.75 0 0 1 0-1.5h7.44L8.22 4.03a.75.75 0 0 1 0-1.06Z"/></svg>',
-    reload: '<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" focusable="false"><path d="M1.705 8.005a.75.75 0 0 1 .834.656 5.5 5.5 0 0 0 9.592 2.97l-1.204-1.204a.25.25 0 0 1 .177-.427h3.646a.25.25 0 0 1 .25.25v3.646a.25.25 0 0 1-.427.177l-1.38-1.38A7.002 7.002 0 0 1 1.05 8.84a.75.75 0 0 1 .656-.834ZM8 2.5a5.487 5.487 0 0 0-4.131 1.869l1.204 1.204A.25.25 0 0 1 4.896 6H1.25A.25.25 0 0 1 1 5.75V2.104a.25.25 0 0 1 .427-.177l1.38 1.38A7.002 7.002 0 0 1 14.95 7.16a.75.75 0 0 1-1.49.178A5.5 5.5 0 0 0 8 2.5Z"/></svg>',
+    reload:
+      '<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" focusable="false"><path d="M1.705 8.005a.75.75 0 0 1 .834.656 5.5 5.5 0 0 0 9.592 2.97l-1.204-1.204a.25.25 0 0 1 .177-.427h3.646a.25.25 0 0 1 .25.25v3.646a.25.25 0 0 1-.427.177l-1.38-1.38A7.002 7.002 0 0 1 1.05 8.84a.75.75 0 0 1 .656-.834ZM8 2.5a5.487 5.487 0 0 0-4.131 1.869l1.204 1.204A.25.25 0 0 1 4.896 6H1.25A.25.25 0 0 1 1 5.75V2.104a.25.25 0 0 1 .427-.177l1.38 1.38A7.002 7.002 0 0 1 14.95 7.16a.75.75 0 0 1-1.49.178A5.5 5.5 0 0 0 8 2.5Z"/></svg>',
     toc: '<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" focusable="false"><path d="M2 4a1 1 0 1 0 0-2 1 1 0 0 0 0 2Zm3.75-1.5a.75.75 0 0 0 0 1.5h8.5a.75.75 0 0 0 0-1.5h-8.5Zm0 5a.75.75 0 0 0 0 1.5h8.5a.75.75 0 0 0 0-1.5h-8.5Zm0 5a.75.75 0 0 0 0 1.5h8.5a.75.75 0 0 0 0-1.5h-8.5ZM3 8a1 1 0 1 1-2 0 1 1 0 0 1 2 0Zm-1 6a1 1 0 1 0 0-2 1 1 0 0 0 0 2Z"/></svg>',
     code: '<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" focusable="false"><path d="m11.28 3.22 4.25 4.25a.75.75 0 0 1 0 1.06l-4.25 4.25a.749.749 0 0 1-1.275-.326.749.749 0 0 1 .215-.734L13.94 8l-3.72-3.72a.749.749 0 0 1 .326-1.275.749.749 0 0 1 .734.215Zm-6.56 0a.751.751 0 0 1 1.042.018.751.751 0 0 1 .018 1.042L2.06 8l3.72 3.72a.749.749 0 0 1-.326 1.275.749.749 0 0 1-.734-.215L.47 8.53a.75.75 0 0 1 0-1.06Z"/></svg>',
     sun: '<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" focusable="false"><path d="M8 12a4 4 0 1 1 0-8 4 4 0 0 1 0 8Zm0-1.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5Zm5.657-8.157a.75.75 0 0 1 0 1.061l-1.061 1.06a.749.749 0 0 1-1.275-.326.749.749 0 0 1 .215-.734l1.06-1.06a.75.75 0 0 1 1.061 0Zm-9.193 9.193a.75.75 0 0 1 0 1.06l-1.06 1.061a.75.75 0 1 1-1.061-1.06l1.06-1.061a.75.75 0 0 1 1.061 0ZM8 0a.75.75 0 0 1 .75.75v1.5a.75.75 0 0 1-1.5 0V.75A.75.75 0 0 1 8 0ZM3 8a.75.75 0 0 1-.75.75H.75a.75.75 0 0 1 0-1.5h1.5A.75.75 0 0 1 3 8Zm13 0a.75.75 0 0 1-.75.75h-1.5a.75.75 0 0 1 0-1.5h1.5A.75.75 0 0 1 16 8Zm-8 5a.75.75 0 0 1 .75.75v1.5a.75.75 0 0 1-1.5 0v-1.5A.75.75 0 0 1 8 13Z"/></svg>',
     pin: '<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" focusable="false"><path d="M4.456.734a1.75 1.75 0 0 1 2.826.504l.613 1.327a3.081 3.081 0 0 0 2.084 1.707l2.454.584c1.332.317 1.8 1.972.832 2.94L11.06 10l3.72 3.72a.75.75 0 1 1-1.06 1.06L10 11.06l-2.204 2.205c-.968.968-2.623.5-2.94-.832l-.584-2.454a3.081 3.081 0 0 0-1.707-2.084l-1.327-.613a1.75 1.75 0 0 1-.504-2.826L4.456.734ZM5.92 1.866a.25.25 0 0 0-.404-.072L1.794 5.516a.25.25 0 0 0 .072.404l1.327.613A4.582 4.582 0 0 1 5.73 9.63l.584 2.454a.25.25 0 0 0 .42.119L9.47 9.47l.53-.53 2.203-2.204a.25.25 0 0 0-.119-.42l-2.454-.584a4.582 4.582 0 0 1-3.098-2.539L5.92 1.866Z"/></svg>',
-    globe: '<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" focusable="false"><path d="M8 0a8 8 0 1 1 0 16A8 8 0 0 1 8 0ZM5.78 8.75a9.64 9.64 0 0 0 1.363 4.177c.255.426.542.832.857 1.215.245-.296.551-.705.857-1.215A9.64 9.64 0 0 0 10.22 8.75Zm4.44-1.5a9.64 9.64 0 0 0-1.363-4.177c-.307-.51-.612-.919-.857-1.215a9.927 9.927 0 0 0-.857 1.215A9.64 9.64 0 0 0 5.78 7.25Zm-5.944 1.5H1.543a6.507 6.507 0 0 0 4.666 5.5c-.123-.181-.24-.365-.352-.552-.715-1.192-1.437-2.874-1.581-4.948Zm-2.733-1.5h2.733c.144-2.074.866-3.756 1.58-4.948.12-.197.237-.381.353-.552a6.507 6.507 0 0 0-4.666 5.5Zm10.181 1.5c-.144 2.074-.866 3.756-1.58 4.948-.12.197-.237.381-.353.552a6.507 6.507 0 0 0 4.666-5.5Zm2.733-1.5a6.507 6.507 0 0 0-4.666-5.5c.123.181.24.365.353.552.714 1.192 1.436 2.874 1.58 4.948Z"/></svg>',
+    globe:
+      '<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" focusable="false"><path d="M8 0a8 8 0 1 1 0 16A8 8 0 0 1 8 0ZM5.78 8.75a9.64 9.64 0 0 0 1.363 4.177c.255.426.542.832.857 1.215.245-.296.551-.705.857-1.215A9.64 9.64 0 0 0 10.22 8.75Zm4.44-1.5a9.64 9.64 0 0 0-1.363-4.177c-.307-.51-.612-.919-.857-1.215a9.927 9.927 0 0 0-.857 1.215A9.64 9.64 0 0 0 5.78 7.25Zm-5.944 1.5H1.543a6.507 6.507 0 0 0 4.666 5.5c-.123-.181-.24-.365-.352-.552-.715-1.192-1.437-2.874-1.581-4.948Zm-2.733-1.5h2.733c.144-2.074.866-3.756 1.58-4.948.12-.197.237-.381.353-.552a6.507 6.507 0 0 0-4.666 5.5Zm10.181 1.5c-.144 2.074-.866 3.756-1.58 4.948-.12.197-.237.381-.353.552a6.507 6.507 0 0 0 4.666-5.5Zm2.733-1.5a6.507 6.507 0 0 0-4.666-5.5c.123.181.24.365.353.552.714 1.192 1.436 2.874 1.58 4.948Z"/></svg>',
   };
 
   function postIpc(action, payload = {}) {
@@ -712,8 +712,16 @@
         return;
       }
     }
-    const imagesText = tStr("caelmark.count.remote_images", { count: blockedCount }, `${blockedCount} remote ${blockedCount === 1 ? "image" : "images"}`);
-    const bannerMsg = tStr("caelmark.banner.remote_images", { images: imagesText }, `${imagesText} blocked by Strict Offline Mode.`);
+    const imagesText = tStr(
+      "caelmark.count.remote_images",
+      { count: blockedCount },
+      `${blockedCount} remote ${blockedCount === 1 ? "image" : "images"}`,
+    );
+    const bannerMsg = tStr(
+      "caelmark.banner.remote_images",
+      { images: imagesText },
+      `${imagesText} blocked by Strict Offline Mode.`,
+    );
     banner.innerHTML = `
       <span class="remote-img-text">${escapeHtml(bannerMsg)}</span>
       <div class="conflict-actions">
@@ -847,19 +855,32 @@
     const swapped = !!payload.swap;
     const summary = payload.summary || { added: 0, removed: 0, truncated: false, lines: [] };
     const prose = payload.prose || null;
-    const leftLabel = payload.left_label || tStr("caelmark.diff.baseline_fallback", null, "Baseline");
-    const rightLabel = payload.right_label || payload.title || state.file_name || tStr("caelmark.diff.current_fallback", null, "Current");
+    const leftLabel =
+      payload.left_label || tStr("caelmark.diff.baseline_fallback", null, "Baseline");
+    const rightLabel =
+      payload.right_label ||
+      payload.title ||
+      state.file_name ||
+      tStr("caelmark.diff.current_fallback", null, "Current");
     const otherTabs = (state.tabs || []).filter((t) => !t.active);
 
     const diffName = payload.title || state.file_name;
     const diffNameToken = "\u0000CAEL_DIFF_NAME\u0000";
-    let titleRaw = tStr("caelmark.diff.title_compare", { name: diffNameToken }, `Compare — ${diffNameToken}`);
+    let titleRaw = tStr(
+      "caelmark.diff.title_compare",
+      { name: diffNameToken },
+      `Compare — ${diffNameToken}`,
+    );
     if (mode === "conflict") {
-      titleRaw = tStr("caelmark.diff.title_conflict", { name: diffNameToken }, `External Changes Diff — ${diffNameToken}`);
+      titleRaw = tStr(
+        "caelmark.diff.title_conflict",
+        { name: diffNameToken },
+        `External Changes Diff — ${diffNameToken}`,
+      );
     }
     const titleHtml = escapeHtml(titleRaw).replace(
       diffNameToken,
-      () => `<span class="cael-ltr-isolate" dir="ltr">${escapeHtml(diffName)}</span>`
+      () => `<span class="cael-ltr-isolate" dir="ltr">${escapeHtml(diffName)}</span>`,
     );
 
     const diffArrow = isRtl() ? "←" : "→";
@@ -869,8 +890,8 @@
             tStr(
               "caelmark.diff.disk_missing",
               null,
-              "File was deleted on disk. Comparing empty (−) against your in-memory edits (+)."
-            )
+              "File was deleted on disk. Comparing empty (−) against your in-memory edits (+).",
+            ),
           )
         : `<span class="cael-ltr-isolate" dir="ltr">${escapeHtml(leftLabel)}</span> (−)  ${diffArrow}  <span class="cael-ltr-isolate" dir="ltr">${escapeHtml(rightLabel)}</span> (+)`;
 
@@ -914,7 +935,7 @@
                 : otherTabs
                     .map(
                       (t) =>
-                        `<option value="${t.id}" ${Number(diffState.compareTabId) === Number(t.id) ? "selected" : ""}>${escapeHtml(t.title || tStr("common.tabs.untitled", null, "Untitled"))}</option>`
+                        `<option value="${t.id}" ${Number(diffState.compareTabId) === Number(t.id) ? "selected" : ""}>${escapeHtml(t.title || tStr("common.tabs.untitled", null, "Untitled"))}</option>`,
                     )
                     .join("")
             }
@@ -928,7 +949,9 @@
 
     const wasOpen = !modal.classList.contains("hidden");
     const prevFocusId =
-      wasOpen && document.activeElement instanceof HTMLElement && modal.contains(document.activeElement)
+      wasOpen &&
+      document.activeElement instanceof HTMLElement &&
+      modal.contains(document.activeElement)
         ? document.activeElement.id
         : null;
 
@@ -1038,11 +1061,11 @@
       announce(`Compare error: ${payload.error}`);
     } else if (viewKind === "prose" && prose) {
       announce(
-        `Rendered prose diff ready: plus ${safeInt(prose.added_words, 0)} words, minus ${safeInt(prose.removed_words, 0)} words`
+        `Rendered prose diff ready: plus ${safeInt(prose.added_words, 0)} words, minus ${safeInt(prose.removed_words, 0)} words`,
       );
     } else {
       announce(
-        `Diff ready: plus ${safeInt(summary.added, 0)} lines, minus ${safeInt(summary.removed, 0)} lines`
+        `Diff ready: plus ${safeInt(summary.added, 0)} lines, minus ${safeInt(summary.removed, 0)} lines`,
       );
     }
   }
@@ -1267,25 +1290,31 @@
       const baseWordLabel = tStr(
         "caelmark.count.words",
         { count: selWords },
-        `${fmtNum(selWords)} ${selWords === 1 ? "word" : "words"}`
+        `${fmtNum(selWords)} ${selWords === 1 ? "word" : "words"}`,
       );
       const formattedSel = fmtNum(selWords);
       const wordLabel = capped
-        ? (baseWordLabel.includes(formattedSel)
-            ? baseWordLabel.replace(formattedSel, () => `${formattedSel}+`)
-            : `${formattedSel}+ ${baseWordLabel}`)
+        ? baseWordLabel.includes(formattedSel)
+          ? baseWordLabel.replace(formattedSel, () => `${formattedSel}+`)
+          : `${formattedSel}+ ${baseWordLabel}`
         : baseWordLabel;
       const charsText = tStr("caelmark.count.chars", { count: selLen }, `${selLen} chars`);
       cursorText = tStr(
         "caelmark.status.cursor_sel",
-        { line: fmtNum(lineNum), col: fmtNum(colNum), words: wordLabel, chars: charsText, lines: linesText },
-        `Ln ${lineNum}, Col ${colNum} · ${wordLabel}, ${charsText} sel · ${linesText}`
+        {
+          line: fmtNum(lineNum),
+          col: fmtNum(colNum),
+          words: wordLabel,
+          chars: charsText,
+          lines: linesText,
+        },
+        `Ln ${lineNum}, Col ${colNum} · ${wordLabel}, ${charsText} sel · ${linesText}`,
       );
     } else {
       cursorText = tStr(
         "caelmark.status.cursor",
         { line: fmtNum(lineNum), col: fmtNum(colNum), lines: linesText },
-        `Ln ${lineNum}, Col ${colNum} · ${linesText}`
+        `Ln ${lineNum}, Col ${colNum} · ${linesText}`,
       );
     }
     edStatusLeftEl.textContent = cursorText;
@@ -1298,7 +1327,7 @@
       edStatusWrapBtn.textContent = tStr(
         "caelmark.status.wrap_state",
         { state: wrap ? onLabel : offLabel },
-        `Wrap: ${wrap ? onLabel : offLabel}`
+        `Wrap: ${wrap ? onLabel : offLabel}`,
       );
     }
     if (edStatusTypewriterBtn) {
@@ -1307,7 +1336,7 @@
       edStatusTypewriterBtn.textContent = tStr(
         "caelmark.status.typewriter_state",
         { state: tw ? onLabel : offLabel },
-        `Typewriter: ${tw ? onLabel : offLabel}`
+        `Typewriter: ${tw ? onLabel : offLabel}`,
       );
     }
     if (edStatusDiffBtn) {
@@ -1425,7 +1454,7 @@
       40,
       editorTextarea.clientWidth -
         (parseFloat(taStyle.paddingLeft) || 0) -
-        (parseFloat(taStyle.paddingRight) || 0)
+        (parseFloat(taStyle.paddingRight) || 0),
     );
     editorMirrorEl.style.width = `${contentWidth}px`;
     editorMirrorEl.style.fontFamily = taStyle.fontFamily;
@@ -1751,7 +1780,13 @@
     const selected = text.slice(start, end);
     if (selected) {
       const rep = `${before}${selected}${after}`;
-      replaceEditorRange(start, end, rep, start + before.length, start + before.length + selected.length);
+      replaceEditorRange(
+        start,
+        end,
+        rep,
+        start + before.length,
+        start + before.length + selected.length,
+      );
     } else {
       const rep = `${before}${placeholder}${after}`;
       replaceEditorRange(
@@ -1759,7 +1794,7 @@
         end,
         rep,
         start + before.length,
-        start + before.length + placeholder.length
+        start + before.length + placeholder.length,
       );
     }
   }
@@ -1942,7 +1977,8 @@
 
   function selectEditorMatch(idx) {
     if (!editorTextarea || editorFindMatches.length === 0) return;
-    editorFindIndex = ((idx % editorFindMatches.length) + editorFindMatches.length) % editorFindMatches.length;
+    editorFindIndex =
+      ((idx % editorFindMatches.length) + editorFindMatches.length) % editorFindMatches.length;
     const m = editorFindMatches[editorFindIndex];
     editorTextarea.setSelectionRange(m.start, m.end);
     const { line } = computeLineCol(editorTextarea.value, m.start);
@@ -1988,7 +2024,7 @@
       if (editorTextarea) {
         const sel = editorTextarea.value.slice(
           editorTextarea.selectionStart,
-          editorTextarea.selectionEnd
+          editorTextarea.selectionEnd,
         );
         if (sel && !sel.includes("\n") && sel.length <= 120) {
           input.value = sel;
@@ -2015,7 +2051,8 @@
     const query = document.getElementById("ed-find-input")?.value || "";
     const rep = document.getElementById("ed-replace-input")?.value || "";
     if (!query || editorFindMatches.length === 0) return;
-    const callerFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const callerFocus =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
     if (editorFindIndex < 0) selectEditorMatch(0);
     const m = editorFindMatches[editorFindIndex];
     if (!m) return;
@@ -2038,7 +2075,8 @@
     if (idx === -1) return;
     const prevScroll = editorTextarea.scrollTop;
     const prevSel = Math.max(0, editorTextarea.selectionStart || 0);
-    const callerFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const callerFocus =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
     let out = "";
     let count = 0;
     while (idx !== -1) {
@@ -2055,7 +2093,11 @@
     editorTextarea.scrollTop = prevScroll;
     if (editorGutter) editorGutter.scrollTop = prevScroll;
     runEditorFind(query, false);
-    const occText = tStr("caelmark.count.occurrences", { count }, `${count} ${count === 1 ? "occurrence" : "occurrences"}`);
+    const occText = tStr(
+      "caelmark.count.occurrences",
+      { count },
+      `${count} ${count === 1 ? "occurrence" : "occurrences"}`,
+    );
     announce(tStr("caelmark.announce.replaced", { occurrences: occText }, `Replaced ${occText}`));
   }
 
@@ -2230,7 +2272,12 @@
     if (trimmed.startsWith("|") && cells.length > 0 && cells[0] === "") {
       cells.shift();
     }
-    if (trimmed.endsWith("|") && !trimmed.endsWith("\\|") && cells.length > 0 && cells[cells.length - 1] === "") {
+    if (
+      trimmed.endsWith("|") &&
+      !trimmed.endsWith("\\|") &&
+      cells.length > 0 &&
+      cells[cells.length - 1] === ""
+    ) {
       cells.pop();
     }
     return cells;
@@ -2269,12 +2316,17 @@
       return t.length >= 2 && hasUnescapedPipe(t);
     };
     if (!isTableRow(lines[curIdx])) {
-      showToast(tStr("caelmark.toast.table_cursor", null, "Place the cursor inside a Markdown table to format it."));
+      showToast(
+        tStr(
+          "caelmark.toast.table_cursor",
+          null,
+          "Place the cursor inside a Markdown table to format it.",
+        ),
+      );
       return false;
     }
 
-    const isSepRow = (cells) =>
-      cells.length > 0 && cells.every((c) => /^:?-{1,}:?$/.test(c));
+    const isSepRow = (cells) => cells.length > 0 && cells.every((c) => /^:?-{1,}:?$/.test(c));
 
     // Anchor on the nearest valid GFM separator row to avoid absorbing unrelated prose lines.
     let first = curIdx;
@@ -2290,7 +2342,13 @@
       }
     }
     if (headerIdx < 0 || curIdx < headerIdx) {
-      showToast(tStr("caelmark.toast.table_needs_header", null, "Table needs a header row followed by a valid GFM separator (e.g. | --- | --- |)."));
+      showToast(
+        tStr(
+          "caelmark.toast.table_needs_header",
+          null,
+          "Table needs a header row followed by a valid GFM separator (e.g. | --- | --- |).",
+        ),
+      );
       return false;
     }
     first = headerIdx;
@@ -2300,7 +2358,13 @@
       parsed.push(splitMarkdownTableCells(lines[i]));
     }
     if (parsed.length < 2 || !isSepRow(parsed[1])) {
-      showToast(tStr("caelmark.toast.table_invalid_sep", null, "Second line must be a valid GFM table separator (e.g. | --- | --- |)."));
+      showToast(
+        tStr(
+          "caelmark.toast.table_invalid_sep",
+          null,
+          "Second line must be a valid GFM table separator (e.g. | --- | --- |).",
+        ),
+      );
       return false;
     }
 
@@ -2552,7 +2616,13 @@
   function mutateTableAtCursor(op) {
     const info = findTableBoundsAtCursor();
     if (!info || !editorTextarea) {
-      showToast(tStr("caelmark.toast.table_cursor_first", null, "Place the cursor inside a Markdown table first."));
+      showToast(
+        tStr(
+          "caelmark.toast.table_cursor_first",
+          null,
+          "Place the cursor inside a Markdown table first.",
+        ),
+      );
       return false;
     }
     const colCount = Math.max(1, ...info.parsed.map((r) => r.length));
@@ -2561,7 +2631,7 @@
     }
     const curCol = Math.min(
       colCount - 1,
-      getCurrentTableCellIndex(info.lines[info.curIdx] || "", info.relColOffset)
+      getCurrentTableCellIndex(info.lines[info.curIdx] || "", info.relColOffset),
     );
     let focusRow = info.rowIdx;
     if (op === "add_row") {
@@ -2570,7 +2640,13 @@
       focusRow = insertAt;
     } else if (op === "del_row") {
       if (info.rowIdx <= 1 || info.parsed.length <= 2) {
-        showToast(tStr("caelmark.toast.table_cannot_del_header", null, "Cannot delete the header or separator row."));
+        showToast(
+          tStr(
+            "caelmark.toast.table_cannot_del_header",
+            null,
+            "Cannot delete the header or separator row.",
+          ),
+        );
         return false;
       }
       info.parsed.splice(info.rowIdx, 1);
@@ -2582,7 +2658,13 @@
       }
     } else if (op === "del_col") {
       if (colCount <= 1) {
-        showToast(tStr("caelmark.toast.table_cannot_del_last_col", null, "Cannot delete the only remaining column."));
+        showToast(
+          tStr(
+            "caelmark.toast.table_cannot_del_last_col",
+            null,
+            "Cannot delete the only remaining column.",
+          ),
+        );
         return false;
       }
       for (let r = 0; r < info.parsed.length; r++) {
@@ -2719,7 +2801,9 @@
     while (out.length > 0 && out[out.length - 1] === "") out.pop();
     const formatted = out.join("\n") + (text.endsWith("\n") && out.length > 0 ? "\n" : "");
     if (formatted === text) {
-      showToast(tStr("caelmark.toast.doc_already_formatted", null, "Markdown is already formatted."));
+      showToast(
+        tStr("caelmark.toast.doc_already_formatted", null, "Markdown is already formatted."),
+      );
       return false;
     }
     const prevSel = Math.min(editorTextarea.selectionStart || 0, formatted.length);
@@ -2880,7 +2964,13 @@
             isWiki: false,
           };
         }
-        return { kind: "file", query: q, replaceStart: lineStart + mdIdx + 2, replaceEnd: pos, isWiki: false };
+        return {
+          kind: "file",
+          query: q,
+          replaceStart: lineStart + mdIdx + 2,
+          replaceEnd: pos,
+          isWiki: false,
+        };
       }
     }
     if (wikiIdx >= 0) {
@@ -2897,7 +2987,13 @@
             isWiki: true,
           };
         }
-        return { kind: "file", query: q, replaceStart: lineStart + wikiIdx + 2, replaceEnd: pos, isWiki: true };
+        return {
+          kind: "file",
+          query: q,
+          replaceStart: lineStart + wikiIdx + 2,
+          replaceEnd: pos,
+          isWiki: true,
+        };
       }
     }
     return null;
@@ -2938,7 +3034,13 @@
     const { replaceStart, replaceEnd } = acContext;
     const val = item.insertText;
     hideAutocomplete();
-    replaceEditorRange(replaceStart, replaceEnd, val, replaceStart + val.length, replaceStart + val.length);
+    replaceEditorRange(
+      replaceStart,
+      replaceEnd,
+      val,
+      replaceStart + val.length,
+      replaceStart + val.length,
+    );
   }
 
   function refreshAutocomplete() {
@@ -2957,7 +3059,9 @@
       for (const rel of pool) {
         if (rel.startsWith("\\\\") || rel.startsWith("//")) continue;
         if (!ql || rel.toLowerCase().includes(ql)) {
-          const insertText = ctx.isWiki ? rel.replace(/\.(md|markdown|mdown|mkd)$/i, "") : encodeMarkdownLinkTarget(rel);
+          const insertText = ctx.isWiki
+            ? rel.replace(/\.(md|markdown|mdown|mkd)$/i, "")
+            : encodeMarkdownLinkTarget(rel);
           matches.push({ label: rel, sub: ctx.kind === "image" ? "image" : "file", insertText });
           if (matches.length >= 25) break;
         }
@@ -2973,7 +3077,12 @@
       if (!targetFile) {
         const toc = Array.isArray(state.toc) ? state.toc : [];
         acItems = toc
-          .filter((h) => !ql || (h.id || "").toLowerCase().includes(ql) || (h.text || "").toLowerCase().includes(ql))
+          .filter(
+            (h) =>
+              !ql ||
+              (h.id || "").toLowerCase().includes(ql) ||
+              (h.text || "").toLowerCase().includes(ql),
+          )
           .slice(0, 25)
           .map((h) => ({ label: h.text || h.id, sub: `#${h.id}`, insertText: h.id }));
         acIndex = 0;
@@ -2983,7 +3092,12 @@
       const cached = acHeadingCache.get(targetFile);
       if (cached) {
         acItems = cached
-          .filter((h) => !ql || (h.id || "").toLowerCase().includes(ql) || (h.text || "").toLowerCase().includes(ql))
+          .filter(
+            (h) =>
+              !ql ||
+              (h.id || "").toLowerCase().includes(ql) ||
+              (h.text || "").toLowerCase().includes(ql),
+          )
           .slice(0, 25)
           .map((h) => ({ label: h.text || h.id, sub: `#${h.id}`, insertText: h.id }));
         acIndex = 0;
@@ -3061,7 +3175,13 @@
       if (file) {
         e.preventDefault();
         if (file.size > 15 * 1024 * 1024) {
-          showToast(tStr("caelmark.toast.paste_too_large", null, "Image exceeds maximum paste size (15 MB)."));
+          showToast(
+            tStr(
+              "caelmark.toast.paste_too_large",
+              null,
+              "Image exceeds maximum paste size (15 MB).",
+            ),
+          );
           return;
         }
         const reader = new FileReader();
@@ -3215,11 +3335,11 @@
     editorTextarea.value = initTextLf;
     const initSelStart = Math.max(
       0,
-      Math.min(initTextLf.length, safeInt(state.editor_sel_start, 0))
+      Math.min(initTextLf.length, safeInt(state.editor_sel_start, 0)),
     );
     const initSelEnd = Math.max(
       initSelStart,
-      Math.min(initTextLf.length, safeInt(state.editor_sel_end, initSelStart))
+      Math.min(initTextLf.length, safeInt(state.editor_sel_end, initSelStart)),
     );
     editorTextarea.setSelectionRange(initSelStart, initSelEnd);
     const initEdScroll = Math.max(0, safeInt(state.editor_scroll_top, 0));
@@ -3333,13 +3453,18 @@
           syncPreviewFromEditorScroll();
         });
       },
-      { passive: true }
+      { passive: true },
     );
     const edToolbarBtns = Array.from(editorPaneEl.querySelectorAll("#editor-toolbar .ed-btn"));
     edToolbarBtns.forEach((btn, idx) => {
       btn.setAttribute("tabindex", idx === 0 ? "0" : "-1");
       btn.addEventListener("keydown", (e) => {
-        if (e.key === "ArrowRight" || e.key === "ArrowLeft" || e.key === "Home" || e.key === "End") {
+        if (
+          e.key === "ArrowRight" ||
+          e.key === "ArrowLeft" ||
+          e.key === "Home" ||
+          e.key === "End"
+        ) {
           e.preventDefault();
           const nextIdx =
             e.key === "Home"
@@ -3457,7 +3582,7 @@
           syncEditorFromPreviewScroll();
         });
       },
-      { passive: true }
+      { passive: true },
     );
 
     const onEditorLayoutResize = () => {
@@ -3502,7 +3627,10 @@
     const mode = nextMode === "split" || nextMode === "edit" ? nextMode : "read";
     if (mode === viewMode && !opts.force) return;
 
-    if (mode !== "read" && (!rawMarkdownLoaded || (state.dirty && !state.is_untitled && savedBaselineLf === null))) {
+    if (
+      mode !== "read" &&
+      (!rawMarkdownLoaded || (state.dirty && !state.is_untitled && savedBaselineLf === null))
+    ) {
       ensureRawMarkdown(() => setViewMode(mode, opts));
       return;
     }
@@ -3630,10 +3758,7 @@
     if (!rawUrl || typeof rawUrl !== "string") return false;
     try {
       const parsed = new URL(rawUrl);
-      return (
-        parsed.protocol === mdfileBaseUrl.protocol &&
-        parsed.host === mdfileBaseUrl.host
-      );
+      return parsed.protocol === mdfileBaseUrl.protocol && parsed.host === mdfileBaseUrl.host;
     } catch {
       return false;
     }
@@ -3647,18 +3772,25 @@
 
   function readingWidthCss(w) {
     switch (w) {
-      case "narrow": return "680px";
-      case "wide": return "1120px";
-      case "full": return "100%";
-      default: return "860px";
+      case "narrow":
+        return "680px";
+      case "wide":
+        return "1120px";
+      case "full":
+        return "100%";
+      default:
+        return "860px";
     }
   }
 
   function marginCss(m) {
     switch (m) {
-      case "compact": return "8mm";
-      case "wide": return "25mm";
-      default: return "15mm";
+      case "compact":
+        return "8mm";
+      case "wide":
+        return "25mm";
+      default:
+        return "15mm";
     }
   }
 
@@ -3738,7 +3870,10 @@
     state.config.base_font_size = Math.max(12, Math.min(24, state.config.base_font_size || 16));
     state.config.toc_font_size = Math.max(10, Math.min(20, state.config.toc_font_size || 13));
     state.config.toc_width = Math.max(180, Math.min(520, state.config.toc_width || 250));
-    state.config.split_ratio = Math.max(20, Math.min(80, Math.round(state.config.split_ratio || 50)));
+    state.config.split_ratio = Math.max(
+      20,
+      Math.min(80, Math.round(state.config.split_ratio || 50)),
+    );
     state.config.view_mode =
       state.config.view_mode === "split" || state.config.view_mode === "edit"
         ? state.config.view_mode
@@ -3750,7 +3885,10 @@
         ? state.config.sidebar_tab
         : "outline";
     if (state.config.print) {
-      state.config.print.font_scale = Math.max(50, Math.min(200, state.config.print.font_scale || 100));
+      state.config.print.font_scale = Math.max(
+        50,
+        Math.min(200, state.config.print.font_scale || 100),
+      );
     }
 
     const prevTheme = document.documentElement.getAttribute("data-theme");
@@ -3758,6 +3896,17 @@
     const newTheme = document.documentElement.getAttribute("data-theme");
     if (prevTheme !== newTheme && state.has_mermaid) {
       renderMermaid();
+    }
+    if (
+      patch.theme !== undefined ||
+      patch.accent_light !== undefined ||
+      patch.accent_dark !== undefined
+    ) {
+      activeAccentPrefsApi?.sync({
+        accentLight: state.config.accent_light || "default",
+        accentDark: state.config.accent_dark || "default",
+        effectiveTheme: effectiveTheme(),
+      });
     }
     renderToolbar();
     renderTabBar();
@@ -3862,7 +4011,11 @@
         togglePopover(kind, id);
       });
       el.addEventListener("mouseenter", () => {
-        if (activePopover && activePopover.kind.startsWith("menu_") && activePopover.kind !== kind) {
+        if (
+          activePopover &&
+          activePopover.kind.startsWith("menu_") &&
+          activePopover.kind !== kind
+        ) {
           openPopover(kind, id, false);
         }
       });
@@ -3884,7 +4037,7 @@
       announce(
         next
           ? tStr("caelmark.announce.sidebar_shown", null, "Sidebar shown")
-          : tStr("caelmark.announce.sidebar_hidden", null, "Sidebar hidden")
+          : tStr("caelmark.announce.sidebar_hidden", null, "Sidebar hidden"),
       );
     });
     on("btn-mode-read", () => setViewMode("read"));
@@ -3985,7 +4138,11 @@
       return;
     }
     bar.classList.remove("hidden");
-    const controlsId = state.is_empty ? "empty-state" : viewMode === "edit" ? "editor-pane" : "reader-pane";
+    const controlsId = state.is_empty
+      ? "empty-state"
+      : viewMode === "edit"
+        ? "editor-pane"
+        : "reader-pane";
     const unsavedSr = tStr("common.tabs.unsaved_sr", null, " (unsaved changes)");
     const closeTitle = tStr("common.tabs.close_title", null, "Close Tab (Ctrl+W)");
     const itemsHtml = tabs
@@ -3996,7 +4153,11 @@
           ? `<span class="tab-dirty-dot" aria-hidden="true">●</span><span class="sr-only">${escapeHtml(unsavedSr)}</span>`
           : "";
         const closeLabel = t.dirty
-          ? tStr("common.tabs.close_unsaved_aria", { title: t.title }, `Close ${t.title} (unsaved changes)`)
+          ? tStr(
+              "common.tabs.close_unsaved_aria",
+              { title: t.title },
+              `Close ${t.title} (unsaved changes)`,
+            )
           : tStr("common.tabs.close_aria", { title: t.title }, `Close ${t.title}`);
         return `<div class="tab-wrapper ${t.active ? "active" : ""}" data-wrap-tab-id="${tabId}">
           <button class="tab-item ${t.active ? "active" : ""}" data-tab-id="${tabId}" type="button" role="tab" aria-selected="${t.active ? "true" : "false"}" aria-controls="${controlsId}" aria-keyshortcuts="Delete Control+W" tabindex="${t.active ? "0" : "-1"}" title="${escapeHtml(tooltip)}">
@@ -4211,7 +4372,7 @@
         resetBtn.textContent = `${fmtNum(next)}%`;
         resetBtn.setAttribute(
           "aria-label",
-          tStr("common.toolbar.zoom_reset_aria", { percent: fmtNum(next) }, `Reset zoom, ${next}%`)
+          tStr("common.toolbar.zoom_reset_aria", { percent: fmtNum(next) }, `Reset zoom, ${next}%`),
         );
       }
       if (zoomIpcDebounceTimer) clearTimeout(zoomIpcDebounceTimer);
@@ -4279,7 +4440,7 @@
             ? "Workspace search hidden"
             : tabName === "links"
               ? "Links audit hidden"
-              : "Outline hidden"
+              : "Outline hidden",
       );
     }
   }
@@ -4297,8 +4458,7 @@
     const sidebar = document.getElementById("toc-sidebar");
     if (!resizer || !sidebar) return;
 
-    const maxAllowedWidth = () =>
-      Math.min(520, Math.max(180, window.innerWidth - 260));
+    const maxAllowedWidth = () => Math.min(520, Math.max(180, window.innerWidth - 260));
 
     const applyLiveWidth = (w) => {
       const clamped = Math.round(Math.max(180, Math.min(maxAllowedWidth(), w)));
@@ -4357,8 +4517,10 @@
       const cur = state.config.toc_width || 250;
       const dirSign = isRtl() ? -1 : 1;
       let next = null;
-      if (e.key === "ArrowLeft") next = Math.max(180, Math.min(maxAllowedWidth(), cur - 16 * dirSign));
-      else if (e.key === "ArrowRight") next = Math.max(180, Math.min(maxAllowedWidth(), cur + 16 * dirSign));
+      if (e.key === "ArrowLeft")
+        next = Math.max(180, Math.min(maxAllowedWidth(), cur - 16 * dirSign));
+      else if (e.key === "ArrowRight")
+        next = Math.max(180, Math.min(maxAllowedWidth(), cur + 16 * dirSign));
       else if (e.key === "Home") next = 180;
       else if (e.key === "End") next = maxAllowedWidth();
       else if (e.key === "Enter") next = 250;
@@ -4379,7 +4541,7 @@
   function wireMenuKeyboard(menuEl, { onClose, onSwitchMenu }) {
     const getItems = () =>
       Array.from(menuEl.querySelectorAll(".menu-item:not([disabled])")).filter(
-        (el) => el.getClientRects().length > 0
+        (el) => el.getClientRects().length > 0,
       );
 
     menuEl.addEventListener("keydown", (e) => {
@@ -4427,8 +4589,7 @@
     activePopover = null;
     if (wasMenu) renderToolbar();
     if (restoreFocus) {
-      const resolved =
-        (returnAnchorId && document.getElementById(returnAnchorId)) || returnEl;
+      const resolved = (returnAnchorId && document.getElementById(returnAnchorId)) || returnEl;
       restoreFocusTarget(resolved);
     }
   }
@@ -4459,7 +4620,8 @@
     const root = document.getElementById("popover-root");
     if (!root) return;
     popoverReturnAnchorId = anchorId || null;
-    popoverReturnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    popoverReturnFocus =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
     activePopover = { kind, anchorId };
     if (kind.startsWith("menu_")) renderToolbar();
 
@@ -4513,17 +4675,25 @@
         <button class="menu-item" id="fm-new-doc" type="button" role="menuitem" aria-keyshortcuts="Control+N"><span>${escapeHtml(tStr("caelmark.menu.new_document", null, "New Document"))}</span><span class="menu-shortcut" aria-hidden="true">Ctrl+N</span></button>
         <button class="menu-item" id="fm-open" type="button" role="menuitem" aria-keyshortcuts="Control+O"><span>${escapeHtml(tStr("caelmark.menu.open_file", null, "Open File…"))}</span><span class="menu-shortcut" aria-hidden="true">Ctrl+O</span></button>
         <button class="menu-item" id="fm-new-tab" type="button" role="menuitem" aria-keyshortcuts="Control+T"><span>${escapeHtml(tStr("caelmark.menu.new_tab", null, "New Tab"))}</span><span class="menu-shortcut" aria-hidden="true">Ctrl+T</span></button>
-        ${!state.is_empty ? `
+        ${
+          !state.is_empty
+            ? `
           <div class="menu-divider" role="separator"></div>
           <button class="menu-item" id="fm-save" type="button" role="menuitem" aria-keyshortcuts="Control+S"><span>${escapeHtml(tStr("caelmark.menu.save", null, "Save"))}</span><span class="menu-shortcut" aria-hidden="true">Ctrl+S</span></button>
           <button class="menu-item" id="fm-save-as" type="button" role="menuitem" aria-keyshortcuts="Control+Shift+S"><span>${escapeHtml(tStr("caelmark.menu.save_as", null, "Save As…"))}</span><span class="menu-shortcut" aria-hidden="true">Ctrl+Shift+S</span></button>
-        ` : ""}
+        `
+            : ""
+        }
         ${tabs.length >= 2 ? `<button class="menu-item" id="fm-close-tab" type="button" role="menuitem" aria-keyshortcuts="Control+W"><span>${escapeHtml(tStr("caelmark.menu.close_tab", null, "Close Tab"))}</span><span class="menu-shortcut" aria-hidden="true">Ctrl+W</span></button>` : ""}
-        ${!state.is_empty ? `<div class="menu-divider" role="separator"></div>
+        ${
+          !state.is_empty
+            ? `<div class="menu-divider" role="separator"></div>
           ${state.file_path ? `<button class="menu-item" id="fm-reveal" type="button" role="menuitem"><span>${escapeHtml(tStr("caelmark.menu.reveal_in", { manager: fileManagerLabel }, `Reveal in ${fileManagerLabel}`))}</span></button>` : ""}
           <button class="menu-item" id="fm-export-html" type="button" role="menuitem"><span>${escapeHtml(tStr("caelmark.menu.export_html", null, "Export Standalone HTML…"))}</span></button>
           <button class="menu-item" id="fm-export-portable" type="button" role="menuitem"><span>${escapeHtml(tStr("caelmark.menu.export_portable_html", null, "Export Portable HTML (Inline Images)…"))}</span></button>
-          <button class="menu-item" id="fm-print" type="button" role="menuitem" aria-keyshortcuts="Control+P"><span>${escapeHtml(tStr("caelmark.menu.print_pdf", null, "Print / Save as PDF…"))}</span><span class="menu-shortcut" aria-hidden="true">Ctrl+P</span></button>` : ""}
+          <button class="menu-item" id="fm-print" type="button" role="menuitem" aria-keyshortcuts="Control+P"><span>${escapeHtml(tStr("caelmark.menu.print_pdf", null, "Print / Save as PDF…"))}</span><span class="menu-shortcut" aria-hidden="true">Ctrl+P</span></button>`
+            : ""
+        }
         ${recentsHeader ? `<div class="menu-divider" role="separator"></div>${recentsHeader}` : ""}
         <div class="menu-divider" role="separator"></div>
         <button class="menu-item" id="fm-prefs" type="button" role="menuitem" aria-keyshortcuts="Control+Comma"><span>${escapeHtml(tStr("caelmark.menu.preferences", null, "Preferences…"))}</span><span class="menu-shortcut" aria-hidden="true">Ctrl+,</span></button>
@@ -4598,7 +4768,9 @@
       const sel = window.getSelection ? window.getSelection().toString() : "";
       pop.innerHTML = `
         <button class="menu-item" id="em-copy" type="button" role="menuitem" aria-keyshortcuts="Control+C" ${sel ? "" : "disabled"}><span>${escapeHtml(tStr("caelmark.menu.copy", null, "Copy"))}</span><span class="menu-shortcut" aria-hidden="true">Ctrl+C</span></button>
-        ${!state.is_empty ? `
+        ${
+          !state.is_empty
+            ? `
           <button class="menu-item" id="em-copy-md" type="button" role="menuitem"><span>${escapeHtml(tStr("caelmark.menu.copy_raw_markdown", null, "Copy Raw Markdown"))}</span></button>
           <button class="menu-item" id="em-copy-rich" type="button" role="menuitem"><span>${escapeHtml(tStr("caelmark.menu.copy_rich_text", null, "Copy as Rich Text (HTML)"))}</span></button>
           <button class="menu-item" id="em-copy-html" type="button" role="menuitem"><span>${escapeHtml(tStr("caelmark.menu.copy_html_source", null, "Copy HTML Source"))}</span></button>
@@ -4606,7 +4778,9 @@
           <div class="menu-divider" role="separator"></div>
           <button class="menu-item" id="em-find" type="button" role="menuitem" aria-keyshortcuts="Control+F"><span>${escapeHtml(tStr("caelmark.menu.find_in_page", null, "Find in Page…"))}</span><span class="menu-shortcut" aria-hidden="true">Ctrl+F</span></button>
           <button class="menu-item" id="em-ws-search" type="button" role="menuitem" aria-keyshortcuts="Control+Shift+F"><span>${escapeHtml(tStr("caelmark.menu.search_workspace", null, "Search in Workspace…"))}</span><span class="menu-shortcut" aria-hidden="true">Ctrl+Shift+F</span></button>
-        ` : ""}
+        `
+            : ""
+        }
       `;
       finalizeMenu(tStr("caelmark.menu.edit_aria", null, "Edit menu"));
 
@@ -4616,7 +4790,13 @@
       });
       pop.querySelector("#em-copy-md")?.addEventListener("click", () => {
         closePopover(true);
-        ensureRawMarkdown(() => copyText(state.raw_markdown || "", null, tStr("caelmark.toast.copied_raw_md", null, "Raw Markdown copied to clipboard")));
+        ensureRawMarkdown(() =>
+          copyText(
+            state.raw_markdown || "",
+            null,
+            tStr("caelmark.toast.copied_raw_md", null, "Raw Markdown copied to clipboard"),
+          ),
+        );
       });
       pop.querySelector("#em-copy-rich")?.addEventListener("click", () => {
         closePopover(true);
@@ -4645,9 +4825,7 @@
       const cfg = state.config;
       const zoomPercent = safeInt(cfg.zoom_percent, 100);
       const curSbTab =
-        cfg.sidebar_tab === "files" ||
-        cfg.sidebar_tab === "search" ||
-        cfg.sidebar_tab === "links"
+        cfg.sidebar_tab === "files" || cfg.sidebar_tab === "search" || cfg.sidebar_tab === "links"
           ? cfg.sidebar_tab
           : "outline";
       const outlineOn = cfg.toc_open && curSbTab === "outline";
@@ -4663,7 +4841,9 @@
           <span class="menu-shortcut" aria-hidden="true">Ctrl+K</span>
         </button>
         <div class="menu-divider" role="separator"></div>
-        ${!state.is_empty ? `
+        ${
+          !state.is_empty
+            ? `
           <div class="menu-section-row">
             <span class="menu-section-title">${escapeHtml(tStr("caelmark.menu.view_mode", null, "View Mode"))}</span>
             <span class="menu-shortcut" aria-hidden="true">Ctrl+E</span>
@@ -4719,7 +4899,9 @@
             <span class="menu-shortcut" aria-hidden="true">${cfg.show_metrics ? escapeHtml(`${onCheck} ✓`) : ""}</span>
           </button>
           <div class="menu-divider" role="separator"></div>
-        ` : ""}
+        `
+            : ""
+        }
         <button class="menu-item" id="vm-zoom-in" type="button" role="menuitem" aria-keyshortcuts="Control+Equal"><span>${escapeHtml(tStr("caelmark.menu.zoom_in", null, "Zoom In"))}</span><span class="menu-shortcut" aria-hidden="true">Ctrl+=</span></button>
         <button class="menu-item" id="vm-zoom-out" type="button" role="menuitem" aria-keyshortcuts="Control+Minus"><span>${escapeHtml(tStr("caelmark.menu.zoom_out", null, "Zoom Out"))}</span><span class="menu-shortcut" aria-hidden="true">Ctrl+-</span></button>
         <button class="menu-item" id="vm-zoom-reset" type="button" role="menuitem" aria-keyshortcuts="Control+0"><span>${escapeHtml(tStr("caelmark.menu.reset_zoom", { percent: fmtNum(zoomPercent) }, `Reset Zoom (${zoomPercent}%)`))}</span><span class="menu-shortcut" aria-hidden="true">Ctrl+0</span></button>
@@ -4789,7 +4971,11 @@
         const resetSpan = pop.querySelector("#vm-zoom-reset span:first-child");
         if (resetSpan) {
           const zp = safeInt(state.config.zoom_percent, 100);
-          resetSpan.textContent = tStr("caelmark.menu.reset_zoom", { percent: fmtNum(zp) }, `Reset Zoom (${zp}%)`);
+          resetSpan.textContent = tStr(
+            "caelmark.menu.reset_zoom",
+            { percent: fmtNum(zp) },
+            `Reset Zoom (${zp}%)`,
+          );
         }
       };
       pop.querySelector("#vm-typewriter")?.addEventListener("click", () => {
@@ -4938,7 +5124,7 @@
     if (filter) {
       const allFiles = flattenWorkspaceFiles(workspaceTree.nodes);
       const matches = allFiles.filter(
-        (f) => f.rel_path.toLowerCase().includes(filter) || f.name.toLowerCase().includes(filter)
+        (f) => f.rel_path.toLowerCase().includes(filter) || f.name.toLowerCase().includes(filter),
       );
       if (matches.length === 0) {
         container.innerHTML = `<div class="ws-empty">${escapeHtml(tStr("caelmark.sidebar.no_matching_files", null, "No matching Markdown files."))}</div>`;
@@ -4947,7 +5133,10 @@
       const ul = document.createElement("ul");
       ul.className = "ws-tree";
       ul.setAttribute("role", "tree");
-      ul.setAttribute("aria-label", tStr("caelmark.a11y.filtered_workspace_files", null, "Filtered workspace files"));
+      ul.setAttribute(
+        "aria-label",
+        tStr("caelmark.a11y.filtered_workspace_files", null, "Filtered workspace files"),
+      );
       matches.forEach((f, mIdx) => {
         const isCurrent = f.path.toLowerCase() === curPathLower;
         const slashIdx = f.rel_path.lastIndexOf("/");
@@ -4975,7 +5164,11 @@
         const ul = document.createElement("ul");
         ul.className = "ws-tree";
         ul.setAttribute("role", depth === 0 ? "tree" : "group");
-        if (depth === 0) ul.setAttribute("aria-label", tStr("caelmark.a11y.workspace_files", null, "Workspace Markdown files"));
+        if (depth === 0)
+          ul.setAttribute(
+            "aria-label",
+            tStr("caelmark.a11y.workspace_files", null, "Workspace Markdown files"),
+          );
 
         nodes.forEach((node, nIdx) => {
           const li = document.createElement("li");
@@ -5027,7 +5220,7 @@
         note.textContent = tStr(
           "caelmark.sidebar.showing_first_files",
           { count: fmtNum(workspaceTree.total_files) },
-          `Showing first ${workspaceTree.total_files} Markdown files.`
+          `Showing first ${workspaceTree.total_files} Markdown files.`,
         );
         container.appendChild(note);
       }
@@ -5036,7 +5229,7 @@
     const treeItems = Array.from(container.querySelectorAll(".ws-item"));
     const activeTreeIdx = Math.max(
       0,
-      treeItems.findIndex((item) => item.classList.contains("active"))
+      treeItems.findIndex((item) => item.classList.contains("active")),
     );
     const focusTreeIdx = (targetIdx) => {
       if (treeItems.length === 0) return;
@@ -5111,7 +5304,7 @@
             wsExpandedDirs.add(dirRel);
             renderWorkspaceTreeList(container);
             const reopened = container.querySelector(
-              `.ws-dir[data-ws-dir="${CSS.escape(dirRel)}"]`
+              `.ws-dir[data-ws-dir="${CSS.escape(dirRel)}"]`,
             );
             if (reopened) {
               container.querySelectorAll(".ws-item").forEach((t) => {
@@ -5129,7 +5322,7 @@
             wsExpandedDirs.delete(dirRel);
             renderWorkspaceTreeList(container);
             const reopened = container.querySelector(
-              `.ws-dir[data-ws-dir="${CSS.escape(dirRel)}"]`
+              `.ws-dir[data-ws-dir="${CSS.escape(dirRel)}"]`,
             );
             if (reopened) {
               container.querySelectorAll(".ws-item").forEach((t) => {
@@ -5156,7 +5349,8 @@
     if (!workspaceLoaded && !workspaceLoading) {
       requestWorkspaceFiles();
     }
-    const rootName = workspaceTree?.root_name || tStr("caelmark.sidebar.workspace_fallback", null, "Workspace");
+    const rootName =
+      workspaceTree?.root_name || tStr("caelmark.sidebar.workspace_fallback", null, "Workspace");
     const badgeHtml = workspaceTree?.is_git_root ? `<span class="ws-badge">git</span>` : "";
     const refreshLabel = tStr("caelmark.sidebar.refresh_files", null, "Refresh workspace files");
     const filterPh = tStr("caelmark.sidebar.filter_files_placeholder", null, "Filter files…");
@@ -5243,7 +5437,7 @@
         <button class="ws-search-hit" type="button" data-bl-path="${escapeHtml(h.path)}" data-bl-line="${safeInt(h.line, 1)}" title="${escapeHtml(h.rel_path)}:${safeInt(h.line, 1)}">
           <span class="ws-search-hit-file">${escapeHtml(h.name)} <span class="ws-search-ln">:${safeInt(h.line, 1)}</span></span>
           <span class="ws-search-hit-snip">${escapeHtml(h.snippet)}</span>
-        </button>`
+        </button>`,
       )
       .join("");
     wrap.innerHTML = `${header}<div class="backlinks-list">${itemsHtml}</div>`;
@@ -5295,7 +5489,10 @@
           if (b.startLine <= ln) best = b;
           else break;
         }
-        best.el.scrollIntoView({ behavior: prefersReducedMotion() ? "auto" : "smooth", block: "center" });
+        best.el.scrollIntoView({
+          behavior: prefersReducedMotion() ? "auto" : "smooth",
+          block: "center",
+        });
       }
     }
   }
@@ -5354,16 +5551,20 @@
     const matchesBase = tStr(
       "caelmark.count.matches",
       { count: total },
-      `${fmtNum(total)} ${total === 1 ? "match" : "matches"}`
+      `${fmtNum(total)} ${total === 1 ? "match" : "matches"}`,
     );
     const formattedTotal = fmtNum(total);
     const matchesToken = "\u0000CAEL_MATCHES_CAP\u0000";
     const matchesArg = wsSearchResult.truncated ? matchesToken : matchesBase;
-    const filesLabel = tStr("caelmark.count.files", { count: fileCount }, `${fileCount} ${fileCount === 1 ? "file" : "files"}`);
+    const filesLabel = tStr(
+      "caelmark.count.files",
+      { count: fileCount },
+      `${fileCount} ${fileCount === 1 ? "file" : "files"}`,
+    );
     const metaRaw = tStr(
       "caelmark.sidebar.search_meta",
       { matches: matchesArg, files: filesLabel },
-      `${matchesArg} in ${filesLabel}`
+      `${matchesArg} in ${filesLabel}`,
     );
     let metaHtml = escapeHtml(metaRaw);
     if (wsSearchResult.truncated) {
@@ -5382,7 +5583,7 @@
             <button class="ws-search-hit" type="button" data-sr-path="${escapeHtml(f.path)}" data-sr-line="${safeInt(m.line, 1)}" data-sr-query="${escapeHtml(q)}" title="${escapeHtml(f.rel_path)}:${safeInt(m.line, 1)}">
               <span class="ws-search-ln">Ln ${safeInt(m.line, 1)}</span>
               <span class="ws-search-hit-snip">${escapeHtml(m.snippet)}</span>
-            </button>`
+            </button>`,
           )
           .join("");
         return `<div class="ws-search-file-group">
@@ -5415,7 +5616,11 @@
 
   function renderSearchInto(panel) {
     const searchPh = tStr("caelmark.sidebar.search_placeholder", null, "Search workspace…");
-    const searchAria = tStr("caelmark.a11y.search_workspace_input", null, "Search text across workspace Markdown files");
+    const searchAria = tStr(
+      "caelmark.a11y.search_workspace_input",
+      null,
+      "Search text across workspace Markdown files",
+    );
     const matchCaseLabel = tStr("caelmark.a11y.match_case", null, "Match case");
     panel.innerHTML = `
       <div class="ws-search-bar">
@@ -5492,15 +5697,29 @@
     const r = linkAuditReport;
     const findings = Array.isArray(r.findings) ? r.findings : [];
     const extCount = safeInt(r.external_skipped, 0);
-    const filesLabel = tStr("caelmark.count.files", { count: safeInt(r.files_scanned, 0) }, `${safeInt(r.files_scanned, 0)} files`);
-    const linksLabel = tStr("caelmark.count.links", { count: safeInt(r.links_checked, 0) }, `${safeInt(r.links_checked, 0)} links`);
-    const imagesLabel = tStr("caelmark.count.images", { count: safeInt(r.images_checked, 0) }, `${safeInt(r.images_checked, 0)} images`);
+    const filesLabel = tStr(
+      "caelmark.count.files",
+      { count: safeInt(r.files_scanned, 0) },
+      `${safeInt(r.files_scanned, 0)} files`,
+    );
+    const linksLabel = tStr(
+      "caelmark.count.links",
+      { count: safeInt(r.links_checked, 0) },
+      `${safeInt(r.links_checked, 0)} links`,
+    );
+    const imagesLabel = tStr(
+      "caelmark.count.images",
+      { count: safeInt(r.images_checked, 0) },
+      `${safeInt(r.images_checked, 0)} images`,
+    );
     const metaText = tStr(
       "caelmark.sidebar.audit_meta",
       { files: filesLabel, links: linksLabel, images: imagesLabel, external: fmtNum(extCount) },
-      `${filesLabel} · ${linksLabel} · ${imagesLabel} · ${extCount} external skipped`
+      `${filesLabel} · ${linksLabel} · ${imagesLabel} · ${extCount} external skipped`,
     );
-    const truncText = r.truncated ? ` ${tStr("caelmark.sidebar.audit_truncated", null, "(truncated)")}` : "";
+    const truncText = r.truncated
+      ? ` ${tStr("caelmark.sidebar.audit_truncated", null, "(truncated)")}`
+      : "";
     const meta = `<div class="audit-meta">${escapeHtml(metaText)}${escapeHtml(truncText)}</div>`;
     if (findings.length === 0) {
       box.innerHTML = `${meta}<div class="ws-empty audit-clean">${escapeHtml(tStr("caelmark.sidebar.audit_clean", null, "No broken links or missing images found."))}</div>`;
@@ -5508,10 +5727,26 @@
     }
 
     const groups = [
-      { key: "broken_file_link", title: tStr("caelmark.sidebar.audit_broken_files", null, "Broken File Links"), items: [] },
-      { key: "missing_anchor", title: tStr("caelmark.sidebar.audit_missing_anchors", null, "Missing #Anchors"), items: [] },
-      { key: "broken_wikilink", title: tStr("caelmark.sidebar.audit_broken_wikilinks", null, "Broken [[Wiki-Links]]"), items: [] },
-      { key: "missing_image", title: tStr("caelmark.sidebar.audit_missing_images", null, "Missing Local Images"), items: [] },
+      {
+        key: "broken_file_link",
+        title: tStr("caelmark.sidebar.audit_broken_files", null, "Broken File Links"),
+        items: [],
+      },
+      {
+        key: "missing_anchor",
+        title: tStr("caelmark.sidebar.audit_missing_anchors", null, "Missing #Anchors"),
+        items: [],
+      },
+      {
+        key: "broken_wikilink",
+        title: tStr("caelmark.sidebar.audit_broken_wikilinks", null, "Broken [[Wiki-Links]]"),
+        items: [],
+      },
+      {
+        key: "missing_image",
+        title: tStr("caelmark.sidebar.audit_missing_images", null, "Missing Local Images"),
+        items: [],
+      },
     ];
     const byKey = new Map(groups.map((g) => [g.key, g]));
     for (const f of findings) {
@@ -5532,10 +5767,10 @@
               <span class="ws-search-hit-file">${escapeHtml(item.source_name || state.file_name)} <span class="ws-search-ln">:${safeInt(item.line, 1)}</span></span>
               <span class="ws-search-hit-snip audit-target">${escapeHtml(item.target || "")}</span>
               <span class="audit-detail">${escapeHtml(item.detail || "")}</span>
-            </button>`
+            </button>`,
             )
             .join("")}
-        </section>`
+        </section>`,
       )
       .join("");
 
@@ -5664,7 +5899,8 @@
               ? 0
               : e.key === "End"
                 ? tabOrder.length - 1
-                : (idx + (e.key === "ArrowRight" ? dirSign : -dirSign) + tabOrder.length) % tabOrder.length;
+                : (idx + (e.key === "ArrowRight" ? dirSign : -dirSign) + tabOrder.length) %
+                  tabOrder.length;
           const next = tabOrder[nextIdx];
           if (!next) return;
           updateConfig({ sidebar_tab: next.key });
@@ -5703,13 +5939,17 @@
     const wordLabel = tStr(
       "caelmark.count.words",
       { count: words },
-      `${fmtNum(words)} ${words === 1 ? "word" : "words"}`
+      `${fmtNum(words)} ${words === 1 ? "word" : "words"}`,
     );
     const minLabel =
       mins > 0
         ? tStr("caelmark.status.min_read", { minutes: fmtNum(mins) }, `${mins} min read`)
         : tStr("caelmark.status.under_min_read", null, "Under 1 min read");
-    return tStr("caelmark.status.reading_stats", { words: wordLabel, time: minLabel }, `${wordLabel} · ${minLabel}`);
+    return tStr(
+      "caelmark.status.reading_stats",
+      { words: wordLabel, time: minLabel },
+      `${wordLabel} · ${minLabel}`,
+    );
   }
 
   function formatBytesCompact(bytes) {
@@ -5718,7 +5958,8 @@
       return window.CaelI18n.formatBytes(b);
     }
     if (b < 1024) return `${fmtNum(b)} B`;
-    if (b < 1024 * 1024) return `${fmtNum(b / 1024, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} KB`;
+    if (b < 1024 * 1024)
+      return `${fmtNum(b / 1024, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} KB`;
     return `${fmtNum(b / (1024 * 1024), { minimumFractionDigits: 1, maximumFractionDigits: 1 })} MB`;
   }
 
@@ -5740,11 +5981,15 @@
     const parts = [];
     if (!state.is_empty) {
       const sizeBytes =
-        typeof state.file_bytes === "number"
-          ? state.file_bytes
-          : (state.raw_markdown || "").length;
+        typeof state.file_bytes === "number" ? state.file_bytes : (state.raw_markdown || "").length;
       parts.push(formatBytesCompact(sizeBytes));
-      parts.push(tStr("caelmark.status.render_time", { time: formatRenderTime(state.render_time_us) }, `Render ${formatRenderTime(state.render_time_us)}`));
+      parts.push(
+        tStr(
+          "caelmark.status.render_time",
+          { time: formatRenderTime(state.render_time_us) },
+          `Render ${formatRenderTime(state.render_time_us)}`,
+        ),
+      );
     }
     const tabCount = Array.isArray(state.tabs) ? state.tabs.length : 0;
     if (tabCount > 1) {
@@ -5760,16 +6005,16 @@
               app: formatMbCompact(latestMemMetrics.app_bytes),
               webview: formatMbCompact(latestMemMetrics.webview_bytes),
             },
-            `RAM ${formatMbCompact(latestMemMetrics.total_bytes)} (App ${formatMbCompact(latestMemMetrics.app_bytes)} · WebView ${formatMbCompact(latestMemMetrics.webview_bytes)})`
-          )
+            `RAM ${formatMbCompact(latestMemMetrics.total_bytes)} (App ${formatMbCompact(latestMemMetrics.app_bytes)} · WebView ${formatMbCompact(latestMemMetrics.webview_bytes)})`,
+          ),
         );
       } else {
         parts.push(
           tStr(
             "caelmark.status.ram_app",
             { app: formatMbCompact(latestMemMetrics.app_bytes) },
-            `RAM ${formatMbCompact(latestMemMetrics.app_bytes)}`
-          )
+            `RAM ${formatMbCompact(latestMemMetrics.app_bytes)}`,
+          ),
         );
       }
     }
@@ -5789,7 +6034,10 @@
     el.classList.toggle("hidden", !txt);
     el.textContent = txt;
     if (txt) {
-      const procRaw = latestMemMetrics && latestMemMetrics.webview_processes > 0 ? latestMemMetrics.webview_processes : 0;
+      const procRaw =
+        latestMemMetrics && latestMemMetrics.webview_processes > 0
+          ? latestMemMetrics.webview_processes
+          : 0;
       const procCount =
         procRaw > 0
           ? ` (${tStr("caelmark.status.webview_procs", { processes: tStr("caelmark.count.webview_processes", { count: procRaw }, `${procRaw} WebView ${procRaw === 1 ? "process" : "processes"}`) }, `${procRaw} WebView processes`)})`
@@ -5848,7 +6096,11 @@
 
     const diffLabel = tStr("caelmark.status.diff", null, "Diff");
     const diffTitle = tStr("caelmark.status.diff_title", null, "View unsaved changes diff");
-    const twTitle = tStr("caelmark.status.typewriter_title", null, "Keep cursor vertically centered while typing");
+    const twTitle = tStr(
+      "caelmark.status.typewriter_title",
+      null,
+      "Keep cursor vertically centered while typing",
+    );
     const eolAria = tStr("caelmark.a11y.line_ending", null, "Line ending format");
     const editorGroupHtml = showEditorParts
       ? `<div class="sb-editor-group">
@@ -5890,7 +6142,7 @@
       announce(
         next
           ? tStr("caelmark.announce.typewriter_enabled", null, "Typewriter scrolling enabled")
-          : tStr("caelmark.announce.typewriter_disabled", null, "Typewriter scrolling disabled")
+          : tStr("caelmark.announce.typewriter_disabled", null, "Typewriter scrolling disabled"),
       );
     });
     edStatusDiffBtn?.addEventListener("click", () => requestDiffModal("unsaved"));
@@ -5984,7 +6236,7 @@
     if (bRect.top < sRect.top + 8) {
       scrollHost.scrollTop = Math.max(0, scrollHost.scrollTop + (bRect.top - sRect.top) - 8);
     } else if (bRect.bottom > sRect.bottom - 8) {
-      scrollHost.scrollTop += (bRect.bottom - sRect.bottom) + 8;
+      scrollHost.scrollTop += bRect.bottom - sRect.bottom + 8;
     }
   }
 
@@ -6001,7 +6253,7 @@
           updateTocScrollSpy();
         });
       },
-      { passive: true }
+      { passive: true },
     );
   }
 
@@ -6059,8 +6311,7 @@
     const allRows = [...extraRows, ...items];
     const rows = allRows
       .map(
-        (entry) =>
-          `<tr><th>${escapeHtml(entry.key)}</th><td>${escapeHtml(entry.value)}</td></tr>`
+        (entry) => `<tr><th>${escapeHtml(entry.key)}</th><td>${escapeHtml(entry.value)}</td></tr>`,
       )
       .join("");
     const innerContent = `<summary>Metadata (${items.length} ${items.length === 1 ? "field" : "fields"})</summary><table class="fm-table">${rows}</table>`;
@@ -6088,15 +6339,17 @@
       }, 1200);
     };
     if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(text).then(done).catch(() => fallbackCopy(text, done));
+      navigator.clipboard
+        .writeText(text)
+        .then(done)
+        .catch(() => fallbackCopy(text, done));
     } else {
       fallbackCopy(text, done);
     }
   }
 
   function fallbackCopy(text, cb) {
-    const prevFocus =
-      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const prevFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const ta = document.createElement("textarea");
     ta.value = text;
     ta.style.position = "fixed";
@@ -6229,12 +6482,10 @@
       container.appendChild(docEl.cloneNode(true));
     }
     let strippedChrome = false;
-    container
-      .querySelectorAll(".code-copy-btn, .mermaid-actions, a.anchor")
-      .forEach((el) => {
-        strippedChrome = true;
-        el.remove();
-      });
+    container.querySelectorAll(".code-copy-btn, .mermaid-actions, a.anchor").forEach((el) => {
+      strippedChrome = true;
+      el.remove();
+    });
     // Unwrap accessibility-only zoom buttons and table scroll wrappers so copied HTML stays pure.
     container.querySelectorAll("button.img-zoom-btn, div.table-wrap").forEach((wrap) => {
       const parent = wrap.parentNode;
@@ -6266,14 +6517,23 @@
       copyText(html, null, strippedNote || "HTML source copied to clipboard");
       return;
     }
-    if (navigator.clipboard && typeof navigator.clipboard.write === "function" && typeof ClipboardItem === "function") {
+    if (
+      navigator.clipboard &&
+      typeof navigator.clipboard.write === "function" &&
+      typeof ClipboardItem === "function"
+    ) {
       const item = new ClipboardItem({
         "text/html": new Blob([html], { type: "text/html" }),
         "text/plain": new Blob([plain], { type: "text/plain" }),
       });
       navigator.clipboard
         .write([item])
-        .then(() => showToast(strippedNote || tStr("caelmark.toast.copied_rich_text", null, "Copied as rich text (HTML)")))
+        .then(() =>
+          showToast(
+            strippedNote ||
+              tStr("caelmark.toast.copied_rich_text", null, "Copied as rich text (HTML)"),
+          ),
+        )
         .catch(() => copyText(plain, null, "Copied plain text fallback"));
     } else {
       copyText(plain, null, "Copied plain text");
@@ -6293,8 +6553,16 @@
     activeAppDialogDetail = "";
     const resolvedChoice = String(choice || "");
     if (resolvedChoice === "copy" && detail) {
-      const copiedMsg = tStr("common.dialog.external_link_copied", null, "Link copied to clipboard.");
-      const failedMsg = tStr("common.dialog.external_link_copy_failed", null, "Could not copy link.");
+      const copiedMsg = tStr(
+        "common.dialog.external_link_copied",
+        null,
+        "Link copied to clipboard.",
+      );
+      const failedMsg = tStr(
+        "common.dialog.external_link_copy_failed",
+        null,
+        "Could not copy link.",
+      );
       if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
         navigator.clipboard
           .writeText(detail)
@@ -6364,9 +6632,10 @@
           ? '<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" focusable="false"><path d="M6.457 1.047c.659-1.234 2.427-1.234 3.086 0l6.082 11.378A1.75 1.75 0 0 1 14.082 15H1.918a1.75 1.75 0 0 1-1.543-2.575Zm1.763.707a.25.25 0 0 0-.44 0L1.698 13.132a.25.25 0 0 0 .22.368h12.164a.25.25 0 0 0 .22-.368Zm.53 3.996v2.5a.75.75 0 0 1-1.5 0v-2.5a.75.75 0 0 1 1.5 0ZM9 11a1 1 0 1 1-2 0 1 1 0 0 1 2 0Z"/></svg>'
           : '<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" focusable="false"><path d="M0 8a8 8 0 1 1 16 0A8 8 0 0 1 0 8Zm8-6.5a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13ZM6.5 7.75A.75.75 0 0 1 7.25 7h1a.75.75 0 0 1 .75.75v2.75h.25a.75.75 0 0 1 0 1.5h-2a.75.75 0 0 1 0-1.5h.25v-2h-.25a.75.75 0 0 1-.75-.75ZM8 6a1 1 0 1 1 0-2 1 1 0 0 1 0 2Z"/></svg>';
 
-    const rawButtons = Array.isArray(spec.buttons) && spec.buttons.length > 0
-      ? spec.buttons
-      : [{ id: "ok", label: tStr("common.dialog.ok", null, "OK"), variant: "primary" }];
+    const rawButtons =
+      Array.isArray(spec.buttons) && spec.buttons.length > 0
+        ? spec.buttons
+        : [{ id: "ok", label: tStr("common.dialog.ok", null, "OK"), variant: "primary" }];
     const defaultFocusId = String(spec.default_focus_id || rawButtons[0].id || "ok");
     activeAppDialogId = Math.max(0, safeInt(spec.id, 0));
     activeAppDialogCancelId = String(spec.cancel_id || "cancel");
@@ -6445,15 +6714,23 @@
 
     const bullets = [];
     if (info.blockedRemoteCount > 0) {
-      const remText = tStr("caelmark.count.remote_images", { count: info.blockedRemoteCount }, `${info.blockedRemoteCount} remote images`);
+      const remText = tStr(
+        "caelmark.count.remote_images",
+        { count: info.blockedRemoteCount },
+        `${info.blockedRemoteCount} remote images`,
+      );
       bullets.push(
-        `<li>${escapeHtml(tStr("caelmark.copy_notice.remote_item", { images: remText }, `${remText} blocked by Strict Offline Mode — keeping these URLs may cause the receiving app to load external tracking pixels.`))}</li>`
+        `<li>${escapeHtml(tStr("caelmark.copy_notice.remote_item", { images: remText }, `${remText} blocked by Strict Offline Mode — keeping these URLs may cause the receiving app to load external tracking pixels.`))}</li>`,
       );
     }
     if (info.localMdfileCount > 0) {
-      const locText = tStr("caelmark.count.local_image_links", { count: info.localMdfileCount }, `${info.localMdfileCount} local workspace image links`);
+      const locText = tStr(
+        "caelmark.count.local_image_links",
+        { count: info.localMdfileCount },
+        `${info.localMdfileCount} local workspace image links`,
+      );
       bullets.push(
-        `<li>${escapeHtml(tStr("caelmark.copy_notice.local_item", { images: locText }, `${locText} using internal CaelMark URLs that will not load in other apps.`))}</li>`
+        `<li>${escapeHtml(tStr("caelmark.copy_notice.local_item", { images: locText }, `${locText} using internal CaelMark URLs that will not load in other apps.`))}</li>`,
       );
     }
 
@@ -6480,8 +6757,12 @@
     modal.onclick = (e) => {
       if (e.target === modal) closeCopyNoticeModal();
     };
-    modal.querySelector("#copy-notice-close")?.addEventListener("click", () => closeCopyNoticeModal());
-    modal.querySelector("#copy-notice-cancel")?.addEventListener("click", () => closeCopyNoticeModal());
+    modal
+      .querySelector("#copy-notice-close")
+      ?.addEventListener("click", () => closeCopyNoticeModal());
+    modal
+      .querySelector("#copy-notice-cancel")
+      ?.addEventListener("click", () => closeCopyNoticeModal());
     modal.querySelector("#copy-notice-strip")?.addEventListener("click", () => {
       const cleaned = inspectAndCleanFragment(container.cloneNode(true), true);
       closeCopyNoticeModal();
@@ -6490,8 +6771,16 @@
         cleaned.html,
         info.plain || cleaned.plain,
         kind === "html_source"
-          ? tStr("caelmark.toast.copied_html_stripped", null, "Copied HTML source (blocked/local image URLs removed)")
-          : tStr("caelmark.toast.copied_rich_stripped", null, "Copied rich text (blocked/local image URLs removed)")
+          ? tStr(
+              "caelmark.toast.copied_html_stripped",
+              null,
+              "Copied HTML source (blocked/local image URLs removed)",
+            )
+          : tStr(
+              "caelmark.toast.copied_rich_stripped",
+              null,
+              "Copied rich text (blocked/local image URLs removed)",
+            ),
       );
     });
     modal.querySelector("#copy-notice-raw")?.addEventListener("click", () => {
@@ -6557,48 +6846,50 @@
 
   function enhanceTaskCheckboxes(scopeNodes = null) {
     if (state.is_empty) return;
-    queryElementsInScope('input.task-list-item-checkbox[data-task-line]', scopeNodes).forEach((cb) => {
-      if (cb.dataset.taskWired === "1") return;
-      const lineNum = Number(cb.getAttribute("data-task-line"));
-      if (!Number.isInteger(lineNum) || lineNum <= 0) return;
-      cb.dataset.taskWired = "1";
-      cb.disabled = false;
-      cb.setAttribute("aria-label", taskItemAccessibleLabel(cb));
-      cb.title = "Toggle task";
-      cb.addEventListener("change", (e) => {
-        e.stopPropagation();
-        if (viewMode !== "read" && editorInitialized && editorTextarea) {
-          const text = editorTextarea.value;
-          const lines = text.split("\n");
-          const idx = lineNum - 1;
-          if (idx >= 0 && idx < lines.length) {
-            const m = /^([\t >]*(?:[-*+]|\d+[.)])[\t ]+\[)([ xX])(\])/.exec(lines[idx]);
-            if (m) {
-              let offset = 0;
-              for (let i = 0; i < idx; i++) offset += lines[i].length + 1;
-              const charPos = offset + m[1].length;
-              const nextChar = m[2] === " " ? "x" : " ";
-              const prevStart = editorTextarea.selectionStart;
-              const prevEnd = editorTextarea.selectionEnd;
-              replaceEditorRange(charPos, charPos + 1, nextChar, prevStart, prevEnd, {
-                restoreFocusEl: cb,
-              });
-              return;
+    queryElementsInScope("input.task-list-item-checkbox[data-task-line]", scopeNodes).forEach(
+      (cb) => {
+        if (cb.dataset.taskWired === "1") return;
+        const lineNum = Number(cb.getAttribute("data-task-line"));
+        if (!Number.isInteger(lineNum) || lineNum <= 0) return;
+        cb.dataset.taskWired = "1";
+        cb.disabled = false;
+        cb.setAttribute("aria-label", taskItemAccessibleLabel(cb));
+        cb.title = "Toggle task";
+        cb.addEventListener("change", (e) => {
+          e.stopPropagation();
+          if (viewMode !== "read" && editorInitialized && editorTextarea) {
+            const text = editorTextarea.value;
+            const lines = text.split("\n");
+            const idx = lineNum - 1;
+            if (idx >= 0 && idx < lines.length) {
+              const m = /^([\t >]*(?:[-*+]|\d+[.)])[\t ]+\[)([ xX])(\])/.exec(lines[idx]);
+              if (m) {
+                let offset = 0;
+                for (let i = 0; i < idx; i++) offset += lines[i].length + 1;
+                const charPos = offset + m[1].length;
+                const nextChar = m[2] === " " ? "x" : " ";
+                const prevStart = editorTextarea.selectionStart;
+                const prevEnd = editorTextarea.selectionEnd;
+                replaceEditorRange(charPos, charPos + 1, nextChar, prevStart, prevEnd, {
+                  restoreFocusEl: cb,
+                });
+                return;
+              }
             }
           }
-        }
-        postIpc("toggle_task_item", {
-          line: lineNum,
-          ...editorPayloadFields(),
+          postIpc("toggle_task_item", {
+            line: lineNum,
+            ...editorPayloadFields(),
+          });
         });
-      });
-    });
+      },
+    );
   }
 
   function enhanceHeadingAnchors(scopeNodes = null) {
     queryElementsInScope(
       "h1 a.anchor, h2 a.anchor, h3 a.anchor, h4 a.anchor, h5 a.anchor, h6 a.anchor",
-      scopeNodes
+      scopeNodes,
     ).forEach((a) => {
       if (!a.textContent || !a.textContent.trim()) {
         a.textContent = "#";
@@ -6609,7 +6900,7 @@
         : "";
       a.setAttribute(
         "aria-label",
-        headingText ? `Copy link to section: ${headingText}` : "Copy link to section"
+        headingText ? `Copy link to section: ${headingText}` : "Copy link to section",
       );
       a.setAttribute("title", "Copy section anchor");
     });
@@ -6989,7 +7280,7 @@
     if (!svg) return svg;
     svg
       .querySelectorAll(
-        "foreignObject, script, iframe, object, embed, image, animate, animateTransform, animateMotion, set"
+        "foreignObject, script, iframe, object, embed, image, animate, animateTransform, animateMotion, set",
       )
       .forEach((n) => {
         n.remove();
@@ -7049,8 +7340,7 @@
     if (typeof stage.attachShadow === "function") {
       const shadow = stage.attachShadow({ mode: "open" });
       const baseStyle = document.createElement("style");
-      baseStyle.textContent =
-        ":host{display:block}svg{max-width:100%;height:auto;cursor:zoom-in;}";
+      baseStyle.textContent = ":host{display:block}svg{max-width:100%;height:auto;cursor:zoom-in;}";
       shadow.appendChild(baseStyle);
       shadow.appendChild(svg);
     } else {
@@ -7138,7 +7428,8 @@
           decorateMermaidBlock(el, svg, idx);
         } catch (_) {
           // Leave invalid diagram as plain source text without affecting sibling diagrams.
-          const orphan = document.getElementById(`d${renderId}`) || document.getElementById(renderId);
+          const orphan =
+            document.getElementById(`d${renderId}`) || document.getElementById(renderId);
           if (orphan && !el.contains(orphan)) orphan.remove();
         }
       }
@@ -7161,18 +7452,22 @@
       const parts = [];
       for (let i = start; i < end; i++) {
         parts.push(
-          `<tr><td class="src-ln" aria-hidden="true">${i + 1}</td><td class="src-txt">${escapeHtml(lines[i]) || " "}</td></tr>`
+          `<tr><td class="src-ln" aria-hidden="true">${i + 1}</td><td class="src-txt">${escapeHtml(lines[i]) || " "}</td></tr>`,
         );
       }
       return parts.join("");
     };
 
     const firstEnd = Math.min(lines.length, INITIAL_ROWS);
-    const srcLinesLabel = tStr("caelmark.count.lines", { count: lines.length }, `${lines.length} lines`);
+    const srcLinesLabel = tStr(
+      "caelmark.count.lines",
+      { count: lines.length },
+      `${lines.length} lines`,
+    );
     const srcHeaderText = tStr(
       "caelmark.source.header",
       { name: state.file_name, lines: srcLinesLabel },
-      `${state.file_name} — ${srcLinesLabel}`
+      `${state.file_name} — ${srcLinesLabel}`,
     );
     view.innerHTML = `
       <div class="source-header">
@@ -7222,11 +7517,15 @@
       announce(
         nextWrap
           ? tStr("caelmark.announce.source_wrap_enabled", null, "Source word wrap enabled")
-          : tStr("caelmark.announce.source_wrap_disabled", null, "Source word wrap disabled")
+          : tStr("caelmark.announce.source_wrap_disabled", null, "Source word wrap disabled"),
       );
     });
     view.querySelector("#src-copy-btn")?.addEventListener("click", (e) => {
-      copyText(raw, e.currentTarget, tStr("caelmark.toast.copied_raw_md", null, "Raw Markdown copied to clipboard"));
+      copyText(
+        raw,
+        e.currentTarget,
+        tStr("caelmark.toast.copied_raw_md", null, "Raw Markdown copied to clipboard"),
+      );
     });
   }
 
@@ -7437,7 +7736,7 @@
       document.body.scrollTop = 0;
       const paneRect = pane.getBoundingClientRect();
       const mRect = active.getBoundingClientRect();
-      const offset = (mRect.top - paneRect.top) - (pane.clientHeight / 2) + (mRect.height / 2);
+      const offset = mRect.top - paneRect.top - pane.clientHeight / 2 + mRect.height / 2;
       pane.scrollTop = Math.max(0, pane.scrollTop + offset);
     }
     updateFindCount();
@@ -7568,32 +7867,47 @@
       </div>
     `;
 
-    el.querySelector("#empty-open-btn")?.addEventListener("click", () => postIpc("open_file_dialog"));
+    el.querySelector("#empty-open-btn")?.addEventListener("click", () =>
+      postIpc("open_file_dialog"),
+    );
     el.querySelector("#empty-new-btn")?.addEventListener("click", () => openNewUntitledDocument());
-    el.querySelector("#empty-clear-recent")?.addEventListener("click", () => postIpc("clear_recent_files"));
+    el.querySelector("#empty-clear-recent")?.addEventListener("click", () =>
+      postIpc("clear_recent_files"),
+    );
     el.querySelectorAll(".recent-item").forEach((btn) => {
       btn.addEventListener("click", () => {
         const p = btn.getAttribute("data-path");
         if (p) postIpc("open_path", { path: p });
       });
     });
-    el.querySelector("#empty-assoc-btn")?.addEventListener("click", () => postIpc("toggle_association"));
-    el.querySelector("#empty-default-apps")?.addEventListener("click", () => postIpc("open_default_apps"));
+    el.querySelector("#empty-assoc-btn")?.addEventListener("click", () =>
+      postIpc("toggle_association"),
+    );
+    el.querySelector("#empty-default-apps")?.addEventListener("click", () =>
+      postIpc("open_default_apps"),
+    );
   }
 
   function previewBadgeText(kind) {
     switch (kind) {
-      case "anchor": return tStr("caelmark.preview.badge_anchor", null, "Section");
-      case "external": return tStr("caelmark.preview.badge_external", null, "External");
-      case "markdown": return tStr("caelmark.preview.badge_markdown", null, "Markdown");
-      case "missing": return tStr("caelmark.preview.badge_missing", null, "Missing");
+      case "anchor":
+        return tStr("caelmark.preview.badge_anchor", null, "Section");
+      case "external":
+        return tStr("caelmark.preview.badge_external", null, "External");
+      case "markdown":
+        return tStr("caelmark.preview.badge_markdown", null, "Markdown");
+      case "missing":
+        return tStr("caelmark.preview.badge_missing", null, "Missing");
       case "explorer":
         return isWindows
           ? tStr("caelmark.preview.badge_explorer", null, "Explorer")
           : tStr("caelmark.preview.badge_reveal", null, "Reveal");
-      case "folder": return tStr("caelmark.preview.badge_folder", null, "Folder");
-      case "blocked": return tStr("caelmark.preview.badge_blocked", null, "Blocked");
-      default: return "";
+      case "folder":
+        return tStr("caelmark.preview.badge_folder", null, "Folder");
+      case "blocked":
+        return tStr("caelmark.preview.badge_blocked", null, "Blocked");
+      default:
+        return "";
     }
   }
 
@@ -7686,7 +8000,8 @@
     content.addEventListener("mouseout", (e) => {
       const fromA = e.target.closest("a[href]");
       if (!fromA) return;
-      const toA = e.relatedTarget && e.relatedTarget.closest ? e.relatedTarget.closest("a[href]") : null;
+      const toA =
+        e.relatedTarget && e.relatedTarget.closest ? e.relatedTarget.closest("a[href]") : null;
       if (fromA !== toA) {
         hideLinkPreview();
       }
@@ -7700,7 +8015,8 @@
     content.addEventListener("focusout", (e) => {
       const fromA = e.target.closest("a[href]");
       if (!fromA) return;
-      const toA = e.relatedTarget && e.relatedTarget.closest ? e.relatedTarget.closest("a[href]") : null;
+      const toA =
+        e.relatedTarget && e.relatedTarget.closest ? e.relatedTarget.closest("a[href]") : null;
       if (fromA !== toA) {
         hideLinkPreview();
       }
@@ -7714,7 +8030,7 @@
           hideLinkPreview();
           scheduleSaveScroll();
         },
-        { passive: true }
+        { passive: true },
       );
     }
     window.addEventListener("blur", () => hideLinkPreview());
@@ -7799,7 +8115,9 @@
           (active.id === "editor-textarea" ||
             active.tagName === "INPUT" ||
             active.tagName === "TEXTAREA" ||
-            active.closest('#source-view, [aria-modal="true"]:not(.hidden), #lightbox:not(.hidden)'))
+            active.closest(
+              '#source-view, [aria-modal="true"]:not(.hidden), #lightbox:not(.hidden)',
+            ))
         ) {
           return;
         }
@@ -7946,11 +8264,17 @@
     const clone = srcNode.cloneNode(true);
     const srcCards =
       srcNode.nodeType === 1
-        ? Array.from(srcNode.matches?.(".mermaid-card") ? [srcNode] : srcNode.querySelectorAll(".mermaid-card"))
+        ? Array.from(
+            srcNode.matches?.(".mermaid-card")
+              ? [srcNode]
+              : srcNode.querySelectorAll(".mermaid-card"),
+          )
         : [];
     const cloneCards =
       clone.nodeType === 1
-        ? Array.from(clone.matches?.(".mermaid-card") ? [clone] : clone.querySelectorAll(".mermaid-card"))
+        ? Array.from(
+            clone.matches?.(".mermaid-card") ? [clone] : clone.querySelectorAll(".mermaid-card"),
+          )
         : [];
     for (let i = 0; i < srcCards.length; i++) {
       const sHost = srcCards[i]?.querySelector(".mermaid-stage");
@@ -8026,7 +8350,11 @@
         card.className = `slide-thumb ${idx === slideDeckIndex ? "active" : ""}`;
         card.setAttribute(
           "aria-label",
-          tStr("caelmark.slides.go_to_slide", { index: fmtNum(idx + 1), total: fmtNum(total) }, `Go to slide ${idx + 1} of ${total}`)
+          tStr(
+            "caelmark.slides.go_to_slide",
+            { index: fmtNum(idx + 1), total: fmtNum(total) },
+            `Go to slide ${idx + 1} of ${total}`,
+          ),
         );
         const num = document.createElement("span");
         num.className = "slide-thumb-num";
@@ -8105,7 +8433,13 @@
       renderSlideDeck();
     });
     deck.querySelector("#slide-exit-btn")?.addEventListener("click", () => closeSlideDeck());
-    announce(tStr("caelmark.slides.announce", { index: fmtNum(slideDeckIndex + 1), total: fmtNum(total) }, `Slide ${slideDeckIndex + 1} of ${total}`));
+    announce(
+      tStr(
+        "caelmark.slides.announce",
+        { index: fmtNum(slideDeckIndex + 1), total: fmtNum(total) },
+        `Slide ${slideDeckIndex + 1} of ${total}`,
+      ),
+    );
   }
 
   function openSlideDeck() {
@@ -8300,7 +8634,7 @@
         e.stopPropagation();
         stepLb(e.deltaY < 0 ? 0.2 : -0.2);
       },
-      { passive: false }
+      { passive: false },
     );
   }
 
@@ -8365,7 +8699,8 @@
       closePopover();
       const menu = document.getElementById("context-menu");
       if (!menu) return;
-      contextMenuReturnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      contextMenuReturnFocus =
+        document.activeElement instanceof HTMLElement ? document.activeElement : null;
 
       const selectedText = window.getSelection ? window.getSelection().toString() : "";
       const anchor = e.target.closest ? e.target.closest("a[href]") : null;
@@ -8374,7 +8709,11 @@
 
       const items = [];
       if (selectedText) {
-        items.push({ label: tStr("caelmark.menu.copy", null, "Copy"), shortcut: "Ctrl+C", fn: () => copyText(selectedText) });
+        items.push({
+          label: tStr("caelmark.menu.copy", null, "Copy"),
+          shortcut: "Ctrl+C",
+          fn: () => copyText(selectedText),
+        });
       }
       if (anchor) {
         const href = anchor.getAttribute("href");
@@ -8438,25 +8777,58 @@
           shortcut: "Ctrl+U",
           fn: () => toggleSourceView(),
         });
-        items.push({ label: tStr("caelmark.menu.find_in_page", null, "Find in Page…"), shortcut: "Ctrl+F", fn: () => openFindBar() });
-        items.push({ label: tStr("caelmark.toolbar.reload", null, "Reload"), shortcut: "Ctrl+R", fn: () => triggerManualReload() });
-        items.push({ label: tStr("caelmark.menu.print_pdf", null, "Print / Save as PDF…"), shortcut: "Ctrl+P", fn: () => triggerPrint() });
+        items.push({
+          label: tStr("caelmark.menu.find_in_page", null, "Find in Page…"),
+          shortcut: "Ctrl+F",
+          fn: () => openFindBar(),
+        });
+        items.push({
+          label: tStr("caelmark.toolbar.reload", null, "Reload"),
+          shortcut: "Ctrl+R",
+          fn: () => triggerManualReload(),
+        });
+        items.push({
+          label: tStr("caelmark.menu.print_pdf", null, "Print / Save as PDF…"),
+          shortcut: "Ctrl+P",
+          fn: () => triggerPrint(),
+        });
         if (state.file_path) {
           items.push({ divider: true });
-          items.push({ label: tStr("caelmark.menu.copy_html_source", null, "Copy as HTML"), fn: () => copyDocumentHtml() });
-          items.push({ label: tStr("caelmark.menu.copy_file_path", null, "Copy File Path"), fn: () => copyText(state.file_path) });
-          items.push({ label: tStr("caelmark.menu.reveal_in", { manager: fileManagerLabel }, `Reveal in ${fileManagerLabel}`), fn: () => postIpc("reveal_current_file") });
+          items.push({
+            label: tStr("caelmark.menu.copy_html_source", null, "Copy as HTML"),
+            fn: () => copyDocumentHtml(),
+          });
+          items.push({
+            label: tStr("caelmark.menu.copy_file_path", null, "Copy File Path"),
+            fn: () => copyText(state.file_path),
+          });
+          items.push({
+            label: tStr(
+              "caelmark.menu.reveal_in",
+              { manager: fileManagerLabel },
+              `Reveal in ${fileManagerLabel}`,
+            ),
+            fn: () => postIpc("reveal_current_file"),
+          });
         }
       } else {
-        items.push({ label: tStr("caelmark.menu.new_document", null, "New Document"), shortcut: "Ctrl+N", fn: () => openNewUntitledDocument() });
-        items.push({ label: tStr("caelmark.menu.open_file", null, "Open File…"), shortcut: "Ctrl+O", fn: () => postIpc("open_file_dialog") });
+        items.push({
+          label: tStr("caelmark.menu.new_document", null, "New Document"),
+          shortcut: "Ctrl+N",
+          fn: () => openNewUntitledDocument(),
+        });
+        items.push({
+          label: tStr("caelmark.menu.open_file", null, "Open File…"),
+          shortcut: "Ctrl+O",
+          fn: () => postIpc("open_file_dialog"),
+        });
       }
 
       menu.innerHTML = items
         .map((it, idx) =>
           it.divider
             ? '<div class="menu-divider" role="separator"></div>'
-            : `<button class="menu-item" type="button" role="menuitem" data-cm-idx="${idx}"><span>${escapeHtml(it.label)}</span>${it.shortcut ? `<span class="menu-shortcut" aria-hidden="true">${escapeHtml(it.shortcut)}</span>` : ""}</button>`
+            : `<button class="menu-item" type="button" role="menuitem" data-cm-idx="${idx}"><span>${escapeHtml(it.label)}</span>${it.shortcut ? `<span class="menu-shortcut" aria-hidden="true">${escapeHtml(it.shortcut)}</span>` : ""}</button>`,
         )
         .join("");
 
@@ -8483,11 +8855,14 @@
   }
 
   let prefsTab = "";
+  let activeAccentPrefsApi = null;
 
   function closePrefsModal() {
     const modal = document.getElementById("prefs-modal");
     if (!modal) return;
     const wasOpen = !modal.classList.contains("hidden");
+    activeAccentPrefsApi = null;
+    window.CaelUI?.clearAccentPreviewCss?.();
     modal.classList.add("hidden");
     modal.innerHTML = "";
     if (wasOpen) deactivateModal(modal);
@@ -8524,6 +8899,7 @@
   function renderPrefsModal(isInitialOpen = false) {
     const modal = document.getElementById("prefs-modal");
     if (!modal) return;
+    activeAccentPrefsApi = null;
     const restoreSelector = isInitialOpen ? null : capturePrefsFocusSelector(modal);
     const cfg = state.config;
     const print = cfg.print || {};
@@ -8537,9 +8913,16 @@
       { id: "performance", label: tStr("caelmark.prefs.performance", null, "Performance") },
       { id: "security", label: tStr("caelmark.prefs.security", null, "Security") },
       { id: "print", label: tStr("caelmark.prefs.print", null, "Print") },
-      { id: "windows", label: isWindows ? tStr("caelmark.prefs.windows", null, "Windows") : tStr("caelmark.prefs.desktop", null, "Desktop") },
+      {
+        id: "windows",
+        label: isWindows
+          ? tStr("caelmark.prefs.windows", null, "Windows")
+          : tStr("caelmark.prefs.desktop", null, "Desktop"),
+      },
       { id: "language", icon: "globe", label: tStr("common.prefs.language.tab", null, "Language") },
-    ].sort((a, b) => (collator ? collator.compare(a.label, b.label) : a.label.localeCompare(b.label)));
+    ].sort((a, b) =>
+      collator ? collator.compare(a.label, b.label) : a.label.localeCompare(b.label),
+    );
     if (!categories.some((c) => c.id === prefsTab)) {
       prefsTab = categories[0]?.id || "appearance";
     }
@@ -8558,9 +8941,9 @@
     let panelHtml = "";
     if (prefsTab === "appearance") {
       const themesList = orderThemes(
-        (state.themes && state.themes.length > 0)
+        state.themes && state.themes.length > 0
           ? state.themes
-          : [{ id: "default", name: "Default", is_user: false }]
+          : [{ id: "default", name: "Default", is_user: false }],
       );
       const currentColorTheme = cfg.color_theme || "default";
       const themeOpts = themesList
@@ -8613,6 +8996,7 @@
           <div class="prefs-notice" id="pref-themes-status" role="status" aria-live="polite"></div>
           ${themeWarnHtml}
         </div>
+        <div id="pref-accent-mount"></div>
         <div class="prefs-row">
           <label class="pop-check">
             <input type="checkbox" id="pref-boost-contrast" ${cfg.boost_ui_contrast ? "checked" : ""}>
@@ -8620,7 +9004,9 @@
           </label>
           <div class="prefs-desc">${escapeHtml(tStr("caelmark.prefs.boost_contrast_desc", null, "Keeps your selected color theme while strengthening contrast for accessibility: active tabs, toolbar buttons, and outline items switch to crisp body text with a bold accent border; form borders sharpen to at least 3:1; and Find highlights and GitHub Alert colors meet WCAG AA (at least 4.5:1)."))}</div>
         </div>
-        ${isWindows ? `<div class="prefs-row">
+        ${
+          isWindows
+            ? `<div class="prefs-row">
           <label class="pop-check">
             <input type="checkbox" id="pref-match-titlebar" ${cfg.match_titlebar_color !== false ? "checked" : ""}>
             <span>${escapeHtml(tStr("caelmark.prefs.match_titlebar", null, "Match titlebar color to active theme"))}</span>
@@ -8629,7 +9015,9 @@
             <input type="checkbox" id="pref-mica" ${cfg.mica_backdrop !== false ? "checked" : ""}>
             <span>${escapeHtml(tStr("caelmark.prefs.mica_backdrop", null, "Windows 11 Mica titlebar backdrop"))}</span>
           </label>
-        </div>` : ""}
+        </div>`
+            : ""
+        }
       `;
     } else if (prefsTab === "reading") {
       const collator = makeFontCollator();
@@ -8667,7 +9055,9 @@
           known.add("monospace");
         }
         if (customList.length > 0) {
-          const customLabel = escapeHtml(tStr("common.prefs.font.group_custom", null, "Custom Fonts"));
+          const customLabel = escapeHtml(
+            tStr("common.prefs.font.group_custom", null, "Custom Fonts"),
+          );
           const cOpts = customList
             .map((f) => {
               known.add(f.toLowerCase());
@@ -8682,7 +9072,9 @@
           );
         } else if (isMono) {
           if (monoSorted.length > 0) {
-            const mLabel = escapeHtml(tStr("common.prefs.font.group_monospace", null, "Monospace Fonts"));
+            const mLabel = escapeHtml(
+              tStr("common.prefs.font.group_monospace", null, "Monospace Fonts"),
+            );
             const mOpts = monoSorted
               .map((f) => {
                 known.add(f.toLowerCase());
@@ -8693,7 +9085,9 @@
           }
           const others = allSorted.filter((f) => !monoKeys.has(f.toLowerCase()));
           if (others.length > 0) {
-            const oLabel = escapeHtml(tStr("common.prefs.font.group_other_installed", null, "Other Installed Fonts"));
+            const oLabel = escapeHtml(
+              tStr("common.prefs.font.group_other_installed", null, "Other Installed Fonts"),
+            );
             const oOpts = others
               .map((f) => {
                 known.add(f.toLowerCase());
@@ -8703,7 +9097,9 @@
             opts.push(`<optgroup label="${oLabel}">${oOpts}</optgroup>`);
           }
         } else if (allSorted.length > 0) {
-          const iLabel = escapeHtml(tStr("common.prefs.font.group_installed", null, "Installed Fonts"));
+          const iLabel = escapeHtml(
+            tStr("common.prefs.font.group_installed", null, "Installed Fonts"),
+          );
           const iOpts = allSorted
             .map((f) => {
               known.add(f.toLowerCase());
@@ -9001,8 +9397,16 @@
       `;
     } else if (prefsTab === "windows") {
       const assocDesc = isWindows
-        ? tStr("caelmark.prefs.assoc_desc_windows", null, "Registers .md, .markdown, .mdown, and .mkd under your per-user Windows registry (HKCU) without requiring Administrator permission.")
-        : tStr("caelmark.prefs.assoc_desc_linux", null, "Installs a per-user desktop entry at ~/.local/share/applications/caelmark.desktop and associates Markdown MIME types via xdg-mime.");
+        ? tStr(
+            "caelmark.prefs.assoc_desc_windows",
+            null,
+            "Registers .md, .markdown, .mdown, and .mkd under your per-user Windows registry (HKCU) without requiring Administrator permission.",
+          )
+        : tStr(
+            "caelmark.prefs.assoc_desc_linux",
+            null,
+            "Installs a per-user desktop entry at ~/.local/share/applications/caelmark.desktop and associates Markdown MIME types via xdg-mime.",
+          );
       const assocStatus = state.is_associated
         ? `${tStr("caelmark.empty.registered", null, "Registered")} ✓`
         : tStr("caelmark.empty.not_registered", null, "Not registered");
@@ -9033,6 +9437,28 @@
         </div>
       </div>
     `;
+    if (prefsTab === "appearance") {
+      const accentMount = modal.querySelector("#pref-accent-mount");
+      if (
+        accentMount &&
+        window.CaelUI &&
+        typeof window.CaelUI.buildAccentPrefsSection === "function"
+      ) {
+        activeAccentPrefsApi = window.CaelUI.buildAccentPrefsSection({
+          accentLight: cfg.accent_light || "default",
+          accentDark: cfg.accent_dark || "default",
+          effectiveTheme: effectiveTheme(),
+          onChange: (mode, value) => {
+            const key = mode === "dark" ? "accent_dark" : "accent_light";
+            updateConfig({ [key]: value });
+            if (state.has_mermaid) {
+              setTimeout(() => renderMermaid(), 60);
+            }
+          },
+        });
+        accentMount.replaceWith(activeAccentPrefsApi.element);
+      }
+    }
     if (prefsTab === "language") {
       const panelEl = modal.querySelector(".prefs-panel");
       if (panelEl) {
@@ -9070,7 +9496,7 @@
         sysOpt.textContent = tStr(
           "common.prefs.language.system_default",
           { locale: resolvedSystemName },
-          `System default (${resolvedSystemName})`
+          `System default (${resolvedSystemName})`,
         );
         select.appendChild(sysOpt);
 
@@ -9109,7 +9535,7 @@
         desc.textContent = tStr(
           "common.prefs.language.description",
           null,
-          "Changes apply immediately. Drop customized .json catalogs into your locales folder to override or add languages."
+          "Changes apply immediately. Drop customized .json catalogs into your locales folder to override or add languages.",
         );
         row.appendChild(desc);
 
@@ -9139,8 +9565,16 @@
           actions.appendChild(btn);
         };
         addBtn("btn-lang-open-folder", "common.prefs.language.open_folder", "Open Locales Folder");
-        addBtn("btn-lang-export-template", "common.prefs.language.export_template", "Export Translation Template…");
-        addBtn("btn-lang-export-current", "common.prefs.language.export_current", "Export Current Locale…");
+        addBtn(
+          "btn-lang-export-template",
+          "common.prefs.language.export_template",
+          "Export Translation Template…",
+        );
+        addBtn(
+          "btn-lang-export-current",
+          "common.prefs.language.export_current",
+          "Export Current Locale…",
+        );
         addBtn("btn-lang-reload", "common.prefs.language.reload", "Reload Locales");
         row.appendChild(actions);
 
@@ -9149,7 +9583,11 @@
           warnBox.className = "prefs-notice warn";
           warnBox.setAttribute("role", "status");
           const warnTitle = document.createElement("strong");
-          warnTitle.textContent = tStr("common.prefs.language.warnings_title", null, "Locale warnings");
+          warnTitle.textContent = tStr(
+            "common.prefs.language.warnings_title",
+            null,
+            "Locale warnings",
+          );
           warnBox.appendChild(warnTitle);
           const list = document.createElement("ul");
           list.className = "prefs-lang-warnings";
@@ -9609,7 +10047,7 @@
       btn.textContent = tStr(
         "common.about.checked_wait",
         { seconds: fmtNum(remSecs) },
-        `Checked (wait ${remSecs}s)`
+        `Checked (wait ${remSecs}s)`,
       );
       if (!updateCooldownTimer) {
         updateCooldownTimer = setInterval(() => {
@@ -9649,7 +10087,8 @@
         postIpc("open_external", { url: res.release_url });
       });
     } else {
-      statusBox.textContent = res.message || tStr("common.about.update_finished", null, "Update check finished.");
+      statusBox.textContent =
+        res.message || tStr("common.about.update_finished", null, "Update check finished.");
     }
   }
 
@@ -9670,7 +10109,7 @@
     closeContextMenu();
     hideLinkPreview();
 
-    const ver = escapeHtml(state.app_version || "0.18.0");
+    const ver = escapeHtml(state.app_version || "0.19.0");
     const repoUrl = typeof state.repo_url === "string" ? state.repo_url : "";
     const mitUrl = "https://opensource.org/license/mit";
     const oflUrl = "https://openfontlicense.org/";
@@ -9723,7 +10162,11 @@
       const statusBox = modal.querySelector("#about-update-status");
       if (statusBox) {
         statusBox.className = "about-update-status";
-        statusBox.textContent = tStr("common.about.checking_github", null, "Checking GitHub Releases…");
+        statusBox.textContent = tStr(
+          "common.about.checking_github",
+          null,
+          "Checking GitHub Releases…",
+        );
       }
       postIpc("check_updates");
     });
@@ -9732,7 +10175,11 @@
       const statusBox = modal.querySelector("#about-update-status");
       if (statusBox) {
         statusBox.className = "about-update-status";
-        statusBox.textContent = tStr("common.about.checking_github", null, "Checking GitHub Releases…");
+        statusBox.textContent = tStr(
+          "common.about.checking_github",
+          null,
+          "Checking GitHub Releases…",
+        );
       }
     } else if (lastUpdateResult) {
       renderUpdateStatus(modal, lastUpdateResult);
@@ -9917,7 +10364,8 @@
           title: tStr("caelmark.menu.new_tab", null, "New Tab"),
           sub: "Ctrl+T",
           restoreFocus: false,
-          fn: () => postIpc("new_tab", { from_scroll_y: currentScrollY(), ...editorPayloadFields() }),
+          fn: () =>
+            postIpc("new_tab", { from_scroll_y: currentScrollY(), ...editorPayloadFields() }),
         },
       ];
       if (tabs.length >= 2) {
@@ -9946,26 +10394,37 @@
             fn: () => saveCurrentDocument(true),
           },
           {
-            title: tStr("caelmark.palette.cmd_cycle_mode", null, "Cycle View Mode (Read / Split / Edit)"),
+            title: tStr(
+              "caelmark.palette.cmd_cycle_mode",
+              null,
+              "Cycle View Mode (Read / Split / Edit)",
+            ),
             sub: "Ctrl+E",
             restoreFocus: false,
             fn: () => cycleViewMode(),
           },
           {
             title: tStr("caelmark.palette.cmd_mode_read", null, "View Mode: Read"),
-            sub: viewMode === "read" ? tStr("caelmark.menu.active_check", null, "Active") : "Ctrl+E",
+            sub:
+              viewMode === "read" ? tStr("caelmark.menu.active_check", null, "Active") : "Ctrl+E",
             restoreFocus: true,
             fn: () => setViewMode("read"),
           },
           {
-            title: tStr("caelmark.palette.cmd_mode_split", null, "View Mode: Split (Editor + Preview)"),
-            sub: viewMode === "split" ? tStr("caelmark.menu.active_check", null, "Active") : "Ctrl+E",
+            title: tStr(
+              "caelmark.palette.cmd_mode_split",
+              null,
+              "View Mode: Split (Editor + Preview)",
+            ),
+            sub:
+              viewMode === "split" ? tStr("caelmark.menu.active_check", null, "Active") : "Ctrl+E",
             restoreFocus: false,
             fn: () => setViewMode("split"),
           },
           {
             title: tStr("caelmark.palette.cmd_mode_edit", null, "View Mode: Edit"),
-            sub: viewMode === "edit" ? tStr("caelmark.menu.active_check", null, "Active") : "Ctrl+E",
+            sub:
+              viewMode === "edit" ? tStr("caelmark.menu.active_check", null, "Active") : "Ctrl+E",
             restoreFocus: false,
             fn: () => setViewMode("edit"),
           },
@@ -10020,7 +10479,8 @@
           },
           {
             title: "Title Bar Path: Filename",
-            sub: (state.config.title_bar_path || "filename") === "filename" ? "Active" : "Title bar",
+            sub:
+              (state.config.title_bar_path || "filename") === "filename" ? "Active" : "Title bar",
             restoreFocus: true,
             fn: () => updateConfig({ title_bar_path: "filename" }),
           },
@@ -10038,8 +10498,16 @@
           },
           {
             title: editorTabMovesFocus
-              ? tStr("caelmark.palette.cmd_tab_indent", null, "Editor Tab Key: Indent Text (Disable Move Focus)")
-              : tStr("caelmark.palette.cmd_tab_move_focus", null, "Editor Tab Key: Move Focus (Accessibility)"),
+              ? tStr(
+                  "caelmark.palette.cmd_tab_indent",
+                  null,
+                  "Editor Tab Key: Indent Text (Disable Move Focus)",
+                )
+              : tStr(
+                  "caelmark.palette.cmd_tab_move_focus",
+                  null,
+                  "Editor Tab Key: Move Focus (Accessibility)",
+                ),
             sub: "Ctrl+M",
             restoreFocus: true,
             fn: () => {
@@ -10053,15 +10521,27 @@
           },
           {
             title: state.config.boost_ui_contrast
-              ? tStr("caelmark.palette.cmd_disable_contrast", null, "Disable Boost UI Contrast (WCAG 2.1 AA)")
-              : tStr("caelmark.palette.cmd_enable_contrast", null, "Enable Boost UI Contrast (WCAG 2.1 AA)"),
+              ? tStr(
+                  "caelmark.palette.cmd_disable_contrast",
+                  null,
+                  "Disable Boost UI Contrast (WCAG 2.1 AA)",
+                )
+              : tStr(
+                  "caelmark.palette.cmd_enable_contrast",
+                  null,
+                  "Enable Boost UI Contrast (WCAG 2.1 AA)",
+                ),
             sub: tStr("caelmark.prefs.appearance", null, "Appearance"),
             restoreFocus: true,
             fn: () => updateConfig({ boost_ui_contrast: !state.config.boost_ui_contrast }),
           },
           {
             title: state.config.typewriter_scroll
-              ? tStr("caelmark.palette.cmd_disable_typewriter", null, "Disable Typewriter Scrolling")
+              ? tStr(
+                  "caelmark.palette.cmd_disable_typewriter",
+                  null,
+                  "Disable Typewriter Scrolling",
+                )
               : tStr("caelmark.palette.cmd_enable_typewriter", null, "Enable Typewriter Scrolling"),
             sub: tStr("caelmark.prefs.editor", null, "Editor"),
             restoreFocus: true,
@@ -10080,7 +10560,8 @@
             title: tStr("caelmark.menu.compare", null, "Compare…"),
             sub: "Diff Overlay",
             restoreFocus: false,
-            fn: () => requestDiffModal("compare", { baselineKind: state.dirty ? "unsaved" : "git_head" }),
+            fn: () =>
+              requestDiffModal("compare", { baselineKind: state.dirty ? "unsaved" : "git_head" }),
           },
           {
             title: tStr("caelmark.palette.cmd_diff_git", null, "Diff vs. Git HEAD"),
@@ -10104,7 +10585,11 @@
             },
           },
           {
-            title: tStr("caelmark.palette.cmd_format_table", null, "Format Markdown Table at Cursor"),
+            title: tStr(
+              "caelmark.palette.cmd_format_table",
+              null,
+              "Format Markdown Table at Cursor",
+            ),
             sub: "Alt+Shift+F",
             restoreFocus: false,
             fn: () => {
@@ -10207,7 +10692,7 @@
             sub: "Ctrl+P",
             restoreFocus: true,
             fn: () => setTimeout(() => triggerPrint(), 30),
-          }
+          },
         );
       }
       cmds.push(
@@ -10268,7 +10753,7 @@
           sub: "Version & updates",
           restoreFocus: false,
           fn: () => openAboutModal(),
-        }
+        },
       );
 
       const cmdBadge = tStr("common.palette.badge_cmd", null, "Cmd");
@@ -10288,9 +10773,9 @@
 
     if (mode === "all" || mode === "themes") {
       const themesList = orderThemes(
-        (state.themes && state.themes.length > 0)
+        state.themes && state.themes.length > 0
           ? state.themes
-          : [{ id: "default", name: "Default", is_user: false }]
+          : [{ id: "default", name: "Default", is_user: false }],
       );
       const activeLabel = tStr("caelmark.menu.active_check", null, "Active");
       themesList.forEach((t) => {
@@ -10346,7 +10831,8 @@
     if (paletteFilteredItems.length === 0) {
       list.innerHTML = `<div class="palette-empty">${escapeHtml(tStr("common.palette.no_results", null, "No matching results."))}</div>`;
       input.removeAttribute("aria-activedescendant");
-      if (status) status.textContent = tStr("common.palette.no_results_status", null, "No matching results");
+      if (status)
+        status.textContent = tStr("common.palette.no_results_status", null, "No matching results");
       return;
     }
 
@@ -10372,7 +10858,7 @@
       status.textContent = tStr(
         "common.palette.result_count",
         { count: paletteFilteredItems.length },
-        `${paletteFilteredItems.length} ${paletteFilteredItems.length === 1 ? "result" : "results"}`
+        `${paletteFilteredItems.length} ${paletteFilteredItems.length === 1 ? "result" : "results"}`,
       );
     }
 
@@ -10597,17 +11083,23 @@
         Boolean(
           editorFindBar &&
             document.activeElement instanceof Node &&
-            editorFindBar.contains(document.activeElement)
+            editorFindBar.contains(document.activeElement),
         );
       const inEditable =
         e.target instanceof HTMLElement &&
         Boolean(e.target.closest("input, textarea, select, [contenteditable]"));
       if (e.key === "F6" && !e.ctrlKey && !e.altKey && !e.metaKey) {
         e.preventDefault();
-        const isVisiblyLaidOut = (el) => !!(el && el.getClientRects && el.getClientRects().length > 0);
+        const isVisiblyLaidOut = (el) =>
+          !!(el && el.getClientRects && el.getClientRects().length > 0);
         const regions = [];
         const tb = document.getElementById("toolbar");
-        if (!zenMode && tb && !document.body.classList.contains("toolbar-hidden") && isVisiblyLaidOut(tb)) {
+        if (
+          !zenMode &&
+          tb &&
+          !document.body.classList.contains("toolbar-hidden") &&
+          isVisiblyLaidOut(tb)
+        ) {
           const btn = tb.querySelector("button:not([disabled])");
           if (btn) regions.push({ el: btn, label: "Toolbar" });
         }
@@ -10640,8 +11132,10 @@
               (r.el.closest &&
                 cur &&
                 r.el
-                  .closest("#toolbar, #toc-sidebar, #editor-pane, #reader-pane, #empty-state, #status-bar")
-                  ?.contains(cur))
+                  .closest(
+                    "#toolbar, #toc-sidebar, #editor-pane, #reader-pane, #empty-state, #status-bar",
+                  )
+                  ?.contains(cur)),
           );
           const delta = e.shiftKey ? -1 : 1;
           const next = regions[(curIdx + delta + regions.length) % regions.length];
@@ -10923,7 +11417,7 @@
           stepZoom(e.deltaY < 0 ? 10 : -10, { debounceIpc: true });
         }
       },
-      { passive: false }
+      { passive: false },
     );
   }
 
@@ -10956,9 +11450,10 @@
     if (oldNode.nodeType !== Node.ELEMENT_NODE || newNode.nodeType !== Node.ELEMENT_NODE) {
       return true;
     }
-    const liveTarget = oldNode.classList.contains("table-wrap") && oldNode.firstElementChild
-      ? oldNode.firstElementChild
-      : oldNode;
+    const liveTarget =
+      oldNode.classList.contains("table-wrap") && oldNode.firstElementChild
+        ? oldNode.firstElementChild
+        : oldNode;
     const liveSpEls = liveTarget.querySelectorAll("[data-sourcepos]");
     const freshSpEls = newNode.querySelectorAll("[data-sourcepos]");
     if (liveSpEls.length !== freshSpEls.length) {
@@ -11019,7 +11514,7 @@
         oldNodes[oldTail - 1],
         newNodes[newTail - 1],
         getOldSig,
-        getNewSig(newTail - 1)
+        getNewSig(newTail - 1),
       )
     ) {
       oldTail--;
@@ -11097,8 +11592,7 @@
     const nextTocSig = JSON.stringify(state.toc || []);
     const sidebar = document.getElementById("toc-sidebar");
     const editingWsFilter =
-      document.activeElement instanceof HTMLElement &&
-      document.activeElement.id === "ws-filter";
+      document.activeElement instanceof HTMLElement && document.activeElement.id === "ws-filter";
     if (
       nextTocSig !== lastTocSignature &&
       !editingWsFilter &&
@@ -11122,7 +11616,7 @@
     }
     if (focusedTaskLine && docContent) {
       const nextCb = docContent.querySelector(
-        `input.task-list-item-checkbox[data-task-line="${focusedTaskLine}"]`
+        `input.task-list-item-checkbox[data-task-line="${focusedTaskLine}"]`,
       );
       if (nextCb instanceof HTMLElement) {
         nextCb.focus({ preventScroll: true });
@@ -11293,7 +11787,8 @@
       state.raw_markdown = "";
       rawMarkdownLoaded = false;
     }
-    const nextLf = typeof payload.raw_markdown === "string" ? normalizeLf(payload.raw_markdown) : "";
+    const nextLf =
+      typeof payload.raw_markdown === "string" ? normalizeLf(payload.raw_markdown) : "";
     if (typeof payload.dirty === "boolean") state.dirty = payload.dirty;
     if (typeof payload.external_conflict === "boolean") {
       state.external_conflict = payload.external_conflict;
@@ -11317,7 +11812,7 @@
       editorTextarea.value = nextLf;
       editorTextarea.setSelectionRange(
         Math.min(selStart, nextLf.length),
-        Math.min(selEnd, nextLf.length)
+        Math.min(selEnd, nextLf.length),
       );
       editorTextarea.scrollTop = prevScroll;
       if (editorGutter) editorGutter.scrollTop = prevScroll;
@@ -11333,6 +11828,7 @@
     const prev = document.documentElement.getAttribute("data-theme");
     applyConfigStyles();
     const next = document.documentElement.getAttribute("data-theme");
+    activeAccentPrefsApi?.sync({ effectiveTheme: next || effectiveTheme() });
     if (prev !== next && state.has_mermaid) {
       renderMermaid();
     }
@@ -11369,6 +11865,7 @@
     if (customLink) {
       customLink.href = `/custom.css?v=${Date.now()}`;
     }
+    window.CaelUI?.clearAccentPreviewCss?.();
     if (state.has_mermaid) {
       setTimeout(() => renderMermaid(), 60);
     }
@@ -11379,6 +11876,31 @@
       if (status) {
         status.textContent = tStr("common.prefs.theme.reloaded", null, "Themes reloaded.");
       }
+    }
+  };
+
+  window.__caelmarkAccentCssUpdated = (css) => {
+    if (typeof css !== "string") return;
+    let styleEl = document.getElementById("user-accent-css");
+    if (!styleEl) {
+      styleEl = document.createElement("style");
+      styleEl.id = "user-accent-css";
+      const customLink = document.getElementById("custom-css");
+      if (customLink && customLink.parentNode) {
+        customLink.parentNode.insertBefore(styleEl, customLink);
+      } else {
+        document.head.appendChild(styleEl);
+      }
+    }
+    styleEl.textContent = css;
+    window.CaelUI?.clearAccentPreviewCss?.();
+    activeAccentPrefsApi?.sync({
+      accentLight: state.config?.accent_light || "default",
+      accentDark: state.config?.accent_dark || "default",
+      effectiveTheme: effectiveTheme(),
+    });
+    if (state.has_mermaid) {
+      setTimeout(() => renderMermaid(), 60);
     }
   };
 
@@ -11534,9 +12056,11 @@
     const imagesLabel = tStr(
       "caelmark.count.images",
       { count: relPaths.length },
-      `${relPaths.length} ${relPaths.length === 1 ? "image" : "images"}`
+      `${relPaths.length} ${relPaths.length === 1 ? "image" : "images"}`,
     );
-    showToast(`${tStr("caelmark.toast.inserted_images", { images: imagesLabel }, `Inserted ${imagesLabel}`)}${note}`);
+    showToast(
+      `${tStr("caelmark.toast.inserted_images", { images: imagesLabel }, `Inserted ${imagesLabel}`)}${note}`,
+    );
   };
 
   window.__caelmarkSlideNotes = (payload) => {
@@ -11571,7 +12095,7 @@
       announce(
         n === 0
           ? `No matches found for ${wsSearchResult.query || ""}`
-          : `${n}${wsSearchResult.truncated ? " plus" : ""} ${n === 1 ? "match" : "matches"} in ${files} ${files === 1 ? "file" : "files"}`
+          : `${n}${wsSearchResult.truncated ? " plus" : ""} ${n === 1 ? "match" : "matches"} in ${files} ${files === 1 ? "file" : "files"}`,
       );
     }
   };
@@ -11613,7 +12137,7 @@
       req.end,
       converted,
       req.start + converted.length,
-      req.start + converted.length
+      req.start + converted.length,
     );
     if (payload.ok && payload.markdown && payload.markdown.trim().length > 0) {
       announce("Pasted formatted Markdown");
@@ -11631,7 +12155,7 @@
       announce(
         n === 0
           ? "Link audit complete: no broken links or missing images found"
-          : `Link audit complete: ${n} ${n === 1 ? "issue" : "issues"} found`
+          : `Link audit complete: ${n} ${n === 1 ? "issue" : "issues"} found`,
       );
     }
   };
@@ -11737,7 +12261,12 @@
     if (window.CaelI18n && typeof window.CaelI18n.init === "function") {
       window.CaelI18n.init(payload);
     } else {
-      const dir = String(payload.dir || "").trim().toLowerCase() === "rtl" ? "rtl" : "ltr";
+      const dir =
+        String(payload.dir || "")
+          .trim()
+          .toLowerCase() === "rtl"
+          ? "rtl"
+          : "ltr";
       if (typeof payload.active_locale === "string" && payload.active_locale) {
         document.documentElement.lang = payload.active_locale;
       }
@@ -11765,13 +12294,25 @@
       // Refresh find bar placeholders/labels in place without clearing query or focus.
       const findInput = document.getElementById("find-input");
       if (findInput) {
-        findInput.setAttribute("placeholder", tStr("caelmark.find.placeholder", null, "Find in page…"));
-        findInput.setAttribute("aria-label", tStr("caelmark.a11y.find_in_page", null, "Find in page"));
+        findInput.setAttribute(
+          "placeholder",
+          tStr("caelmark.find.placeholder", null, "Find in page…"),
+        );
+        findInput.setAttribute(
+          "aria-label",
+          tStr("caelmark.a11y.find_in_page", null, "Find in page"),
+        );
       }
       const findPrev = document.getElementById("find-prev");
       if (findPrev) {
-        findPrev.setAttribute("title", tStr("caelmark.find.prev_title", null, "Previous (Shift+Enter)"));
-        findPrev.setAttribute("aria-label", tStr("caelmark.a11y.previous_match", null, "Previous match"));
+        findPrev.setAttribute(
+          "title",
+          tStr("caelmark.find.prev_title", null, "Previous (Shift+Enter)"),
+        );
+        findPrev.setAttribute(
+          "aria-label",
+          tStr("caelmark.a11y.previous_match", null, "Previous match"),
+        );
       }
       const findNext = document.getElementById("find-next");
       if (findNext) {
@@ -11781,14 +12322,22 @@
       const findClose = document.getElementById("find-close");
       if (findClose) {
         findClose.setAttribute("title", tStr("caelmark.find.close_title", null, "Close (Esc)"));
-        findClose.setAttribute("aria-label", tStr("caelmark.a11y.close_find_bar", null, "Close find bar"));
+        findClose.setAttribute(
+          "aria-label",
+          tStr("caelmark.a11y.close_find_bar", null, "Close find bar"),
+        );
       }
       // Refresh editor find bar chrome in place without touching #editor-textarea.
       if (editorFindBar) {
         const edFindIn = editorFindBar.querySelector("#ed-find-input");
-        if (edFindIn) edFindIn.setAttribute("placeholder", tStr("caelmark.find.placeholder", null, "Find…"));
+        if (edFindIn)
+          edFindIn.setAttribute("placeholder", tStr("caelmark.find.placeholder", null, "Find…"));
         const edRepIn = editorFindBar.querySelector("#ed-replace-input");
-        if (edRepIn) edRepIn.setAttribute("placeholder", tStr("caelmark.find.replace_placeholder", null, "Replace…"));
+        if (edRepIn)
+          edRepIn.setAttribute(
+            "placeholder",
+            tStr("caelmark.find.replace_placeholder", null, "Replace…"),
+          );
         const edCase = editorFindBar.querySelector("#ed-find-case");
         if (edCase) {
           const mc = tStr("caelmark.a11y.match_case", null, "Match case");
@@ -11798,7 +12347,10 @@
         const edPrev = editorFindBar.querySelector("#ed-find-prev");
         if (edPrev) {
           edPrev.setAttribute("title", tStr("caelmark.find.prev_title", null, "Previous match"));
-          edPrev.setAttribute("aria-label", tStr("caelmark.a11y.previous_match", null, "Previous match"));
+          edPrev.setAttribute(
+            "aria-label",
+            tStr("caelmark.a11y.previous_match", null, "Previous match"),
+          );
         }
         const edNext = editorFindBar.querySelector("#ed-find-next");
         if (edNext) {
@@ -11808,7 +12360,10 @@
         const edClose = editorFindBar.querySelector("#ed-find-close");
         if (edClose) {
           edClose.setAttribute("title", tStr("caelmark.find.close_title", null, "Close (Esc)"));
-          edClose.setAttribute("aria-label", tStr("caelmark.a11y.close_find_bar", null, "Close find and replace"));
+          edClose.setAttribute(
+            "aria-label",
+            tStr("caelmark.a11y.close_find_bar", null, "Close find and replace"),
+          );
         }
         const edRepOne = editorFindBar.querySelector("#ed-replace-one");
         if (edRepOne) edRepOne.textContent = tStr("caelmark.find.replace", null, "Replace");
@@ -11828,7 +12383,10 @@
         const restored = document.getElementById(savedSidebarFocus.id);
         if (restored instanceof HTMLInputElement) {
           restored.focus({ preventScroll: true });
-          if (typeof savedSidebarFocus.start === "number" && typeof savedSidebarFocus.end === "number") {
+          if (
+            typeof savedSidebarFocus.start === "number" &&
+            typeof savedSidebarFocus.end === "number"
+          ) {
             restored.setSelectionRange(savedSidebarFocus.start, savedSidebarFocus.end);
           }
         }
@@ -11860,13 +12418,18 @@
         desc.textContent = tStr(
           "caelmark.app.description",
           null,
-          "Fast, offline Markdown viewer and editor with live split preview, syntax highlighting, math equations, diagrams, diff, link audit, slide deck, and PDF/HTML export."
+          "Fast, offline Markdown viewer and editor with live split preview, syntax highlighting, math equations, diagrams, diff, link audit, slide deck, and PDF/HTML export.",
         );
       }
       const closeBtn = aboutModal.querySelector("#about-close");
-      if (closeBtn) closeBtn.setAttribute("aria-label", tStr("common.a11y.close_about", null, "Close about dialog"));
+      if (closeBtn)
+        closeBtn.setAttribute(
+          "aria-label",
+          tStr("common.a11y.close_about", null, "Close about dialog"),
+        );
       const repoBtn = aboutModal.querySelector("#btn-about-repo");
-      if (repoBtn) repoBtn.textContent = tStr("common.about.github_repo", null, "GitHub Repository");
+      if (repoBtn)
+        repoBtn.textContent = tStr("common.about.github_repo", null, "GitHub Repository");
       const licLink = aboutModal.querySelector("#link-about-license");
       if (licLink) licLink.textContent = tStr("common.about.mit_license", null, "MIT License");
       syncUpdateButtonState(aboutModal);
@@ -11874,7 +12437,11 @@
         const statusBox = aboutModal.querySelector("#about-update-status");
         if (statusBox) {
           statusBox.className = "about-update-status";
-          statusBox.textContent = tStr("common.about.checking_github", null, "Checking GitHub Releases…");
+          statusBox.textContent = tStr(
+            "common.about.checking_github",
+            null,
+            "Checking GitHub Releases…",
+          );
         }
       } else if (lastUpdateResult) {
         renderUpdateStatus(aboutModal, lastUpdateResult);
@@ -11886,15 +12453,18 @@
       if (palInput) {
         palInput.setAttribute(
           "placeholder",
-          tStr("common.palette.placeholder", null, "Type to search commands, themes, or headings…")
+          tStr("common.palette.placeholder", null, "Type to search commands, themes, or headings…"),
         );
-        palInput.setAttribute("aria-label", tStr("common.a11y.command_palette", null, "Command palette"));
+        palInput.setAttribute(
+          "aria-label",
+          tStr("common.a11y.command_palette", null, "Command palette"),
+        );
       }
       const palList = paletteModal.querySelector("#palette-list");
       if (palList) {
         palList.setAttribute(
           "aria-label",
-          tStr("common.a11y.command_palette_results", null, "Command palette results")
+          tStr("common.a11y.command_palette_results", null, "Command palette results"),
         );
       }
       renderPaletteResults();
@@ -11937,7 +12507,7 @@
             path: state.file_path,
             scrollTop: pane ? pane.scrollTop : 0,
             sourceMode,
-          })
+          }),
         );
       } catch (_) {}
     }
@@ -12087,7 +12657,7 @@
               img.addEventListener("load", resolve, { once: true });
               img.addEventListener("error", resolve, { once: true });
               setTimeout(resolve, 4000);
-            })
+            }),
           );
         }
       }

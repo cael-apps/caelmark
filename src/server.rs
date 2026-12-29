@@ -193,9 +193,17 @@ pub fn handle_mdapp_request(
     }
 
     if path == "/theme.css" {
-        let theme_id = query_param(req.uri().query(), "id")
-            .unwrap_or_else(|| read_state(state).config.color_theme.clone());
-        let css = themes::resolve_theme_css(&theme_id);
+        let (cfg_theme, accent_light, accent_dark) = {
+            let st = read_state(state);
+            (
+                st.config.color_theme.clone(),
+                st.config.accent_light.clone(),
+                st.config.accent_dark.clone(),
+            )
+        };
+        let theme_id = query_param(req.uri().query(), "id").unwrap_or(cfg_theme);
+        let base_css = themes::resolve_theme_css(&theme_id);
+        let css = themes::compose_theme_with_accent_css(&base_css, &accent_light, &accent_dark);
         return build_http_response(
             StatusCode::OK,
             "text/css; charset=utf-8",

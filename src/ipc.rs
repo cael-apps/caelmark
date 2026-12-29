@@ -1807,6 +1807,8 @@ pub fn handle_ipc_message(msg: &str, ctx: &mut IpcContext<'_>) {
                         title,
                         effective_theme_str(st.config.theme, st.system_dark),
                         st.config.color_theme.clone(),
+                        st.config.accent_light.clone(),
+                        st.config.accent_dark.clone(),
                         if needs_rerender {
                             Some(tab.raw_markdown.clone())
                         } else {
@@ -1830,6 +1832,8 @@ pub fn handle_ipc_message(msg: &str, ctx: &mut IpcContext<'_>) {
                 title,
                 eff_theme,
                 color_theme,
+                accent_light,
+                accent_dark,
                 raw_markdown,
                 cached_doc,
                 enable_wikilinks,
@@ -1850,6 +1854,8 @@ pub fn handle_ipc_message(msg: &str, ctx: &mut IpcContext<'_>) {
                         title,
                         eff_theme,
                         color_theme,
+                        accent_light,
+                        accent_dark,
                         raw_markdown,
                         cached_doc,
                         enable_wikilinks,
@@ -2242,6 +2248,7 @@ pub fn handle_ipc_message(msg: &str, ctx: &mut IpcContext<'_>) {
                     pinned,
                     tabs_on,
                     appearance_changed,
+                    accent_changed,
                     csp_changed,
                     wikilinks_rerender,
                     link_policy_changed,
@@ -2256,6 +2263,8 @@ pub fn handle_ipc_message(msg: &str, ctx: &mut IpcContext<'_>) {
                         || st.config.color_theme != updated.color_theme
                         || st.config.mica_backdrop != updated.mica_backdrop
                         || st.config.match_titlebar_color != updated.match_titlebar_color;
+                    let accent_changed = st.config.accent_light != updated.accent_light
+                        || st.config.accent_dark != updated.accent_dark;
                     let csp_changed = st.config.block_remote_images != updated.block_remote_images;
                     let title_path_changed = st.config.title_bar_path != updated.title_bar_path;
                     let turned_strict_offline =
@@ -2301,6 +2310,7 @@ pub fn handle_ipc_message(msg: &str, ctx: &mut IpcContext<'_>) {
                         st.config.always_on_top,
                         st.config.open_in_tabs,
                         appearance_changed,
+                        accent_changed,
                         csp_changed && has_doc,
                         wikilinks_rerender,
                         link_changed,
@@ -2361,6 +2371,16 @@ pub fn handle_ipc_message(msg: &str, ctx: &mut IpcContext<'_>) {
                     let _ = ctx.webview.set_theme(to_wry_theme(theme_mode));
                     #[cfg(not(target_os = "windows"))]
                     let _ = theme_mode;
+                }
+                if accent_changed {
+                    let accent_css = cael_core::themes::render_accent_override_css(
+                        &cfg_snapshot.accent_light,
+                        &cfg_snapshot.accent_dark,
+                    );
+                    let accent_json = template::safe_json_for_script_tag(&accent_css);
+                    let _ = ctx.webview.evaluate_script(&format!(
+                        "window.__caelmarkAccentCssUpdated && window.__caelmarkAccentCssUpdated({accent_json});"
+                    ));
                 }
                 ctx.window.set_always_on_top(pinned);
                 if tabs_on && !*ctx.pipe_listener_started && !ctx.force_new_window {

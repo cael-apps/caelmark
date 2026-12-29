@@ -77,6 +77,8 @@ pub struct RenderedPage {
 pub struct FrontendConfig<'a> {
     pub theme: ThemeMode,
     pub color_theme: &'a str,
+    pub accent_light: &'a str,
+    pub accent_dark: &'a str,
     pub zoom_percent: u32,
     pub ui_font: &'a str,
     pub body_font: &'a str,
@@ -123,6 +125,8 @@ impl<'a> From<&'a AppConfig> for FrontendConfig<'a> {
         Self {
             theme: c.theme,
             color_theme: &c.color_theme,
+            accent_light: &c.accent_light,
+            accent_dark: &c.accent_dark,
             zoom_percent: c.zoom_percent,
             ui_font: &c.ui_font,
             body_font: &c.body_font,
@@ -408,6 +412,10 @@ pub fn render_document_page(ctx: &DocumentPageContext<'_>) -> RenderedPage {
         } else {
             String::new()
         };
+    let accent_override_css = cael_core::themes::render_accent_override_css(
+        &ctx.config.accent_light,
+        &ctx.config.accent_dark,
+    );
 
     let root_attrs = render_html_root_attrs_with_locale(
         ctx.localizer.active_locale(),
@@ -445,6 +453,7 @@ pub fn render_document_page(ctx: &DocumentPageContext<'_>) -> RenderedPage {
 <link rel="stylesheet" href="{mdapp}/viewer.css">
 <link rel="stylesheet" id="theme-css" href="{mdapp}/theme.css">
 {syntax_css_tag}
+<style id="user-accent-css">{accent_override_css}</style>
 <link rel="stylesheet" id="custom-css" href="{mdapp}/custom.css">
 {katex_css_tag}
 <style id="print-page-style">{print_page_css}</style>
@@ -488,6 +497,7 @@ pub fn render_document_page(ctx: &DocumentPageContext<'_>) -> RenderedPage {
 {katex_js_tag}
 {mermaid_js_tag}
 <script nonce="{nonce}" src="{mdapp}/cael/i18n.js"></script>
+<script nonce="{nonce}" src="{mdapp}/cael/chrome.js"></script>
 <script defer nonce="{nonce}" src="{mdapp}/viewer.js"></script>
 </body>
 </html>"##,
@@ -560,6 +570,10 @@ pub fn render_empty_state_page(ctx: &EmptyPageContext<'_>) -> RenderedPage {
     let eff_theme = effective_theme_str(ctx.config.theme, ctx.system_dark);
     let mode_str = theme_mode_str(ctx.config.theme);
     let mdapp = crate::protocol::MDAPP_ORIGIN;
+    let accent_override_css = cael_core::themes::render_accent_override_css(
+        &ctx.config.accent_light,
+        &ctx.config.accent_dark,
+    );
 
     let root_attrs = render_html_root_attrs_with_locale(
         ctx.localizer.active_locale(),
@@ -588,6 +602,7 @@ pub fn render_empty_state_page(ctx: &EmptyPageContext<'_>) -> RenderedPage {
 <link rel="stylesheet" href="{mdapp}/cael/fonts.css">
 <link rel="stylesheet" href="{mdapp}/viewer.css">
 <link rel="stylesheet" id="theme-css" href="{mdapp}/theme.css">
+<style id="user-accent-css">{accent_override_css}</style>
 <link rel="stylesheet" id="custom-css" href="{mdapp}/custom.css">
 <script id="app-state" type="application/json">{state_json}</script>
 </head>
@@ -613,6 +628,7 @@ pub fn render_empty_state_page(ctx: &EmptyPageContext<'_>) -> RenderedPage {
   <div id="sr-announcer" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
 </div>
 <script nonce="{nonce}" src="{mdapp}/cael/i18n.js"></script>
+<script nonce="{nonce}" src="{mdapp}/cael/chrome.js"></script>
 <script defer nonce="{nonce}" src="{mdapp}/viewer.js"></script>
 </body>
 </html>"##
@@ -1411,5 +1427,119 @@ mod tests {
         let json_block = &page.html[start..start + page.html[start..].find("</script>").unwrap()];
         assert!(!json_block.contains("</script>"));
         assert!(json_block.contains(r"\u003c/script\u003e"));
+    }
+
+    #[test]
+    fn test_template_accent_css_placement_omission_and_script_order() {
+        let doc = render_markdown("# Accent");
+        let (loc, i18n) = test_i18n_for("en-US");
+
+        // Default accents emit an empty anchor strictly between theme-css and custom-css.
+        let def_cfg = AppConfig::default();
+        let def_page = render_document_page(&DocumentPageContext {
+            doc: &doc,
+            raw_markdown: "# Accent",
+            file_path: None,
+            file_name: "accent.md",
+            is_untitled: false,
+            dirty: false,
+            view_mode: ViewMode::Read,
+            external_conflict: false,
+            allow_remote_images_once: false,
+            line_ending: LineEnding::Lf,
+            has_bom: false,
+            editor_scroll_top: 0,
+            editor_sel_start: 0,
+            editor_sel_end: 0,
+            config: &def_cfg,
+            system_dark: false,
+            can_back: false,
+            can_forward: false,
+            is_associated: false,
+            tabs: &[],
+            themes: &[],
+            theme_warnings: &[],
+            localizer: &loc,
+            i18n: &i18n,
+            user_fonts: &UserFontsPayload::default(),
+        });
+        assert!(def_page
+            .html
+            .contains("<style id=\"user-accent-css\"></style>"));
+        assert!(!def_page.html.contains("--accent:"));
+        let chrome_pos = def_page.html.find("/cael/chrome.js\"></script>").unwrap();
+        let viewer_pos = def_page.html.find("/viewer.js\"></script>").unwrap();
+        assert!(
+            chrome_pos < viewer_pos,
+            "chrome.js must load before viewer.js"
+        );
+        assert!(def_page.html.contains(&format!(
+            "nonce=\"{}\" src=\"{}/cael/chrome.js\"",
+            def_page.nonce,
+            crate::protocol::MDAPP_ORIGIN
+        )));
+
+        // Custom accents emit strictly between theme-css and custom-css; hostile values are dropped.
+        let custom_cfg = AppConfig {
+            accent_light: "emerald".to_string(),
+            accent_dark: "#f5b83d".to_string(),
+            ..AppConfig::default()
+        };
+        let custom_page = render_document_page(&DocumentPageContext {
+            doc: &doc,
+            raw_markdown: "# Accent",
+            file_path: None,
+            file_name: "accent.md",
+            is_untitled: false,
+            dirty: false,
+            view_mode: ViewMode::Read,
+            external_conflict: false,
+            allow_remote_images_once: false,
+            line_ending: LineEnding::Lf,
+            has_bom: false,
+            editor_scroll_top: 0,
+            editor_sel_start: 0,
+            editor_sel_end: 0,
+            config: &custom_cfg,
+            system_dark: false,
+            can_back: false,
+            can_forward: false,
+            is_associated: false,
+            tabs: &[],
+            themes: &[],
+            theme_warnings: &[],
+            localizer: &loc,
+            i18n: &i18n,
+            user_fonts: &UserFontsPayload::default(),
+        });
+        let theme_pos = custom_page.html.find("id=\"theme-css\"").unwrap();
+        let accent_pos = custom_page.html.find("id=\"user-accent-css\"").unwrap();
+        let custom_pos = custom_page.html.find("id=\"custom-css\"").unwrap();
+        assert!(theme_pos < accent_pos && accent_pos < custom_pos);
+        assert!(custom_page.html.contains("--accent: #0d7a52;"));
+        assert!(custom_page.html.contains("--accent: #f5b83d;"));
+        assert!(custom_page.html.contains("\"accent_light\":\"emerald\""));
+        assert!(custom_page.html.contains("\"accent_dark\":\"#f5b83d\""));
+
+        let hostile_cfg = AppConfig {
+            accent_light: "</style><script>alert(1)</script>".to_string(),
+            accent_dark: "rgb(0,0,0)".to_string(),
+            ..AppConfig::default()
+        };
+        let hostile_page = render_empty_state_page(&EmptyPageContext {
+            config: &hostile_cfg,
+            system_dark: true,
+            is_associated: false,
+            tabs: &[],
+            themes: &[],
+            theme_warnings: &[],
+            localizer: &loc,
+            i18n: &i18n,
+            user_fonts: &UserFontsPayload::default(),
+        });
+        assert!(hostile_page
+            .html
+            .contains("<style id=\"user-accent-css\"></style>"));
+        assert!(!hostile_page.html.contains("<script>alert(1)</script>"));
     }
 }

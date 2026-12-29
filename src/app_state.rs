@@ -364,6 +364,8 @@ pub struct HtmlExportJob {
     pub title: String,
     pub eff_theme: &'static str,
     pub color_theme: String,
+    pub accent_light: String,
+    pub accent_dark: String,
     pub raw_markdown: Option<String>,
     pub cached_doc: Option<RenderedDocument>,
     pub enable_wikilinks: bool,
@@ -1178,7 +1180,9 @@ fn run_html_export_job(j: HtmlExportJob, tx: &tao::event_loop::EventLoopProxy<Us
     } else {
         return;
     };
-    let theme_css = themes::resolve_theme_css(&j.color_theme);
+    let base_theme_css = themes::resolve_theme_css(&j.color_theme);
+    let theme_css =
+        themes::compose_theme_with_accent_css(&base_theme_css, &j.accent_light, &j.accent_dark);
     let custom_css = themes::load_custom_css();
     let html = if j.inline_images {
         themes::export_portable_html(

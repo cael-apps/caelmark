@@ -770,7 +770,9 @@ fn run_cli_export_html(args: &ExportHtmlArgs, cfg: &config::AppConfig) -> Result
         },
     };
     let theme_id = args.theme.as_deref().unwrap_or(&cfg.color_theme);
-    let theme_css = themes::resolve_theme_css(theme_id);
+    let base_theme_css = themes::resolve_theme_css(theme_id);
+    let theme_css =
+        themes::compose_theme_with_accent_css(&base_theme_css, &cfg.accent_light, &cfg.accent_dark);
     let custom_css = themes::load_custom_css();
     let block_remote = args.offline || cfg.block_remote_images;
     let doc_dir = clean_in.parent();

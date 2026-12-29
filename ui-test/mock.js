@@ -12,6 +12,8 @@
     fonts: { all: ["Arial", "Georgia", "Segoe UI"], monospace: ["Consolas", "Courier New"] },
     userFonts: { generation: 1, families: [], faces: [], warnings: [] },
     systemDark: false,
+    accentLight: "default",
+    accentDark: "default",
   };
   window.__MOCK = M;
 
@@ -92,10 +94,7 @@
         }
         case "render_preview": {
           const md = String(msg.markdown || "");
-          const safe = md
-            .replace(/&/g, "&amp;")
-            .replace(/</g, "&lt;")
-            .replace(/>/g, "&gt;");
+          const safe = md.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
           defer(() => {
             if (typeof window.__caelmarkPreviewPatched === "function") {
               window.__caelmarkPreviewPatched({
@@ -150,12 +149,30 @@
           });
           break;
         }
+        case "update_config": {
+          const patch = msg.patch && typeof msg.patch === "object" ? msg.patch : {};
+          if (typeof patch.accent_light === "string" || typeof patch.accent_dark === "string") {
+            if (typeof patch.accent_light === "string") M.accentLight = patch.accent_light;
+            if (typeof patch.accent_dark === "string") M.accentDark = patch.accent_dark;
+            defer(() => {
+              if (
+                typeof window.__caelmarkAccentCssUpdated === "function" &&
+                window.CaelUI &&
+                typeof window.CaelUI.renderAccentOverrideCss === "function"
+              ) {
+                const css = window.CaelUI.renderAccentOverrideCss(M.accentLight, M.accentDark);
+                window.__caelmarkAccentCssUpdated(css);
+              }
+            });
+          }
+          break;
+        }
         case "check_updates": {
           defer(() => {
             if (typeof window.__caelmarkUpdateResult === "function") {
               window.__caelmarkUpdateResult({
                 status: "up_to_date",
-                latest_version: "0.18.0",
+                latest_version: "0.19.0",
                 cooldown_secs: 0,
               });
             }

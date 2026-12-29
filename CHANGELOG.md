@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-28
+
+### Added
+- **Configurable Light & Dark Accent Colors (`cael-kit v0.9.0`):** Added independent **Light Accent** and **Dark Accent** preferences (`accent_light` and `accent_dark` in `config.toml`) under **Preferences → Appearance** with 8 WCAG-checked presets, **Theme Default**, custom color picker/hex input, contrast warnings, and live preview powered by `cael-ui` `window.CaelUI.buildAccentPrefsSection`. Accent overrides are sanitized via `cael_core::themes::sanitize_accent_pref` and injected strictly between base theme CSS and `custom.css` across live rendering, `/theme.css`, live `update_config` refreshes, and standalone/portable HTML and PDF exports. Bumped `cael-core` and `cael-ui` to `cael-kit v0.9.0` and app version to `0.19.0`.
+
 ## [0.18.0] - 2026-12-28
 
 ### Changed
