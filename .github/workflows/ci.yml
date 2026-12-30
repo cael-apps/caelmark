@@ -13,96 +13,11 @@ permissions:
   contents: read
 
 jobs:
-  check-and-test:
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-
-      - name: Setup MSVC environment
-        uses: TheMrMilchmann/setup-msvc-dev@b01428496a7be6ea8716337c299ffccc9fadc0c8 # v4
-        with:
-          arch: x64
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
-        with:
-          components: rustfmt, clippy
-
-      - name: Cargo cache
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-
-      - name: Check formatting
-        run: cargo fmt --all -- --check
-
-      - name: Clippy
-        run: cargo clippy --all-targets -- -D warnings
-
-      - name: Test
-        run: cargo test
-
-      - name: Setup Biome
-        uses: biomejs/setup-biome@77af1e9ce0cc32955e83b0c3e30c28ae3b81cab7 # v2
-        with:
-          version: "2.6.12"
-
-      - name: Lint frontend assets with Biome
-        run: biome lint assets/viewer.js assets/viewer.css themes ui-test/mock.js
-
-      - name: Validate Winget manifest
-        if: hashFiles('packaging/winget/*.yaml') != ''
-        shell: pwsh
-        run: |
-          $tempManifest = Join-Path $env:RUNNER_TEMP "winget-validate"
-          Copy-Item -Path "packaging\winget" -Destination $tempManifest -Recurse -Force
-          $installerFile = Join-Path $tempManifest "Cael.CaelMark.installer.yaml"
-          $updated = (Get-Content -Raw $installerFile) `
-            -replace "REPLACE_WITH_X64_RELEASE_SHA256", ("0" * 64) `
-            -replace "REPLACE_WITH_ARM64_RELEASE_SHA256", ("1" * 64)
-          Set-Content -Path $installerFile -Value $updated -NoNewline
-          winget validate --manifest $tempManifest --disable-interactivity
-
-  check-and-test-linux:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-
-      - name: Validate localization catalogs
-        run: |
-          python3 -I scripts/ci/check_locales.py --self-test
-          python3 -I scripts/ci/check_locales.py --strict locales
-
-      - name: Install GTK and WebKitGTK dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libsoup-3.0-dev pkg-config fontconfig
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
-        with:
-          components: rustfmt, clippy
-
-      - name: Cargo cache
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-
-      - name: Check formatting
-        run: cargo fmt --all -- --check
-
-      - name: Clippy
-        run: cargo clippy --all-targets -- -D warnings
-
-      - name: Test
-        run: cargo test
-
-      - name: Build release binary
-        run: cargo build --release
-
-  security-audit:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-
-      - name: Install cargo-audit
-        uses: taiki-e/install-action@edc6a24caf240573ed90b7f0452bb9766e0060f2 # cargo-audit
-
-      - name: Run RustSec audit
-        run: cargo audit
+  ci:
+    uses: cael-apps/.github/.github/workflows/rust-desktop-ci.yml@v1
+    with:
+      biome_targets: "assets/viewer.js assets/viewer.css themes ui-test/mock.js"
+      locales_dir: "locales"
+      strict_locales: true
+      generate_fixtures: false
+      winget_validate: true
