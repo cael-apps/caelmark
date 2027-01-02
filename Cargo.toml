@@ -8,8 +8,8 @@ readme = "README.md"
 repository = "https://github.com/cael-apps/caelmark"
 
 [dependencies]
-cael-core = { git = "https://github.com/cael-apps/cael-kit", tag = "v0.10.0" }
-cael-ui = { git = "https://github.com/cael-apps/cael-kit", tag = "v0.10.0" }
+cael-core = { git = "https://github.com/cael-apps/cael-kit", tag = "v0.11.1" }
+cael-ui = { git = "https://github.com/cael-apps/cael-kit", tag = "v0.11.1" }
 tao = "0.38"
 wry = "0.58"
 comrak = "1"
